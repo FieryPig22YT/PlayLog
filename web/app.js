@@ -1552,6 +1552,13 @@ async function onClick(event) {
     if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { pinned: !game.pinned } });
     return;
   }
+  if (act === "check-update") {
+    const button = target;
+    button.disabled = true;
+    try { await checkUpdate(true); }
+    finally { button.disabled = false; }
+    return;
+  }
   if (act === "update-later") {
     ui.updateDismissed = true;
     const layer = document.getElementById("update");
@@ -1805,6 +1812,10 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+function paintVersion(info) {
+  const el = document.getElementById("app-version");
+  if (el && info && info.current) el.textContent = "Version " + info.current;
+}
 function showUpdatePrompt(info) {
   const layer = document.getElementById("update");
   if (!layer || !info) return;
@@ -1814,14 +1825,22 @@ function showUpdatePrompt(info) {
   document.getElementById("update-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
   layer.hidden = false;
 }
-async function checkUpdate() {
-  if (ui.updateChecked || ui.updateDismissed) return;
+async function checkUpdate(force) {
+  if (!force && (ui.updateChecked || ui.updateDismissed)) return;
   try {
     const info = await api("/api/update");
     ui.updateChecked = true;
     ui.pendingUpdate = info;
-    if (info && info.available) showUpdatePrompt(info);
-  } catch (_) {}
+    paintVersion(info);
+    if (info && info.available) {
+      ui.updateDismissed = false;
+      showUpdatePrompt(info);
+    } else if (force) {
+      toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
+    }
+  } catch (error) {
+    if (force) toast(error.message || "Could not check for updates");
+  }
 }
 window.checkPlaylogUpdate = function () {
   ui.updateDismissed = false;
