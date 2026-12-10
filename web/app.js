@@ -25,6 +25,8 @@ const ui = {
 
 const THEMES = [
   { id: "ink", name: "Ink" },
+  { id: "chrome", name: "Chrome" },
+  { id: "platinum", name: "Platinum" },
   { id: "midnight", name: "Midnight" },
   { id: "ember", name: "Ember" },
   { id: "harbor", name: "Harbor", need: "Log 10 hours", test: (stats) => stats.hours >= 10 },
@@ -753,13 +755,8 @@ function settingsHtml() {
   return `<div class="settings">
     <section class="panel">
       <h2>Discord</h2>
-      <p>Shows the game you are playing in your Discord status. Create an application, name it Playlog, and paste its application ID.</p>
+      <p>Shows the game you are playing in your Discord status. Playlog already uses its own application.</p>
       <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>Discord presence</span></button>
-      <label class="field"><span>Application ID</span><input id="discord-id" inputmode="numeric" value="${esc(discord.clientId || "")}" placeholder="18 digit ID" /></label>
-      <div class="actions">
-        <button type="button" class="primary" data-act="save-discord">Save</button>
-        <a class="ghost link" href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord developer portal</a>
-      </div>
       <p class="meta" data-discord-status>${discord.connected ? "Connected" : esc(discord.error || "Not connected yet")}</p>
     </section>
     <section class="panel">
@@ -1415,6 +1412,8 @@ async function addTracker(kind) {
 }
 
 async function onClick(event) {
+  const pop = document.getElementById("changes");
+  if (pop && !pop.hidden && !event.target.closest("#changes") && !event.target.closest('[data-act="show-changes"]')) pop.hidden = true;
   const target = event.target.closest("[data-act], [data-view]");
   if (!target) return;
   if (target.dataset.view) { setView(target.dataset.view); return; }
@@ -1500,23 +1499,18 @@ async function onClick(event) {
   }
   if (act === "discord-toggle") {
     const discord = (ui.snap && ui.snap.discord) || {};
-    const field = document.getElementById("discord-id");
-    const clientId = ((field && field.value) || discord.clientId || "").trim();
     const enabled = !discord.enabled;
-    if (enabled && !/^\d{15,22}$/.test(clientId)) {
-      toast("Paste a Discord application ID in Settings first.");
-      if (ui.view !== "settings") setView("settings");
-      return;
-    }
-    const snap = await mutate("/api/discord", { method: "POST", body: { clientId, enabled } });
+    const snap = await mutate("/api/discord", { method: "POST", body: { enabled } });
     if (snap) toast(enabled ? "Discord presence on" : "Discord presence off");
     return;
   }
-  if (act === "save-discord") {
-    const discord = (ui.snap && ui.snap.discord) || {};
-    const clientId = ((document.getElementById("discord-id") || {}).value || "").trim();
-    const snap = await mutate("/api/discord", { method: "POST", body: { clientId, enabled: !!discord.enabled } });
-    if (snap) toast("Discord application ID saved");
+  if (act === "show-changes") {
+    await showChanges();
+    return;
+  }
+  if (act === "close-changes") {
+    const pop = document.getElementById("changes");
+    if (pop) pop.hidden = true;
     return;
   }
   if (act === "open") {
@@ -1807,11 +1801,42 @@ window.addEventListener("keydown", (event) => {
     document.getElementById("q").focus();
   }
   if (event.key === "Escape") {
+    const changes = document.getElementById("changes");
+    if (changes && !changes.hidden) { changes.hidden = true; return; }
     if (typing) { document.activeElement.blur(); return; }
     closeDrawer();
   }
 });
 
+function noteList(raw) {
+  return (Array.isArray(raw) ? raw : (raw ? String(raw).split(/\r?\n/) : [])).map((line) => String(line).trim()).filter(Boolean);
+}
+async function showChanges() {
+  const pop = document.getElementById("changes");
+  if (!pop) return;
+  if (!pop.hidden) {
+    pop.hidden = true;
+    return;
+  }
+  let version = document.getElementById("app-version").textContent || "";
+  let notes = [];
+  try {
+    const info = await api("/api/changes");
+    if (info) {
+      if (info.version) version = info.version;
+      notes = noteList(info.notes);
+    }
+  } catch (_) {}
+  document.getElementById("changes-version").textContent = version;
+  document.getElementById("changes-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
+  const button = document.querySelector('[data-act="show-changes"]');
+  if (button) {
+    const rect = button.getBoundingClientRect();
+    pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
+    pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
+  }
+  pop.hidden = false;
+}
 function paintVersion(info) {
   const el = document.getElementById("app-version");
   if (el && info && info.current) el.textContent = info.current;

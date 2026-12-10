@@ -12,12 +12,16 @@ function Test-ProcessMatch {
     if ($path) {
         if ($Game.installDir -and (Test-UnderDir $path $Game.installDir)) { return $true }
         if ($Game.exePath -and (Test-SamePath $path $Game.exePath)) { return $true }
-        return $false
     }
+    if (Test-GenericExe $name) { return $false }
+    if ($script:NoiseExes.ContainsKey($name.ToLowerInvariant())) { return $false }
     if ($Game.exePath -and ($name -ieq [System.IO.Path]::GetFileName([string]$Game.exePath))) { return $true }
     foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {
         if ($name -ieq $exeName) { return $true }
     }
+    $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($name))
+    $gameKey = Normalize-GameName ([string]$Game.name)
+    if ($stem.Length -ge 4 -and $stem -eq $gameKey) { return $true }
     return $false
 }
 

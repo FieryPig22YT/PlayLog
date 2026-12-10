@@ -11,6 +11,37 @@ function Get-PlaylogReleaseNotes {
     return $notes
 }
 
+function Convert-PlaylogVersion {
+    param([string]$Text)
+    $parts = New-Object System.Collections.Generic.List[int]
+    foreach ($piece in @(([string]$Text) -split '\.')) {
+        if ($piece -eq '') { return $null }
+        $number = 0
+        if (-not [int]::TryParse($piece, [ref]$number)) { return $null }
+        $parts.Add($number)
+    }
+    if ($parts.Count -eq 0) { return $null }
+    return $parts
+}
+
+function Test-PlaylogNewer {
+    param([string]$Latest, [string]$Current)
+    if (-not $Latest -or $Latest -eq $Current) { return $false }
+    $next = Convert-PlaylogVersion $Latest
+    $have = Convert-PlaylogVersion $Current
+    if (-not $next -or -not $have) { return $true }
+    $count = [Math]::Max($next.Count, $have.Count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $left = 0
+        $right = 0
+        if ($i -lt $next.Count) { $left = $next[$i] }
+        if ($i -lt $have.Count) { $right = $have[$i] }
+        if ($left -gt $right) { return $true }
+        if ($left -lt $right) { return $false }
+    }
+    return $false
+}
+
 function Get-PlaylogReleaseArchive {
     param([string]$Tag)
     if (-not $Tag) { throw 'That release has no tag.' }
@@ -54,6 +85,19 @@ function Get-PlaylogRemoteManifest {
     }
 }
 
+function Get-PlaylogLocalNotes {
+    $notes = New-Object System.Collections.Generic.List[string]
+    $path = Join-Path $script:Root 'version.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $notes }
+    try {
+        $manifest = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($line in @($manifest.notes)) {
+            if ($line) { $notes.Add(([string]$line).Trim()) }
+        }
+    } catch {}
+    return $notes
+}
+
 function Get-PlaylogUpdateInfo {
     $current = Get-PlaylogLocalVersion
     $latest = $current
@@ -66,7 +110,7 @@ function Get-PlaylogUpdateInfo {
             $latest = [string]$remote.version
             $notes = $remote.notes
             if ($remote.tag) { $tag = [string]$remote.tag }
-            $available = [string]$latest -and ([string]$latest -ne [string]$current)
+            $available = Test-PlaylogNewer $latest $current
         }
     } catch {}
     return [pscustomobject]@{
@@ -74,6 +118,7 @@ function Get-PlaylogUpdateInfo {
         latest = $latest
         available = $available
         notes = $notes
+        changes = (Get-PlaylogLocalNotes)
         tag = $tag
     }
 }

@@ -66,7 +66,7 @@ namespace Playlog
             Text = "Playlog";
             Width = 1280;
             Height = 840;
-            MinimumSize = new Size(960, 640);
+            MinimumSize = new Size(480, 420);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(16, 18, 14);
             string iconPath = Path.Combine(root, "playlog.ico");

@@ -21,6 +21,7 @@
         <em>on this PC</em>
       </div>
     </div>
+    <div class="nav-body">
     <nav class="nav-links" aria-label="Primary">
       <button type="button" data-view="library" class="active">Library</button>
       <button type="button" data-view="board">Board</button>
@@ -31,6 +32,8 @@
     <div class="nav-stats" id="nav-stats"></div>
     <div class="themes" id="themes" aria-label="Theme">
       <button type="button" data-act="theme" data-theme="ink" title="Ink"></button>
+      <button type="button" data-act="theme" data-theme="chrome" title="Chrome"></button>
+      <button type="button" data-act="theme" data-theme="platinum" title="Platinum"></button>
       <button type="button" data-act="theme" data-theme="midnight" title="Midnight"></button>
       <button type="button" data-act="theme" data-theme="ember" title="Ember"></button>
       <button type="button" data-act="theme" data-theme="harbor" title="Harbor"></button>
@@ -49,6 +52,7 @@
       <button type="button" data-act="theme" data-theme="shift" class="fade" title="Shift"></button>
       <button type="button" data-act="theme" data-theme="tide" class="fade" title="Tide"></button>
     </div>
+    </div>
     <div class="nav-foot">
       <p><span class="pulse" aria-hidden="true"></span> Tracking while Playlog is running</p>
       <button type="button" id="discord-switch" class="switch" data-act="discord-toggle" aria-pressed="false"><span>Discord presence</span></button>
@@ -58,9 +62,12 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.0.2</span>
+        <span id="app-version" class="app-version">1.1.1</span>
         <button type="button" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
+        </button>
+        <button type="button" class="update-check" data-act="show-changes" title="Latest changes" aria-label="Latest changes">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.2h5.2L12 4.8v9H4.2z"/><path d="M9.2 2.4V5h2.6"/><path d="M6 7.4h4.2M6 9.4h4.2M6 11.4h2.6"/></svg>
         </button>
       </div>
     </div>
@@ -96,6 +103,12 @@
       <button type="button" class="ghost" data-act="update-later">Later</button>
     </div>
   </div>
+</div>
+<div id="changes" class="changes-pop" hidden>
+  <p class="kicker">Latest changes</p>
+  <h2 id="changes-version">1.1.1</h2>
+  <ul id="changes-notes"></ul>
+  <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>
 <div id="toast" role="status"></div>
 <script src="/app.js"></script>

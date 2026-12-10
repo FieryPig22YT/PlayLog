@@ -230,6 +230,10 @@ function Invoke-Route {
     }
 
     if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream; return }
+    if ($method -eq 'GET' -and $path -eq '/api/changes') {
+        Send-Json $Stream 200 @{ version = (Get-PlaylogLocalVersion); notes = (Get-PlaylogLocalNotes) }
+        return
+    }
     if ($method -eq 'GET' -and $path -eq '/api/update') {
         Send-Json $Stream 200 (Get-PlaylogUpdateInfo)
         return
@@ -312,7 +316,7 @@ function Invoke-Route {
     if ($method -eq 'POST' -and $path -eq '/api/theme') {
         $name = 'ink'
         if ($Request.Body -and $Request.Body.theme) { $name = [string]$Request.Body.theme }
-        $allowedThemes = @('ink', 'midnight', 'ember', 'harbor', 'dusk', 'paper', 'arcade', 'crimson', 'gold', 'void', 'mythic', 'glacier', 'sakura', 'crown', 'aurora', 'forge', 'shift', 'tide')
+        $allowedThemes = @('ink', 'midnight', 'ember', 'harbor', 'dusk', 'paper', 'arcade', 'crimson', 'gold', 'void', 'mythic', 'glacier', 'sakura', 'crown', 'aurora', 'forge', 'shift', 'tide', 'chrome', 'platinum')
         if ($allowedThemes -notcontains $name) { $name = 'ink' }
         $script:Store.settings.theme = $name
         Save-Store
@@ -357,12 +361,9 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/discord') {
-        $clientId = ''
         $enabled = $false
-        if ($Request.Body -and $Request.Body.clientId) { $clientId = ([string]$Request.Body.clientId).Trim() }
-        if ($Request.Body -and $Request.Body.enabled) { $enabled = [bool]$Request.Body.enabled }
-        if ($clientId -and $clientId -notmatch '^\d{15,22}$') { throw 'The Discord application ID should be 15 to 22 digits.' }
-        Set-NoteProperty $script:Store.settings 'discordClientId' $clientId
+        if ($Request.Body -and $null -ne $Request.Body.enabled) { $enabled = [bool]$Request.Body.enabled }
+        Set-NoteProperty $script:Store.settings 'discordClientId' '1575226910777147563'
         Set-NoteProperty $script:Store.settings 'discordEnabled' $enabled
         Save-Store
         Close-DiscordPipe
