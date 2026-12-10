@@ -1,7 +1,6 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.2",
   "notes": [
-    "Playlog opens as a desktop app and keeps tracking in the tray.",
-    "Library, themes, Discord presence, pins, the year heatmap, and the backlog queue are included."
+    "Added manual checking for version"
   ]
 }

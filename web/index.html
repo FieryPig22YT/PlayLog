@@ -57,8 +57,12 @@
       <button type="button" id="btn-export" class="texty">Export backup</button>
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
-      <p id="app-version" class="app-version">Version</p>
-      <button type="button" class="texty" data-act="check-update">Check for updates</button>
+      <div class="version-row">
+        <span id="app-version" class="app-version">1.0.2</span>
+        <button type="button" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
+        </button>
+      </div>
     </div>
   </aside>
   <section class="workspace">
