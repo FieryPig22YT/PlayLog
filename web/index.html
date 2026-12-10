@@ -79,6 +79,18 @@
 <div id="backdrop" hidden></div>
 <aside id="drawer" class="drawer" aria-hidden="true"></aside>
 <div id="nowbar" class="nowbar" hidden></div>
+<div id="update" class="update-layer" hidden>
+  <div class="update-card" role="dialog" aria-labelledby="update-title">
+    <p class="kicker">Update</p>
+    <h2 id="update-title">A Playlog update is ready</h2>
+    <p class="muted" id="update-from"></p>
+    <ul id="update-notes"></ul>
+    <div class="actions">
+      <button type="button" class="primary" data-act="update-now">Update</button>
+      <button type="button" class="ghost" data-act="update-later">Later</button>
+    </div>
+  </div>
+</div>
 <div id="toast" role="status"></div>
 <script src="/app.js"></script>
 </body>
