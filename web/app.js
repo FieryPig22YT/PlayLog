@@ -41,7 +41,9 @@ const THEMES = [
   { id: "aurora", name: "Aurora", need: "Hit this week's hour goal", test: (stats) => stats.weekGoal },
   { id: "forge", name: "Forge", need: "Play 3 different games this week", test: (stats) => stats.spread >= 3 },
   { id: "shift", name: "Shift", fade: true },
-  { id: "tide", name: "Tide", fade: true }
+  { id: "tide", name: "Tide", fade: true },
+  { id: "chrome", name: "Chrome" },
+  { id: "platinum", name: "Platinum" }
 ];
 
 const platformLabel = {

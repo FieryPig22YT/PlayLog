@@ -312,7 +312,7 @@ function Invoke-Route {
     if ($method -eq 'POST' -and $path -eq '/api/theme') {
         $name = 'ink'
         if ($Request.Body -and $Request.Body.theme) { $name = [string]$Request.Body.theme }
-        $allowedThemes = @('ink', 'midnight', 'ember', 'harbor', 'dusk', 'paper', 'arcade', 'crimson', 'gold', 'void', 'mythic', 'glacier', 'sakura', 'crown', 'aurora', 'forge', 'shift', 'tide')
+        $allowedThemes = @('ink', 'midnight', 'ember', 'harbor', 'dusk', 'paper', 'arcade', 'crimson', 'gold', 'void', 'mythic', 'glacier', 'sakura', 'crown', 'aurora', 'forge', 'shift', 'tide', 'chrome', 'platinum')
         if ($allowedThemes -notcontains $name) { $name = 'ink' }
         $script:Store.settings.theme = $name
         Save-Store

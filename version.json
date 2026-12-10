@@ -1,6 +1,7 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "notes": [
-    "Added manual checking for version and changed check logo and added auto upload"
+    "Added Chrome and Platinum themes",
+    "Recognize common game executables outside of launchers"
   ]
 }

@@ -160,6 +160,23 @@ html[data-theme="shift"] {
   color-scheme: dark;
   animation: shift-fade 9s ease-in-out infinite alternate;
 }
+html[data-theme="chrome"] {
+  --bg: #121416; --bg-2: #1a1d21; --card: #22262b; --card-2: #2c3138;
+  --line: rgba(220, 230, 240, 0.14); --text: #f4f7fa; --muted: #a8b3bd; --faint: #6e7882;
+  --lime: #d5dee8; --lime-2: #ffffff; --ink: #121416; --amber: #c5d4e4; --rose: #b7c6d4;
+  --blue: #9fd0ff; --pink: #d5e6f2; --glow: rgba(190, 210, 230, 0.16); --glow-2: rgba(120, 170, 220, 0.12);
+  --nav: rgba(14, 16, 18, 0.94); --field: #16191d; --now: rgba(22, 26, 30, 0.94); --swatch: #d5dee8;
+  color-scheme: dark;
+}
+html[data-theme="platinum"] {
+  --bg: #e7ebf0; --bg-2: #f7f9fb; --card: #fbfcfd; --card-2: #eef2f6;
+  --line: rgba(30, 40, 50, 0.12); --text: #1c242c; --muted: #5c6b78; --faint: #8a97a3;
+  --lime: #3d6f99; --lime-2: #2a5478; --ink: #f4f7fa; --amber: #8a5a20; --rose: #8d3d48;
+  --blue: #245a86; --pink: #6a4d68; --glow: rgba(80, 130, 170, 0.14); --glow-2: rgba(160, 180, 200, 0.2);
+  --nav: rgba(247, 249, 251, 0.94); --field: #ffffff; --now: rgba(255, 255, 255, 0.96); --swatch: #3d6f99;
+  --shadow: 0 18px 40px rgba(40, 50, 60, 0.12);
+  color-scheme: light;
+}
 html[data-theme="tide"] {
   --bg: #06201c; --lime: #3ee0c3; --lime-2: #b8fff0; --glow: rgba(62, 224, 195, 0.2);
   --bg-2: #10243a; --card: #16304a; --card-2: #1e3c5c;
@@ -711,6 +728,8 @@ body.has-now #toast { bottom: 84px; }
 .themes button[data-theme="forge"] { background: #16110e; box-shadow: inset 0 0 0 5px #ff9a4a; }
 .themes button[data-theme="shift"] { background: linear-gradient(135deg, #140816, #07141c); box-shadow: inset 0 0 0 5px #ff4d9a; animation: shift-swatch 9s ease-in-out infinite alternate; }
 .themes button[data-theme="tide"] { background: linear-gradient(135deg, #06201c, #101428); box-shadow: inset 0 0 0 5px #3ee0c3; animation: tide-swatch 11s ease-in-out infinite alternate; }
+.themes button[data-theme="chrome"] { background: #121416; box-shadow: inset 0 0 0 5px #d5dee8; }
+.themes button[data-theme="platinum"] { background: #e7ebf0; box-shadow: inset 0 0 0 5px #3d6f99; }
 @keyframes shift-swatch { to { box-shadow: inset 0 0 0 5px #67f0ff; } }
 @keyframes tide-swatch { to { box-shadow: inset 0 0 0 5px #7aa6ff; } }
 .themes button.locked { opacity: 0.28; filter: grayscale(0.85); }

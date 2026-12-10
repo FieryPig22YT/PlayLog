@@ -124,6 +124,14 @@ function Find-CatalogByExe {
             if ($exe -ieq $ExeName) { return $entry }
         }
     }
+    if (Test-GenericExe $ExeName) { return $null }
+    if (Test-DeniedExe $ExeName) { return $null }
+    $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($ExeName))
+    if ($stem.Length -lt 4) { return $null }
+    if ($script:NoiseExes.ContainsKey($ExeName.ToLowerInvariant())) { return $null }
+    foreach ($entry in @($script:Catalog)) {
+        if ((Normalize-GameName $entry.name) -eq $stem) { return $entry }
+    }
     return $null
 }
 
