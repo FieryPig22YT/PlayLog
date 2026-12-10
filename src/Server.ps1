@@ -20,18 +20,21 @@ function Start-PlaylogServer {
         Write-Host "Playlog tracker ready at $url"
     }
 
+    try { Start-PlaylogUpdateLookup (Get-PlaylogLocalVersion) } catch {}
+
     while (-not $script:StopServer) {
-        Update-TrackingIfDue
-        if (-not $listener.Pending()) {
-            Start-Sleep -Milliseconds 80
+        try { Complete-PlaylogUpdateLookup } catch {}
+        if ($listener.Pending()) {
+            $client = $listener.AcceptTcpClient()
+            try { Handle-Client $client } catch {
+                Write-Host ("Request error: " + $_.Exception.Message)
+            } finally {
+                try { $client.Close() } catch {}
+            }
             continue
         }
-        $client = $listener.AcceptTcpClient()
-        try { Handle-Client $client } catch {
-            Write-Host ("Request error: " + $_.Exception.Message)
-        } finally {
-            try { $client.Close() } catch {}
-        }
+        Update-TrackingIfDue
+        if (-not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
     }
     $listener.Stop()
 }
@@ -154,11 +157,26 @@ function Send-Json {
 
 function Send-Snapshot {
     param($Stream, [int]$Status = 200, $Extra)
-    $snap = Get-SnapshotObject
     if ($Extra) {
+        $snap = Get-SnapshotObject
         foreach ($key in @($Extra.Keys)) { $snap[$key] = $Extra[$key] }
+        Send-Json $Stream $Status $snap
+        return
     }
-    Send-Json $Stream $Status $snap
+    $active = ''
+    if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
+    $disc = '0'
+    if ($script:DiscordConnected) { $disc = '1' }
+    $rev = 0
+    if ($script:StoreRevision) { $rev = [int]$script:StoreRevision }
+    $key = "$rev|$active|$disc"
+    if ($script:SnapshotKey -ne $key -or -not $script:SnapshotBytes) {
+        $json = (Get-SnapshotObject) | ConvertTo-Json -Depth 12 -Compress
+        if (-not $json) { $json = '{}' }
+        $script:SnapshotBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        $script:SnapshotKey = $key
+    }
+    Send-Bytes $Stream $Status 'application/json; charset=utf-8' $script:SnapshotBytes
 }
 
 function Send-File {
@@ -235,7 +253,7 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'GET' -and $path -eq '/api/update') {
-        Send-Json $Stream 200 (Get-PlaylogUpdateInfo)
+        Send-Json $Stream 200 (Request-PlaylogUpdate)
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/update') {
@@ -370,6 +388,15 @@ function Invoke-Route {
         $script:DiscordShownId = ''
         $script:DiscordRetry = [datetime]::MinValue
         Send-Snapshot $Stream
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/restart') {
+        $runner = Join-Path $env:TEMP 'playlog-restart.ps1'
+        Copy-Item -LiteralPath (Join-Path $script:Root 'src\Restart-Playlog.ps1') -Destination $runner -Force
+        $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$runner`" -Dest `"$script:Root`""
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $arg -WindowStyle Hidden | Out-Null
+        $script:StopServer = $true
+        Send-Json $Stream 200 @{ ok = $true }
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/shutdown') {

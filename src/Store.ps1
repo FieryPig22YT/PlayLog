@@ -157,6 +157,8 @@ function Save-Store {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
+    $script:StoreRevision = [int]$script:StoreRevision + 1
+    $script:SnapshotBytes = $null
     $json = $script:Store | ConvertTo-Json -Depth 12
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $tmp = $script:StorePath + '.tmp'

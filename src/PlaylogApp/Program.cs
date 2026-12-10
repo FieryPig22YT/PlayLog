@@ -93,9 +93,12 @@ namespace Playlog
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("Open Playlog");
             openItem.Click += delegate { ShowPlaylog(); };
+            ToolStripMenuItem restartItem = new ToolStripMenuItem("Restart Playlog");
+            restartItem.Click += delegate { RestartClient(); };
             ToolStripMenuItem quitItem = new ToolStripMenuItem("Quit");
             quitItem.Click += delegate { Quit(); };
             menu.Items.Add(openItem);
+            menu.Items.Add(restartItem);
             menu.Items.Add(quitItem);
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { ShowPlaylog(); };
@@ -228,6 +231,18 @@ namespace Playlog
             info.CreateNoWindow = true;
             info.UseShellExecute = false;
             Process.Start(info);
+        }
+
+        void RestartClient()
+        {
+            try
+            {
+                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/restart");
+                request.Method = "POST";
+                request.Timeout = 4000;
+                request.GetResponse().Close();
+            }
+            catch { }
         }
 
         void Quit()

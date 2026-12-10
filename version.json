@@ -1,8 +1,9 @@
 {
-  "version": "1.1.3",
+  "version": "1.1.5",
   "notes": [
-    "The playing bar hides when no game is in front",
-    "Hours follow Steam's own playtime, including shorter sessions",
-    "Hour totals keep one decimal so they stay closer to the launcher"
+    "Changelog, update check, and restart answer right away",
+    "Restart Playlog from the sidebar and the tray menu",
+    "Play 3 games this week counts short sessions and launcher play",
+    "Opening animation for the app and the logo"
   ]
 }

@@ -125,17 +125,12 @@ function themeStats() {
   const thisWeek = secondsBetween(start, next) / 3600;
   const lastWeek = secondsBetween(last, start) / 3600;
   const target = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek)) : 5);
-  const weekIds = new Set(sessions().filter((session) => {
-    if (!session || session.source === "import" || !session.startedAt || (session.seconds || 0) < 60) return false;
-    const when = new Date(session.startedAt);
-    return when >= start && when < next;
-  }).map((session) => session.gameId));
   return {
     hours: totalSeconds() / 3600,
     completed: games().filter((game) => !game.hidden && game.status === "completed").length,
     streak: Math.max(streak(), bestStreak()),
     weekGoal: thisWeek >= target,
-    spread: weekIds.size
+    spread: playedThisWeek(start, next).size
   };
 }
 function themeOpen(theme) {
@@ -220,6 +215,7 @@ async function refresh() {
     if (inflight) return;
     apply(snap);
     setBanner("");
+    finishBoot();
   } catch (_) {
     setBanner("Playlog stopped responding. Keep the Playlog window open.");
   }
@@ -394,7 +390,7 @@ function bestStreak() {
   let prev = null;
   days.forEach((time) => {
     if (time === prev) return;
-    run = prev != null && time - prev === 86400000 ? run + 1 : 1;
+    run = prev != null && Math.round((time - prev) / 86400000) === 1 ? run + 1 : 1;
     if (run > best) best = run;
     prev = time;
   });
@@ -903,7 +899,7 @@ function builtinAchievements() {
     { id: "star", title: "Starred", detail: "Favorite a game", on: list.some((game) => game.favorite) },
     { id: "critic", title: "Critic", detail: "Rate a game", on: list.some((game) => game.rating > 0) },
     { id: "weekgoal", title: "Week cleared", detail: "Hit this week's hour goal", on: themeStats().weekGoal },
-    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: themeStats().spread >= 3 }
+    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: playedThisWeek().size >= 3 }
   ];
 }
 
@@ -1003,6 +999,29 @@ function achievementsHtml() {
     </div>`;
 }
 
+function playedThisWeek(start, next) {
+  const from = start || weekStart(0);
+  const until = next || weekStart(1);
+  const visible = new Set(games().filter((game) => game && !game.hidden).map((game) => game.id));
+  const ids = new Set();
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.gameId || !visible.has(session.gameId)) return;
+    const seconds = Number(session.seconds) || 0;
+    if (session.endedAt && seconds < 30) return;
+    if (!session.startedAt) return;
+    const when = new Date(session.startedAt);
+    const end = new Date(when.getTime() + seconds * 1000);
+    if (end > from && when < until) ids.add(session.gameId);
+  });
+  games().forEach((game) => {
+    if (!game || !visible.has(game.id) || !game.lastPlayed) return;
+    const when = new Date(game.lastPlayed);
+    if (when >= from && when < until) ids.add(game.id);
+  });
+  const active = ui.snap && ui.snap.activeGameId;
+  if (active && visible.has(active)) ids.add(active);
+  return ids;
+}
 function weekStart(offset) {
   const now = new Date();
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + (offset || 0) * 7);
@@ -1030,7 +1049,7 @@ function goalCard(title, meta, current, target, gameId) {
   const safe = target > 0 ? target : 1;
   const pct = Math.min(100, Math.max(0, current / safe * 100));
   const done = current >= safe;
-  return `<article class="tile${done ? " done" : ""}"><h3>${esc(title)}</h3><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
+  return `<article class="tile${done ? " done" : ""}"><div class="tile-top"><h3>${esc(title)}</h3>${done ? `<span class="done-mark">Done</span>` : ""}</div><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
 }
 function goalsHtml() {
   const start = weekStart(0);
@@ -1087,10 +1106,17 @@ function missionsHtml() {
   const start = weekStart(0);
   const next = weekStart(1);
   const last = weekStart(-1);
-  const weekSessions = sessions().filter((session) => session && session.source !== "import" && session.startedAt && new Date(session.startedAt) >= start && new Date(session.startedAt) < next && (session.seconds || 0) >= 60);
-  const distinct = new Set(weekSessions.map((session) => session.gameId)).size;
+  const weekIds = playedThisWeek(start, next);
+  const names = [...weekIds].map((id) => gameName(id)).filter(Boolean);
+  const shown = names.slice(0, 3);
+  const extra = names.length - shown.length;
   const cards = [];
-  cards.push(goalCard("Play 2 different games", distinct + " of 2 this week", distinct, 2));
+  cards.push(goalCard(
+    "Play 3 different games",
+    weekIds.size + " of 3 this week" + (shown.length ? " · " + shown.join(", ") + (extra > 0 ? " +" + extra : "") : ""),
+    weekIds.size,
+    3
+  ));
   const focus = trackedGames()
     .filter((game) => game.status === "playing" || game.status === "backlog")
     .slice()
@@ -1325,8 +1351,20 @@ function syncDrawer(force) {
 
 function setView(view) {
   ui.view = view;
+  const page = document.getElementById("view");
+  if (page) {
+    page.classList.remove("view-in");
+    void page.offsetWidth;
+    page.classList.add("view-in");
+  }
   if (view === "add") loadProcesses();
   render(true);
+}
+function finishBoot() {
+  const boot = document.getElementById("boot");
+  if (!boot || boot.classList.contains("hide")) return;
+  boot.classList.add("hide");
+  setTimeout(() => { if (boot.parentNode) boot.remove(); }, 480);
 }
 function closeDrawer() {
   ui.selectedId = null;
@@ -1536,6 +1574,12 @@ async function onClick(event) {
     if (snap) toast(enabled ? "Discord presence on" : "Discord presence off");
     return;
   }
+  if (act === "restart-client") {
+    toast("Restarting Playlog");
+    try { await api("/api/restart", { method: "POST", body: {} }); }
+    catch (error) { toast(error.message); }
+    return;
+  }
   if (act === "show-changes") {
     await showChanges();
     return;
@@ -1583,6 +1627,7 @@ async function onClick(event) {
   if (act === "check-update") {
     const button = target;
     button.disabled = true;
+    toast("Checking for updates");
     try { await checkUpdate(true); }
     finally { button.disabled = false; }
     return;
@@ -1597,6 +1642,7 @@ async function onClick(event) {
     const button = target;
     button.disabled = true;
     button.textContent = "Updating…";
+    await new Promise((resolve) => setTimeout(resolve, 30));
     try {
       await api("/api/update", { method: "POST" });
       document.getElementById("update-title").textContent = "Playlog is updating";
@@ -1845,6 +1891,13 @@ window.addEventListener("keydown", (event) => {
 function noteList(raw) {
   return (Array.isArray(raw) ? raw : (raw ? String(raw).split(/\r?\n/) : [])).map((line) => String(line).trim()).filter(Boolean);
 }
+function placeChanges(pop) {
+  const button = document.querySelector('[data-act="show-changes"]');
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
+  pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
+}
 async function showChanges() {
   const pop = document.getElementById("changes");
   if (!pop) return;
@@ -1852,24 +1905,17 @@ async function showChanges() {
     pop.hidden = true;
     return;
   }
-  let version = document.getElementById("app-version").textContent || "";
-  let notes = [];
+  placeChanges(pop);
+  pop.hidden = false;
   try {
     const info = await api("/api/changes");
-    if (info) {
-      if (info.version) version = info.version;
-      notes = noteList(info.notes);
+    if (!info || pop.hidden) return;
+    if (info.version) document.getElementById("changes-version").textContent = info.version;
+    const notes = noteList(info.notes);
+    if (notes.length) {
+      document.getElementById("changes-notes").innerHTML = notes.map((line) => `<li>${esc(line)}</li>`).join("");
     }
   } catch (_) {}
-  document.getElementById("changes-version").textContent = version;
-  document.getElementById("changes-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
-  const button = document.querySelector('[data-act="show-changes"]');
-  if (button) {
-    const rect = button.getBoundingClientRect();
-    pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
-    pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
-  }
-  pop.hidden = false;
 }
 function paintVersion(info) {
   const el = document.getElementById("app-version");
@@ -1888,7 +1934,11 @@ function showUpdatePrompt(info) {
 async function checkUpdate(force) {
   if (!force && (ui.updateChecked || ui.updateDismissed)) return;
   try {
-    const info = await api("/api/update");
+    let info = await api("/api/update");
+    for (let i = 0; i < 24 && info && info.checking; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      info = await api("/api/update");
+    }
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     paintVersion(info);
@@ -1911,4 +1961,5 @@ window.checkPlaylogUpdate = function () {
 loadUi();
 refresh();
 checkUpdate();
+setTimeout(finishBoot, 1800);
 setInterval(refresh, 4000);
