@@ -5,11 +5,10 @@ $script:DiscordShownId = ''
 $script:DiscordRetry = [datetime]::MinValue
 
 function Get-DiscordConfig {
-    $clientId = ''
+    $clientId = '1575226910777147563'
     $enabled = $false
-    if ($script:Store -and $script:Store.settings) {
-        if ($script:Store.settings.discordClientId) { $clientId = ([string]$script:Store.settings.discordClientId).Trim() }
-        if ($script:Store.settings.discordEnabled) { $enabled = [bool]$script:Store.settings.discordEnabled }
+    if ($script:Store -and $script:Store.settings -and $script:Store.settings.discordEnabled) {
+        $enabled = [bool]$script:Store.settings.discordEnabled
     }
     [ordered]@{
         enabled = $enabled

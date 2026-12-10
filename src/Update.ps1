@@ -85,6 +85,19 @@ function Get-PlaylogRemoteManifest {
     }
 }
 
+function Get-PlaylogLocalNotes {
+    $notes = New-Object System.Collections.Generic.List[string]
+    $path = Join-Path $script:Root 'version.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $notes }
+    try {
+        $manifest = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($line in @($manifest.notes)) {
+            if ($line) { $notes.Add(([string]$line).Trim()) }
+        }
+    } catch {}
+    return $notes
+}
+
 function Get-PlaylogUpdateInfo {
     $current = Get-PlaylogLocalVersion
     $latest = $current
@@ -105,6 +118,7 @@ function Get-PlaylogUpdateInfo {
         latest = $latest
         available = $available
         notes = $notes
+        changes = (Get-PlaylogLocalNotes)
         tag = $tag
     }
 }

@@ -1,10 +1,13 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "notes": [
+    "Discord presence uses the built-in application ID",
+    "Chrome and Platinum themes sit with the other themes",
+    "The background stays smooth when the window is small",
+    "A manuscript button shows these latest changes",
     "The window keeps every label visible at any size",
-    "Added Chrome and Platinum themes",
     "Recognize common game executables outside of launchers",
-    "Added a download button beside the version to check for updates",
+    "A download button checks for updates",
     "The version matches the GitHub release title",
     "Publishing a new version on main creates the release",
     "The update popup downloads the latest release in one step"

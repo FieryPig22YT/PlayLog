@@ -197,16 +197,25 @@ html[data-theme="tide"] {
 
 * { box-sizing: border-box; }
 html, body { min-height: 100%; }
+html { background: var(--bg); }
 body {
   margin: 0;
-  background:
-    radial-gradient(980px 460px at 0% -12%, var(--glow), transparent 52%),
-    radial-gradient(760px 420px at 100% 0%, var(--glow-2), transparent 48%),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
   font-family: var(--sans);
   font-size: 15px;
   line-height: 1.45;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(980px 460px at 0% -12%, var(--glow), transparent 52%),
+    radial-gradient(760px 420px at 100% 0%, var(--glow-2), transparent 48%);
+  background-repeat: no-repeat;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -318,6 +327,23 @@ img { max-width: 100%; }
 }
 .update-check svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .update-check:hover { color: var(--text); background: var(--card-2); }
+.changes-pop {
+  position: fixed;
+  z-index: 50;
+  width: min(280px, calc(100vw - 16px));
+  max-height: min(360px, 70vh);
+  overflow: auto;
+  padding: 14px 14px 12px;
+  border-radius: 16px;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.changes-pop h2 { margin: 2px 0 8px; font-family: var(--serif); font-size: 22px; font-weight: 560; }
+.changes-pop ul { margin: 0 0 12px; padding-left: 18px; color: var(--muted); }
+.changes-pop li + li { margin-top: 6px; }
+.changes-pop[hidden] { display: none; }
 .pulse {
   width: 8px; height: 8px; border-radius: 99px; background: var(--lime);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--lime) 18%, transparent);
