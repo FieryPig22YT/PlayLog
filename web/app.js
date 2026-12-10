@@ -148,11 +148,27 @@ function paintThemes() {
   const box = document.getElementById("themes");
   if (!box) return;
   const locked = THEMES.filter((theme) => !themeOpen(theme)).length;
-  box.innerHTML = THEMES.map((theme) => {
-    const open = themeOpen(theme);
-    const title = open ? theme.name : theme.name + " — " + theme.need;
-    return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
-  }).join("");
+  const existing = box.querySelectorAll("[data-theme]");
+  if (existing.length === THEMES.length) {
+    THEMES.forEach((theme, index) => {
+      const button = existing[index];
+      const open = themeOpen(theme);
+      const title = open ? theme.name : theme.name + " — " + theme.need;
+      button.classList.toggle("on", ui.theme === theme.id);
+      button.classList.toggle("locked", !open);
+      button.classList.toggle("fade", !!theme.fade);
+      if (button.title !== title) {
+        button.title = title;
+        button.setAttribute("aria-label", title);
+      }
+    });
+  } else {
+    box.innerHTML = THEMES.map((theme) => {
+      const open = themeOpen(theme);
+      const title = open ? theme.name : theme.name + " — " + theme.need;
+      return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
+    }).join("");
+  }
   box.title = locked ? locked + " themes still locked" : "All themes unlocked";
 }
 let seenUnlocks = null;
@@ -171,10 +187,11 @@ function noteUnlocks() {
 function applyTheme(name) {
   const match = THEMES.find((theme) => theme.id === name);
   const theme = match && themeOpen(match) ? match.id : "ink";
+  const same = ui.theme === theme && document.documentElement.dataset.theme === theme;
   ui.theme = theme;
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("playlog-theme", theme);
-  paintThemes();
+  if (!same) paintThemes();
 }
 applyTheme(localStorage.getItem("playlog-theme") || "ink");
 
@@ -184,7 +201,14 @@ function apply(snap, force) {
   snap.sessions = arr(snap.sessions);
   ui.snap = snap;
   ui.offline = false;
-  if (snap.theme) applyTheme(snap.theme);
+  if (ui.themeHold) {
+    if (snap.theme === ui.themeHold) ui.themeHold = "";
+    paintThemes();
+  } else if (snap.theme && snap.theme !== ui.theme) {
+    applyTheme(snap.theme);
+  } else {
+    paintThemes();
+  }
   noteUnlocks();
   render(!!force);
 }
@@ -553,7 +577,7 @@ function libraryHtml() {
           <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">List</button>
         </div>
         ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
-        ${games().some((game) => !game.cover) ? `<button type="button" class="ghost" data-act="fill-covers">Find missing covers</button>` : ""}
+        <button type="button" class="ghost" data-act="fill-covers">Search for missing covers</button>
       </div>
     </div>
     ${showContinue && recent.length ? `<div class="section-label">Jump back in</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
@@ -745,13 +769,12 @@ function coverPicksHtml(game) {
   if (!ui.coverHits || ui.coverHits.id !== game.id) return "";
   if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam…</p>`;
   const hits = arr(ui.coverHits.matches);
-  if (!hits.length) return `<p class="muted">No Steam art matched that name.</p>`;
+  if (!hits.length) return `<p class="muted">No cover matched. Change the search name and try again.</p>`;
   return `<div class="cover-picks">${hits.map((hit) => `<button type="button" class="cover-pick" data-act="use-cover" data-id="${esc(game.id)}" data-app="${esc(hit.appId)}" data-url="${esc(hit.image)}"><img alt="" src="${esc(hit.image)}" /><span>${esc(hit.name)}</span></button>`).join("")}</div>`;
 }
 
 function settingsHtml() {
   const discord = (ui.snap && ui.snap.discord) || {};
-  const missing = games().filter((game) => !game.cover).length;
   return `<div class="settings">
     <section class="panel">
       <h2>Discord</h2>
@@ -761,8 +784,8 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam by the game's name. An exact name match is saved. Anything uncertain stays blank so you can pick it in the game panel.</p>
-      <button type="button" class="primary" data-act="fill-covers" ${missing ? "" : "disabled"}>${missing ? "Find " + missing + " missing covers" : "Every game has a cover"}</button>
+      <p>Missing art is looked up on Steam. Open a game to search for a different cover if the saved one is wrong.</p>
+      <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
   </div>`;
 }
@@ -798,13 +821,14 @@ function drawerHtml(game) {
       <div class="meta"><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.appId ? `<span>App ${esc(game.appId)}</span>` : ""}</div>
       <button type="button" class="ghost" data-act="close">Close</button>
     </div>
-    ${coverHtml(game.name, game.cover)}
+    <button type="button" class="cover-search" data-act="find-cover" data-id="${esc(game.id)}" title="Search for a new cover">${coverHtml(game.name, game.cover)}</button>
     <div class="actions" style="margin-top:8px">
-      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Find cover</button>
+      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Search for a new cover</button>
       <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">From a file</button>
       <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? "Favorited" : "Favorite"}</button>
       <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? "Unpin" : "Pin"}</button>
     </div>
+    <label class="field"><span>Cover search</span><input id="cover-query" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" /></label>
     ${coverPicksHtml(game)}
     <label class="field"><span>Name</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
     <div class="seg">
@@ -1430,8 +1454,11 @@ async function onClick(event) {
       toast(def && def.need ? def.need : "That theme is still locked");
       return;
     }
+    if (ui.theme === def.id) return;
     applyTheme(def.id);
-    mutate("/api/theme", { method: "POST", body: { theme: ui.theme } });
+    ui.themeHold = def.id;
+    try { await mutate("/api/theme", { method: "POST", body: { theme: ui.theme } }); }
+    finally { if (ui.themeHold === def.id) ui.themeHold = ""; }
     return;
   }
   if (act === "board") {
@@ -1469,10 +1496,14 @@ async function onClick(event) {
   if (act === "find-cover") {
     const game = gameById(id);
     if (!game) return;
+    const typed = document.getElementById("cover-query");
+    const query = (typed && typed.value.trim()) || game.name;
+    ui.coverQueryId = id;
+    ui.coverQuery = query;
     ui.coverHits = { id, matches: [], token: "loading" };
     syncDrawer();
     try {
-      const data = await api("/api/covers/search?q=" + encodeURIComponent(game.name));
+      const data = await api("/api/covers/search?q=" + encodeURIComponent(query));
       if (ui.selectedId !== id) return;
       ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
       syncDrawer();
@@ -1494,7 +1525,7 @@ async function onClick(event) {
   if (act === "fill-covers") {
     toast("Looking up covers…");
     const snap = await mutate("/api/covers/fill", { method: "POST", body: {} });
-    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers added") : "No exact Steam matches. Use Find cover on a game to pick one.");
+    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers saved") : "No covers matched. Open a game and search for a new one.");
     return;
   }
   if (act === "discord-toggle") {
@@ -1519,6 +1550,8 @@ async function onClick(event) {
     ui.achAll = false;
     ui.info = null;
     ui.coverHits = null;
+    ui.coverQuery = "";
+    ui.coverQueryId = "";
     syncDrawer();
     loadGameInfo(id);
     return;
