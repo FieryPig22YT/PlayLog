@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "notes": [
-    "Added manual checking for version"
+    "Added manual checking for version and changed check logo and added auto upload"
   ]
 }
