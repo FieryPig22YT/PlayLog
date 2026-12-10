@@ -1,0 +1,493 @@
+function Initialize-Store {
+    param([string]$DataDir)
+    $script:DataDir = $DataDir
+    $script:StorePath = Join-Path $DataDir 'library.json'
+    $covers = Join-Path $DataDir 'covers'
+    if (-not (Test-Path -LiteralPath $covers)) {
+        New-Item -ItemType Directory -Force -Path $covers | Out-Null
+    }
+    Load-Store
+}
+
+function New-PlaylogId {
+    param([string]$Prefix)
+    return $Prefix + [guid]::NewGuid().ToString('N').Substring(0, 10)
+}
+
+function Convert-StringArray {
+    param($Value)
+    if ($null -eq $Value) { return }
+    if ($Value -is [string]) {
+        if ($Value.Trim().Length -gt 0) { $Value.Trim() }
+        return
+    }
+    foreach ($item in $Value) {
+        if ($null -eq $item) { continue }
+        if ($item -is [string]) {
+            if ($item.Trim().Length -gt 0) { $item.Trim() }
+            continue
+        }
+        if ($item -is [System.Collections.IEnumerable]) {
+            foreach ($inner in $item) {
+                if ($null -eq $inner) { continue }
+                $text = [string]$inner
+                if ($text.Trim().Length -gt 0) { $text.Trim() }
+            }
+            continue
+        }
+        $text = [string]$item
+        if ($text.Trim().Length -gt 0) { $text.Trim() }
+    }
+}
+
+function New-EmptyStore {
+    $games = New-Object System.Collections.ArrayList
+    $sessions = New-Object System.Collections.ArrayList
+    $ignored = New-Object System.Collections.ArrayList
+    $settings = [pscustomobject]@{
+        ignored = $ignored
+        theme = 'ink'
+    }
+    foreach ($name in @('goals', 'missions', 'achievements', 'records', 'counters', 'dismissed')) {
+        $list = New-Object System.Collections.ArrayList
+        Set-NoteProperty $settings $name $list
+    }
+    return [pscustomobject]@{
+        version = 1
+        games = $games
+        sessions = $sessions
+        settings = $settings
+    }
+}
+
+function Set-NoteProperty {
+    param($Object, [string]$Name, $Value)
+    $existing = $Object.PSObject.Properties[$Name]
+    if ($existing) { $Object.PSObject.Properties.Remove($Name) }
+    $note = New-Object System.Management.Automation.PSNoteProperty($Name, $Value)
+    $Object.PSObject.Properties.Add($note)
+}
+
+function Ensure-TrackerLists {
+    foreach ($name in @('goals', 'missions', 'achievements', 'records', 'counters', 'dismissed')) {
+        $prop = $script:Store.settings.PSObject.Properties[$name]
+        if ($prop -and $prop.Value -is [System.Collections.ArrayList]) { continue }
+        $list = New-Object System.Collections.ArrayList
+        if ($prop -and $prop.Value) {
+            foreach ($item in @($prop.Value)) {
+                if ($item) { [void]$list.Add($item) }
+            }
+        }
+        Set-NoteProperty $script:Store.settings $name $list
+    }
+    if (-not $script:Store.settings.PSObject.Properties['theme']) {
+        Set-NoteProperty $script:Store.settings 'theme' 'ink'
+    }
+}
+
+function Get-TrackerBucket {
+    param([string]$Name)
+    Ensure-TrackerLists
+    ,$script:Store.settings.PSObject.Properties[$Name].Value
+}
+
+function Convert-RawStore {
+    param($Raw)
+    $store = New-EmptyStore
+    if ($null -eq $Raw) { return $store }
+    if ($Raw.games) {
+        foreach ($game in @($Raw.games)) { [void]$store.games.Add($game) }
+    }
+    if ($Raw.sessions) {
+        foreach ($session in @($Raw.sessions)) { [void]$store.sessions.Add($session) }
+    }
+    if ($Raw.settings -and $Raw.settings.ignored) {
+        foreach ($name in @($Raw.settings.ignored)) {
+            if ($name) { [void]$store.settings.ignored.Add(([string]$name).ToLowerInvariant()) }
+        }
+    }
+    if ($Raw.settings -and $Raw.settings.theme) { $store.settings.theme = [string]$Raw.settings.theme }
+    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled')) {
+        if ($Raw.settings -and $Raw.settings.PSObject.Properties[$key]) {
+            Set-NoteProperty $store.settings $key $Raw.settings.$key
+        }
+    }
+    foreach ($key in @('goals', 'missions', 'achievements', 'records', 'counters', 'dismissed')) {
+        $bucket = $store.settings.PSObject.Properties[$key].Value
+        $rawProp = $null
+        if ($Raw.settings) { $rawProp = $Raw.settings.PSObject.Properties[$key] }
+        if ($rawProp -and $rawProp.Value) {
+            foreach ($item in @($rawProp.Value)) {
+                if ($item) { [void]$bucket.Add($item) }
+            }
+        }
+    }
+    return $store
+}
+
+function Load-Store {
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $path = $script:StorePath
+    $bak = $path + '.bak'
+    $rawText = $null
+    if (Test-Path -LiteralPath $path) {
+        try { $rawText = [System.IO.File]::ReadAllText($path, $utf8) } catch { $rawText = $null }
+    }
+    if (-not $rawText -and (Test-Path -LiteralPath $bak)) {
+        try { $rawText = [System.IO.File]::ReadAllText($bak, $utf8) } catch { $rawText = $null }
+    }
+    if (-not $rawText) {
+        $script:Store = New-EmptyStore
+        Ensure-TrackerLists
+        Save-Store
+        return
+    }
+    try {
+        $script:Store = Convert-RawStore ($rawText | ConvertFrom-Json)
+        Ensure-TrackerLists
+    } catch {
+        $script:Store = New-EmptyStore
+        Ensure-TrackerLists
+        Save-Store
+    }
+}
+
+function Save-Store {
+    $dir = Split-Path -Parent $script:StorePath
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $json = $script:Store | ConvertTo-Json -Depth 12
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $tmp = $script:StorePath + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, $json, $utf8)
+    if (Test-Path -LiteralPath $script:StorePath) {
+        [System.IO.File]::Replace($tmp, $script:StorePath, ($script:StorePath + '.bak'), $true)
+    } else {
+        [System.IO.File]::Move($tmp, $script:StorePath)
+    }
+}
+
+function Find-Game {
+    param([string]$Id)
+    foreach ($game in @($script:Store.games)) {
+        if ([string]$game.id -eq $Id) { return $game }
+    }
+    return $null
+}
+
+function Get-GameSessions {
+    param([string]$GameId)
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $GameId) { $session }
+    }
+}
+
+function Update-GameTotals {
+    param([string]$GameId)
+    $game = Find-Game $GameId
+    if (-not $game) { return }
+    $seconds = 0
+    $last = $null
+    foreach ($session in @(Get-GameSessions $GameId)) {
+        $seconds += [int]$session.seconds
+        $stamp = $session.startedAt
+        if ($stamp) {
+            try {
+                $when = [datetime]::Parse([string]$stamp)
+                if ([string]$session.source -ne 'import' -and $session.seconds) {
+                    $when = $when.AddSeconds([int]$session.seconds)
+                }
+                if ($null -eq $last -or $when -gt $last) { $last = $when }
+            } catch {}
+        }
+    }
+    $game.playtimeSeconds = [int]$seconds
+    if ($last) { $game.lastPlayed = $last.ToString('o') }
+    else { $game.lastPlayed = $null }
+}
+
+function Set-GameField {
+    param($Game, [string]$Name, $Value)
+    try {
+        Set-NoteProperty $Game $Name $Value
+    } catch {
+        throw ("Set-GameField " + $Name + " " + $_.Exception.Message)
+    }
+}
+
+function Format-Game {
+    param($Game)
+    $exe = ''
+    if ($Game.exePath) { $exe = [string]$Game.exePath }
+    $install = ''
+    if ($Game.installDir) { $install = [string]$Game.installDir }
+    $goal = $null
+    if ($null -ne $Game.goalHours -and [string]$Game.goalHours -ne '') {
+        $goal = [double]$Game.goalHours
+    }
+    $cover = ''
+    if ($Game.cover) { $cover = [string]$Game.cover }
+    $last = $null
+    if ($Game.lastPlayed) { $last = [string]$Game.lastPlayed }
+    $added = $null
+    if ($Game.addedAt) { $added = [string]$Game.addedAt }
+    [ordered]@{
+        id = [string]$Game.id
+        name = [string]$Game.name
+        platform = $(if ($Game.platform) { [string]$Game.platform } else { 'manual' })
+        appId = $(if ($Game.appId) { [string]$Game.appId } else { '' })
+        exePath = $exe
+        exeNames = @(Convert-StringArray $Game.exeNames)
+        installDir = $install
+        launchUrl = $(if ($Game.launchUrl) { [string]$Game.launchUrl } else { '' })
+        cover = $cover
+        status = $(if ($Game.status) { [string]$Game.status } else { 'backlog' })
+        rating = $(if ($Game.rating) { [int]$Game.rating } else { 0 })
+        notes = $(if ($null -ne $Game.notes) { [string]$Game.notes } else { '' })
+        tags = @(Convert-StringArray $Game.tags)
+        favorite = [bool]$Game.favorite
+        pinned = [bool]$Game.pinned
+        hidden = [bool]$Game.hidden
+        playtimeSeconds = $(if ($Game.playtimeSeconds) { [int]$Game.playtimeSeconds } else { 0 })
+        lastPlayed = $last
+        addedAt = $added
+        goalHours = $goal
+        exeExists = [bool]($exe -and (Test-Path -LiteralPath $exe))
+        installExists = [bool]($install -and (Test-Path -LiteralPath $install))
+        installed = [bool](($exe -and (Test-Path -LiteralPath $exe)) -or ($install -and (Test-Path -LiteralPath $install)) -or ([string]$Game.platform -eq 'manual') -or -not $Game.platform)
+    }
+}
+
+function Format-Session {
+    param($Session)
+    $ended = $null
+    if ($Session.endedAt) { $ended = [string]$Session.endedAt }
+    [ordered]@{
+        id = [string]$Session.id
+        gameId = [string]$Session.gameId
+        startedAt = [string]$Session.startedAt
+        endedAt = $ended
+        seconds = $(if ($Session.seconds) { [int]$Session.seconds } else { 0 })
+        source = $(if ($Session.source) { [string]$Session.source } else { 'manual' })
+    }
+}
+
+function Get-SnapshotObject {
+    $games = New-Object System.Collections.Generic.List[object]
+    foreach ($game in @($script:Store.games)) { $games.Add((Format-Game $game)) }
+    $sessions = New-Object System.Collections.Generic.List[object]
+    foreach ($session in @($script:Store.sessions)) { $sessions.Add((Format-Session $session)) }
+    $active = $null
+    if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
+    [ordered]@{
+        games = $games
+        sessions = $sessions
+        activeGameId = $active
+        serverTime = (Get-Date).ToString('o')
+        theme = $(if ($script:Store.settings.theme) { [string]$script:Store.settings.theme } else { 'ink' })
+        trackers = (Get-TrackerSnapshot)
+        discord = (Get-DiscordConfig)
+    }
+}
+
+function Format-Tracker {
+    param($Item)
+    $text = {
+        param($Value)
+        if ($null -eq $Value) { return '' }
+        return [string]$Value
+    }
+    $num = {
+        param($Value)
+        if ($null -eq $Value -or [string]$Value -eq '') { return 0 }
+        return [double]$Value
+    }
+    [ordered]@{
+        id = [string]$Item.id
+        title = [string]$Item.title
+        detail = (& $text $Item.detail)
+        notes = (& $text $Item.notes)
+        gameId = (& $text $Item.gameId)
+        kind = $(if ($Item.kind) { [string]$Item.kind } else { 'custom' })
+        target = (& $num $Item.target)
+        progress = (& $num $Item.progress)
+        count = $(if ($null -ne $Item.count) { [int]$Item.count } else { 0 })
+        step = $(if ($Item.step) { [int]$Item.step } else { 1 })
+        value = (& $text $Item.value)
+        unit = (& $text $Item.unit)
+        deadline = (& $text $Item.deadline)
+        due = (& $text $Item.due)
+        date = (& $text $Item.date)
+        done = [bool]$Item.done
+        createdAt = (& $text $Item.createdAt)
+    }
+}
+
+function Get-TrackerSnapshot {
+    $pack = [ordered]@{}
+    foreach ($key in @('goals', 'missions', 'achievements', 'records', 'counters')) {
+        $list = New-Object System.Collections.Generic.List[object]
+        $bucket = Get-TrackerBucket $key
+        foreach ($item in $bucket) {
+            if ($item) { $list.Add((Format-Tracker $item)) }
+        }
+        $pack[$key] = $list
+    }
+    return $pack
+}
+
+function Find-Tracker {
+    param([string]$Kind, [string]$Id)
+    $bucket = Get-TrackerBucket $Kind
+    foreach ($item in $bucket) {
+        if ($item -and [string]$item.id -eq $Id) { return $item }
+    }
+    return $null
+}
+
+function Add-Tracker {
+    param([string]$Kind, $Body)
+    Ensure-TrackerLists
+    $allowed = @('goals', 'missions', 'achievements', 'records', 'counters')
+    if ($allowed -notcontains $Kind) { throw 'Unknown tracker' }
+    $title = ''
+    if ($Body.title) { $title = ([string]$Body.title).Trim() }
+    if (-not $title) { throw 'Give it a name.' }
+    if ($title.Length -gt 80) { $title = $title.Substring(0, 80) }
+    $trackerKind = 'custom'
+    if ($Body.kind) { $trackerKind = [string]$Body.kind }
+    $item = [pscustomobject]@{
+        id = (New-PlaylogId 't')
+        title = $title
+        detail = $(if ($Body.detail) { [string]$Body.detail } else { '' })
+        notes = $(if ($Body.notes) { [string]$Body.notes } else { '' })
+        gameId = $(if ($Body.gameId) { [string]$Body.gameId } else { '' })
+        kind = $trackerKind
+        target = $(if ($Body.target) { [double]$Body.target } else { 1 })
+        progress = $(if ($Body.progress) { [double]$Body.progress } else { 0 })
+        count = $(if ($Body.count) { [int]$Body.count } else { 0 })
+        step = $(if ($Body.step) { [int]$Body.step } else { 1 })
+        value = $(if ($Body.value) { [string]$Body.value } else { '' })
+        unit = $(if ($Body.unit) { [string]$Body.unit } else { '' })
+        deadline = $(if ($Body.deadline) { [string]$Body.deadline } else { '' })
+        due = $(if ($Body.due) { [string]$Body.due } else { '' })
+        date = $(if ($Body.date) { [string]$Body.date } else { '' })
+        done = [bool]$Body.done
+        createdAt = (Get-Date).ToString('o')
+    }
+    $bucket = Get-TrackerBucket $Kind
+    [void]$bucket.Add($item)
+    return $item
+}
+
+function Update-Tracker {
+    param([string]$Kind, [string]$Id, $Patch)
+    $item = Find-Tracker $Kind $Id
+    if (-not $item) { throw 'Not found' }
+    if ($null -eq $Patch) { return }
+    foreach ($prop in @($Patch.PSObject.Properties)) {
+        switch ($prop.Name) {
+            'title' { if ([string]$prop.Value) { $item.title = ([string]$prop.Value).Trim() } }
+            'detail' { $item.detail = [string]$prop.Value }
+            'notes' { $item.notes = [string]$prop.Value }
+            'gameId' { $item.gameId = [string]$prop.Value }
+            'kind' { $item.kind = [string]$prop.Value }
+            'target' { $item.target = [double]$prop.Value }
+            'progress' { $item.progress = [double]$prop.Value }
+            'count' { $item.count = [int]$prop.Value }
+            'step' { $item.step = [int]$prop.Value }
+            'value' { $item.value = [string]$prop.Value }
+            'unit' { $item.unit = [string]$prop.Value }
+            'deadline' { $item.deadline = [string]$prop.Value }
+            'due' { $item.due = [string]$prop.Value }
+            'date' { $item.date = [string]$prop.Value }
+            'done' { $item.done = [bool]$prop.Value }
+        }
+    }
+}
+
+function Remove-Tracker {
+    param([string]$Kind, [string]$Id)
+    $item = Find-Tracker $Kind $Id
+    if (-not $item) { return $false }
+    $bucket = Get-TrackerBucket $Kind
+    [void]$bucket.Remove($item)
+    return $true
+}
+
+function Test-GameInLibrary {
+    param($Candidate)
+    foreach ($game in @($script:Store.games)) {
+        $samePlatform = [string]$game.platform -eq [string]$Candidate.platform
+        if ($Candidate.appId -and $samePlatform -and [string]$game.appId -eq [string]$Candidate.appId) { return $true }
+        if ($Candidate.exePath -and $game.exePath -and ([string]$game.exePath -ieq [string]$Candidate.exePath)) { return $true }
+        if ($samePlatform -and [string]$game.name -eq [string]$Candidate.name) { return $true }
+    }
+    return $false
+}
+
+function Add-PlaySession {
+    param(
+        [string]$GameId,
+        [int]$Seconds,
+        [string]$Source,
+        [datetime]$StartedAt,
+        $EndedAt
+    )
+    $session = [pscustomobject]@{
+        id = (New-PlaylogId 's')
+        gameId = $GameId
+        startedAt = $StartedAt.ToString('o')
+        endedAt = $(if ($EndedAt) { ([datetime]$EndedAt).ToString('o') } else { $null })
+        seconds = [int]$Seconds
+        source = $Source
+    }
+    [void]$script:Store.sessions.Add($session)
+    Update-GameTotals $GameId
+    return $session
+}
+
+function Test-Dismissed {
+    param($Candidate)
+    if (-not $Candidate -or -not $Candidate.appId -or -not $Candidate.platform) { return $false }
+    Ensure-TrackerLists
+    $key = ([string]$Candidate.platform).ToLowerInvariant() + ':' + [string]$Candidate.appId
+    $list = $script:Store.settings.PSObject.Properties['dismissed'].Value
+    foreach ($entry in $list) {
+        if ([string]$entry -eq $key) { return $true }
+    }
+    return $false
+}
+
+function Remove-GameById {
+    param([string]$Id)
+    $game = Find-Game $Id
+    if (-not $game) { return $false }
+    if ($game.appId -and $game.platform) {
+        Ensure-TrackerLists
+        $key = ([string]$game.platform).ToLowerInvariant() + ':' + [string]$game.appId
+        $list = $script:Store.settings.PSObject.Properties['dismissed'].Value
+        $known = $false
+        foreach ($entry in $list) { if ([string]$entry -eq $key) { $known = $true; break } }
+        if (-not $known) { [void]$list.Add($key) }
+    }
+    [void]$script:Store.games.Remove($game)
+    $doomed = @($script:Store.sessions | Where-Object { [string]$_.gameId -eq $Id })
+    foreach ($session in $doomed) { [void]$script:Store.sessions.Remove($session) }
+    if ($script:ActiveGameId -eq $Id) { $script:ActiveGameId = $null }
+    return $true
+}
+
+function Remove-SessionById {
+    param([string]$Id)
+    $target = $null
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.id -eq $Id) { $target = $session; break }
+    }
+    if (-not $target) { return $false }
+    $gameId = [string]$target.gameId
+    [void]$script:Store.sessions.Remove($target)
+    Update-GameTotals $gameId
+    return $true
+}

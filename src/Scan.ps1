@@ -1,0 +1,1239 @@
+$script:Catalog = @()
+$script:Index = New-Object System.Collections.ArrayList
+$script:SteamApiCache = @{}
+$script:SkipDirs = @{
+    'engine' = $true
+    'redist' = $true
+    '_commonredist' = $true
+    'directx' = $true
+    'dotnet' = $true
+    'easyanticheat' = $true
+    'battleye' = $true
+    'crashdumps' = $true
+    'support' = $true
+    'videos' = $true
+    'video' = $true
+    'thirdparty' = $true
+    '__installer' = $true
+    'redistributables' = $true
+}
+$script:GenericExes = @{
+    'start_protected_game.exe' = $true
+    'launcher.exe' = $true
+    'game.exe' = $true
+    'start.exe' = $true
+    'play.exe' = $true
+    'app.exe' = $true
+    'client.exe' = $true
+    'bootstrap.exe' = $true
+}
+$script:ToolAppIds = @{
+    '228980' = $true
+    '1070560' = $true
+    '1391110' = $true
+    '1628350' = $true
+    '1493710' = $true
+    '2180100' = $true
+    '858280' = $true
+}
+$script:UtilityExes = @{
+    'crosshairx.exe' = $true
+    'wallpaper32.exe' = $true
+    'wallpaper64.exe' = $true
+}
+$script:NoiseExes = @{
+    'explorer.exe' = $true; 'searchhost.exe' = $true; 'startmenuexperiencehost.exe' = $true
+    'textinputhost.exe' = $true; 'runtimebroker.exe' = $true; 'applicationframehost.exe' = $true
+    'shellexperiencehost.exe' = $true; 'widgetservice.exe' = $true; 'widgets.exe' = $true
+    'sihost.exe' = $true; 'taskhostw.exe' = $true; 'dllhost.exe' = $true; 'conhost.exe' = $true
+    'cmd.exe' = $true; 'powershell.exe' = $true; 'pwsh.exe' = $true; 'windowsterminal.exe' = $true
+    'openconsole.exe' = $true; 'svchost.exe' = $true; 'dwm.exe' = $true; 'audiodg.exe' = $true
+    'chrome.exe' = $true; 'msedge.exe' = $true; 'firefox.exe' = $true; 'brave.exe' = $true
+    'opera.exe' = $true; 'discord.exe' = $true; 'spotify.exe' = $true; 'slack.exe' = $true
+    'teams.exe' = $true; 'ms-teams.exe' = $true; 'code.exe' = $true; 'cursor.exe' = $true
+    'devenv.exe' = $true; 'steam.exe' = $true; 'steamwebhelper.exe' = $true
+    'steamservice.exe' = $true; 'steamerrorreporter.exe' = $true; 'epicgameslauncher.exe' = $true
+    'epicwebhelper.exe' = $true; 'easyanticheat.exe' = $true; 'easyanticheat_eos.exe' = $true
+    'beservice.exe' = $true; 'riotclientservices.exe' = $true; 'riotclientux.exe' = $true
+    'riotclientuxrender.exe' = $true; 'leagueclient.exe' = $true; 'leagueclientux.exe' = $true
+    'leagueclientuxrender.exe' = $true; 'goggalaxy.exe' = $true; 'galaxyclient.exe' = $true
+    'battle.net.exe' = $true; 'onedrive.exe' = $true; 'obs64.exe' = $true; 'obs32.exe' = $true
+    'gamebar.exe' = $true; 'gamebarftserver.exe' = $true; 'systemsettings.exe' = $true
+    'notepad.exe' = $true; 'winword.exe' = $true; 'excel.exe' = $true; 'powerpnt.exe' = $true
+    'outlook.exe' = $true; 'node.exe' = $true; 'java.exe' = $true; 'javaw.exe' = $true
+    'python.exe' = $true; 'dotnet.exe' = $true; 'msbuild.exe' = $true; 'nvidia share.exe' = $true
+    'nvcontainer.exe' = $true; 'securityhealthsystray.exe' = $true; 'phoneexperiencehost.exe' = $true
+    'lockapp.exe' = $true; 'searchapp.exe' = $true; 'gameinputsvc.exe' = $true
+}
+
+function Load-Catalog {
+    $path = Join-Path $script:Root 'src\catalog.json'
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $raw = [System.IO.File]::ReadAllText($path, $utf8)
+    $parsed = $raw | ConvertFrom-Json
+    $list = New-Object System.Collections.ArrayList
+    foreach ($entry in $parsed) { [void]$list.Add($entry) }
+    $script:Catalog = $list
+}
+
+function Normalize-GameName {
+    param([string]$Name)
+    if (-not $Name) { return '' }
+    return ([regex]::Replace($Name.ToLowerInvariant(), '[^a-z0-9]+', ''))
+}
+
+function Get-SteamPresenceUrl {
+    param([string]$AppId)
+    if (-not $AppId) { return '' }
+    return "https://cdn.cloudflare.steamstatic.com/steam/apps/$AppId/library_600x900.jpg"
+}
+
+function Get-SteamCoverUrl {
+    param([string]$AppId)
+    if (-not $AppId) { return '' }
+    return "https://cdn.cloudflare.steamstatic.com/steam/apps/$AppId/header.jpg"
+}
+
+function Find-CatalogEntry {
+    param([string]$Name, [string]$AppId)
+    if ($AppId) {
+        foreach ($entry in @($script:Catalog)) {
+            if ([string]$entry.appId -eq [string]$AppId) { return $entry }
+        }
+    }
+    $needle = Normalize-GameName $Name
+    if (-not $needle) { return $null }
+    foreach ($entry in @($script:Catalog)) {
+        if ((Normalize-GameName $entry.name) -eq $needle) { return $entry }
+    }
+    $ordered = @($script:Catalog | Sort-Object { (Normalize-GameName $_.name).Length } -Descending)
+    foreach ($entry in $ordered) {
+        $candidate = Normalize-GameName $entry.name
+        if ($candidate.Length -ge 6 -and ($needle.Contains($candidate) -or $candidate.Contains($needle))) {
+            return $entry
+        }
+    }
+    return $null
+}
+
+function Find-CatalogByExe {
+    param([string]$ExeName)
+    if (-not $ExeName) { return $null }
+    foreach ($entry in @($script:Catalog)) {
+        foreach ($exe in @(Convert-StringArray $entry.exes)) {
+            if ($exe -ieq $ExeName) { return $entry }
+        }
+    }
+    return $null
+}
+
+function New-Candidate {
+    param(
+        [string]$Name,
+        [string]$Platform,
+        [string]$AppId = '',
+        [string]$InstallDir = '',
+        [string]$ExePath = '',
+        $ExeNames = @(),
+        [string]$LaunchUrl = '',
+        [string]$Cover = '',
+        [int]$PlaytimeMinutes = 0,
+        $LastPlayedUnix = $null,
+        $Tags = @(),
+        [bool]$Installed = $true
+    )
+    $tags = @(Convert-StringArray $Tags)
+    $exeNames = @(Convert-StringArray $ExeNames)
+    if (-not $Cover -and $AppId -and $Platform -eq 'steam') { $Cover = Get-SteamCoverUrl $AppId }
+    if (-not $Cover) {
+        $catalog = Find-CatalogEntry $Name $AppId
+        if ($catalog -and $catalog.appId) { $Cover = Get-SteamCoverUrl ([string]$catalog.appId) }
+        if ($catalog -and @($tags).Count -eq 0) { $tags = @(Convert-StringArray $catalog.tags) }
+    }
+    [pscustomobject]@{
+        name = $Name
+        platform = $(if ($Platform) { $Platform } else { 'manual' })
+        appId = $(if ($AppId) { $AppId } else { '' })
+        installDir = $(if ($InstallDir) { $InstallDir } else { '' })
+        exePath = $(if ($ExePath) { $ExePath } else { '' })
+        exeNames = $exeNames
+        launchUrl = $(if ($LaunchUrl) { $LaunchUrl } else { '' })
+        cover = $(if ($Cover) { $Cover } else { '' })
+        playtimeMinutes = [int]$PlaytimeMinutes
+        lastPlayedUnix = $LastPlayedUnix
+        tags = $tags
+        installed = [bool]$Installed
+    }
+}
+
+function Read-TextSmart {
+    param([string]$Path)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 255 -and $bytes[1] -eq 254) {
+        return [System.Text.Encoding]::Unicode.GetString($bytes)
+    }
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 254 -and $bytes[1] -eq 255) {
+        return [System.Text.Encoding]::BigEndianUnicode.GetString($bytes)
+    }
+    return (New-Object System.Text.UTF8Encoding $true).GetString($bytes)
+}
+
+function Read-VdfFile {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $text = Read-TextSmart $Path
+    return [Playlog.Vdf]::Parse($text)
+}
+
+function Get-VdfChild {
+    param($Node, [string]$Key)
+    if ($null -eq $Node) { return $null }
+    if ($Node -is [System.Collections.IDictionary] -and $Node.ContainsKey($Key)) { return $Node[$Key] }
+    return $null
+}
+
+function Test-DeniedExe {
+    param([string]$Name)
+    if (-not $Name) { return $true }
+    $lower = $Name.ToLowerInvariant()
+    if ($lower -in @('installer.exe', 'uninstall.exe', 'setup.exe', 'unins000.exe')) { return $true }
+    $parts = @(
+        'uninstall', 'unins000', 'crashpad', 'crashhandler', 'crashreporter',
+        'unitycrash', 'vcredist', 'dxsetup', 'easyanti', 'eac_', 'beservice',
+        'battleye', 'qcexternal', 'touchup', 'modorganizer', 'creationkit',
+        'redist', 'dotnetfx', 'physx'
+    )
+    foreach ($part in $parts) {
+        if ($lower.Contains($part)) { return $true }
+    }
+    return $false
+}
+
+function Test-GenericExe {
+    param([string]$Name)
+    if (-not $Name) { return $true }
+    return $script:GenericExes.ContainsKey($Name.ToLowerInvariant())
+}
+
+function Normalize-Dir {
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    try { return ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\') } catch { return $Path.TrimEnd('\') }
+}
+
+function Test-SafeDir {
+    param([string]$Dir)
+    $full = Normalize-Dir $Dir
+    if (-not $full) { return $false }
+    if ($full -match '^[A-Za-z]:$') { return $false }
+    $blocked = @(
+        $env:SystemRoot,
+        (Join-Path $env:SystemRoot 'System32'),
+        $env:ProgramFiles,
+        ${env:ProgramFiles(x86)},
+        $env:ProgramData
+    )
+    foreach ($item in $blocked) {
+        if ($item -and ((Normalize-Dir $item) -ieq $full)) { return $false }
+    }
+    return $true
+}
+
+function Test-UnderDir {
+    param([string]$Path, [string]$Dir)
+    if (-not (Test-SafeDir $Dir) -or -not $Path) { return $false }
+    try { $fullPath = [System.IO.Path]::GetFullPath($Path) } catch { return $false }
+    $root = Normalize-Dir $Dir
+    return $fullPath.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-SamePath {
+    param([string]$Left, [string]$Right)
+    if (-not $Left -or -not $Right) { return $false }
+    try {
+        $a = [System.IO.Path]::GetFullPath($Left)
+        $b = [System.IO.Path]::GetFullPath($Right)
+        return $a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch {
+        return $Left -ieq $Right
+    }
+}
+
+function Get-ExesUnder {
+    param([string]$Root, [int]$MaxDepth = 3)
+    $found = New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
+    if (-not (Test-SafeDir $Root) -or -not (Test-Path -LiteralPath $Root)) { return }
+    $stack = New-Object 'System.Collections.Generic.Stack[object]'
+    $stack.Push(@{ path = $Root; depth = 0 })
+    while ($stack.Count -gt 0) {
+        $current = $stack.Pop()
+        if ($found.Count -ge 400) { break }
+        try {
+            foreach ($file in [System.IO.Directory]::EnumerateFiles($current.path, '*.exe')) {
+                $found.Add((New-Object System.IO.FileInfo $file))
+                if ($found.Count -ge 400) { break }
+            }
+            if ([int]$current.depth -ge $MaxDepth) { continue }
+            foreach ($dir in [System.IO.Directory]::EnumerateDirectories($current.path)) {
+                $name = [System.IO.Path]::GetFileName($dir).ToLowerInvariant()
+                if ($script:SkipDirs.ContainsKey($name)) { continue }
+                $stack.Push(@{ path = $dir; depth = ([int]$current.depth + 1) })
+            }
+        } catch {}
+    }
+    foreach ($file in $found) { $file }
+}
+
+function Get-ExeScore {
+    param($File, [string]$GameName)
+    if (Test-DeniedExe $File.Name) { return -1 }
+    $score = [Math]::Min(24, [Math]::Log10([Math]::Max([double]$File.Length, 1)) * 5)
+    $game = Normalize-GameName $GameName
+    $exe = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($File.Name))
+    if ($game -and $exe) {
+        if ($game -eq $exe) { $score += 70 }
+        elseif ($exe.Length -ge 4 -and $game.Contains($exe)) { $score += 28 }
+        elseif ($game.Length -ge 4 -and $exe.Contains($game)) { $score += 36 }
+    }
+    if ($File.Name -match 'shipping') { $score += 10 }
+    if ($File.Name -match 'launcher') { $score -= 8 }
+    return $score
+}
+
+function Resolve-CandidateExe {
+    param($Candidate)
+    if ($Candidate.exePath -and (Test-Path -LiteralPath $Candidate.exePath)) {
+        $fileName = [System.IO.Path]::GetFileName($Candidate.exePath)
+        if (-not (Test-GenericExe $fileName) -and -not (Test-DeniedExe $fileName)) {
+            $names = New-Object System.Collections.Generic.List[string]
+            foreach ($name in @(Convert-StringArray $Candidate.exeNames)) { if (-not $names.Contains($name)) { $names.Add($name) } }
+            if (-not $names.Contains($fileName)) { $names.Insert(0, $fileName) }
+            $Candidate.exeNames = $names.ToArray()
+        }
+        return $Candidate
+    }
+    if (-not $Candidate.installDir -or -not (Test-Path -LiteralPath $Candidate.installDir)) { return $Candidate }
+    $files = @(Get-ExesUnder $Candidate.installDir 3)
+    $best = $null
+    $bestScore = -999
+    $names = New-Object System.Collections.Generic.List[string]
+    $catalog = Find-CatalogEntry $Candidate.name $Candidate.appId
+    foreach ($file in $files) {
+        $score = Get-ExeScore $file $Candidate.name
+        if ($score -lt 0) { continue }
+        if ($catalog) {
+            foreach ($exe in @(Convert-StringArray $catalog.exes)) {
+                if ($file.Name -ieq $exe) { $score += 80 }
+            }
+        }
+        if ($score -gt $bestScore) { $bestScore = $score; $best = $file }
+        if ($score -ge 12 -and -not (Test-GenericExe $file.Name) -and -not $names.Contains($file.Name) -and $names.Count -lt 4) {
+            $names.Add($file.Name)
+        }
+    }
+    if ($best) { $Candidate.exePath = $best.FullName }
+    $Candidate.exeNames = $names.ToArray()
+    return $Candidate
+}
+
+function Get-SteamPlaytimes {
+    $map = @{}
+    $steam = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    $root = $null
+    if ($steam -and $steam.SteamPath) { $root = [string]$steam.SteamPath }
+    if (-not $root) { return $map }
+    $userRoot = Join-Path $root 'userdata'
+    if (-not (Test-Path -LiteralPath $userRoot)) { return $map }
+    foreach ($userDir in @(Get-ChildItem -LiteralPath $userRoot -Directory -ErrorAction SilentlyContinue)) {
+        $config = Join-Path $userDir.FullName 'config\localconfig.vdf'
+        if (-not (Test-Path -LiteralPath $config)) { continue }
+        try {
+            $tree = Read-VdfFile $config
+            Collect-Playtimes $tree $map
+        } catch {}
+    }
+    return $map
+}
+
+function Collect-Playtimes {
+    param($Node, $Map)
+    if ($Node -isnot [System.Collections.IDictionary]) { return }
+    $hits = 0
+    foreach ($key in @($Node.Keys)) {
+        if ($key -match '^\d+$' -and $Node[$key] -is [System.Collections.IDictionary] -and $Node[$key].ContainsKey('Playtime')) {
+            $hits++
+        }
+    }
+    if ($hits -gt 0) {
+        foreach ($key in @($Node.Keys)) {
+            if ($key -notmatch '^\d+$') { continue }
+            $child = $Node[$key]
+            if ($child -isnot [System.Collections.IDictionary]) { continue }
+            if (-not $child.ContainsKey('Playtime')) { continue }
+            $minutes = 0
+            try { $minutes = [int]$child['Playtime'] } catch { $minutes = 0 }
+            $last = $null
+            if ($child.ContainsKey('LastPlayed')) {
+                try { $last = [int64]$child['LastPlayed'] } catch { $last = $null }
+            }
+            if (-not $Map.ContainsKey($key) -or $minutes -gt [int]$Map[$key].minutes) {
+                $Map[$key] = @{ minutes = $minutes; last = $last }
+            }
+        }
+    }
+    foreach ($key in @($Node.Keys)) {
+        if ($Node[$key] -is [System.Collections.IDictionary]) {
+            Collect-Playtimes $Node[$key] $Map
+        }
+    }
+}
+
+function Add-IndexGame {
+    param($Candidate)
+    if (-not $Candidate -or -not $Candidate.name) { return }
+    foreach ($existing in @($script:Index)) {
+        if ($Candidate.appId -and $existing.appId -eq $Candidate.appId -and $existing.platform -eq $Candidate.platform) { return }
+        if ($Candidate.installDir -and $existing.installDir -and ((Normalize-Dir $existing.installDir) -ieq (Normalize-Dir $Candidate.installDir)) -and $existing.platform -eq $Candidate.platform) { return }
+    }
+    [void]$script:Index.Add($Candidate)
+}
+
+function Get-SteamLibraryPaths {
+    $paths = New-Object System.Collections.Generic.List[string]
+    $steam = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    if ($steam -and $steam.SteamPath) { $paths.Add([string]$steam.SteamPath) }
+    foreach ($guess in @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Steam'),
+        (Join-Path $env:ProgramFiles 'Steam')
+    )) {
+        if ($guess -and (Test-Path -LiteralPath $guess)) { $paths.Add($guess) }
+    }
+    $libraries = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    foreach ($root in $paths) {
+        $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
+        $tree = $null
+        try { $tree = Read-VdfFile $vdf } catch { $tree = $null }
+        $folders = Get-VdfChild $tree 'libraryfolders'
+        if ($folders -is [System.Collections.IDictionary]) {
+            foreach ($key in @($folders.Keys)) {
+                $node = $folders[$key]
+                if ($node -is [System.Collections.IDictionary] -and $node.ContainsKey('path')) {
+                    Add-SteamLibrary $libraries $seen ([string]$node['path'])
+                }
+            }
+        }
+        Add-SteamLibrary $libraries $seen $root
+    }
+    foreach ($library in $libraries) { $library }
+}
+
+function Add-SteamLibrary {
+    param($List, $Seen, [string]$Path)
+    if (-not $Path) { return }
+    $full = $Path
+    try { $full = [System.IO.Path]::GetFullPath($Path) } catch { return }
+    $key = $full.TrimEnd('\').ToLowerInvariant()
+    if ($Seen.ContainsKey($key)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $full 'steamapps'))) { return }
+    $Seen[$key] = $true
+    [void]$List.Add($full)
+}
+
+function Add-SteamGames {
+    param($Playtimes)
+    $libraries = @(Get-SteamLibraryPaths)
+    foreach ($library in $libraries) {
+        if ($library -isnot [string]) { continue }
+        $steamapps = Join-Path $library 'steamapps'
+        if (-not (Test-Path -LiteralPath $steamapps)) { continue }
+        foreach ($manifest in @(Get-ChildItem -LiteralPath $steamapps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)) {
+            try {
+                $tree = Read-VdfFile $manifest.FullName
+                $state = Get-VdfChild $tree 'AppState'
+                if ($state -isnot [System.Collections.IDictionary]) { continue }
+                $appId = [string]$state['appid']
+                $name = [string]$state['name']
+                $installRel = [string]$state['installdir']
+                $flags = 0
+                try { $flags = [int]$state['StateFlags'] } catch { $flags = 0 }
+                if (-not $name -or -not $appId) { continue }
+                if ($script:ToolAppIds.ContainsKey($appId)) { continue }
+                if ($name -match 'Redistributable|Steamworks Common|Proton |Linux Runtime|Dedicated Server') { continue }
+                if (($flags -band 4) -eq 0) { continue }
+                $installDir = ''
+                if ($installRel) {
+                    $candidateDir = Join-Path (Join-Path $steamapps 'common') $installRel
+                    if ($candidateDir -isnot [string]) {
+                        $candidateDir = @($candidateDir | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1)
+                        if ($candidateDir) { $candidateDir = [string]$candidateDir }
+                    }
+                    $installDir = [string]$candidateDir
+                }
+                $minutes = 0
+                $last = $null
+                if ($Playtimes.ContainsKey($appId)) {
+                    $minutes = [int]$Playtimes[$appId].minutes
+                    $last = $Playtimes[$appId].last
+                }
+                $catalog = Find-CatalogEntry $name $appId
+                $tags = @()
+                $exeNames = @()
+                if ($catalog) {
+                    $tags = @(Convert-StringArray $catalog.tags)
+                    $exeNames = @(Convert-StringArray $catalog.exes)
+                }
+                Add-IndexGame (New-Candidate -Name $name -Platform 'steam' -AppId $appId -InstallDir $installDir -ExeNames $exeNames -Tags $tags -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $true -Cover (Get-SteamCoverUrl $appId))
+            } catch {}
+        }
+    }
+}
+
+function Add-EpicGames {
+    $root = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
+    if (-not (Test-Path -LiteralPath $root)) { return }
+    $utf8 = New-Object System.Text.UTF8Encoding $true
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.item' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $item = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
+            if ($item.bIsIncompleteInstall) { continue }
+            $name = [string]$item.DisplayName
+            $install = [string]$item.InstallLocation
+            if (-not $name -or -not $install) { continue }
+            $exe = ''
+            if ($item.LaunchExecutable) {
+                $rel = [string]$item.LaunchExecutable
+                if ([System.IO.Path]::IsPathRooted($rel)) { $exe = $rel }
+                else { $exe = Join-Path $install $rel }
+            }
+            $launch = ''
+            if ($item.CatalogNamespace -and $item.CatalogItemId -and $item.AppName) {
+                $launch = 'com.epicgames.launcher://apps/' + [uri]::EscapeDataString(([string]$item.CatalogNamespace + ':' + [string]$item.CatalogItemId + ':' + [string]$item.AppName)) + '?action=launch'
+            }
+            $catalog = Find-CatalogEntry $name ''
+            $tags = @()
+            if ($catalog) { $tags = @(Convert-StringArray $catalog.tags) }
+            Add-IndexGame (New-Candidate -Name $name -Platform 'epic' -AppId ([string]$item.CatalogItemId) -InstallDir $install -ExePath $exe -Tags $tags -LaunchUrl $launch -Installed $true)
+        } catch {}
+    }
+}
+
+function Add-GogGames {
+    $roots = @(
+        'HKLM:\SOFTWARE\WOW6432Node\GOG.com\Games',
+        'HKLM:\SOFTWARE\GOG.com\Games'
+    )
+    $found = $false
+    foreach ($root in $roots) {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($key in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
+            $props = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            $name = [string]$props.gameName
+            $exe = [string]$props.exe
+            $folder = [string]$props.path
+            $id = [string]$props.gameID
+            if (-not $name) { continue }
+            if ($exe -and -not [System.IO.Path]::IsPathRooted($exe) -and $folder) { $exe = Join-Path $folder $exe }
+            if ($folder -and -not (Test-Path -LiteralPath $folder)) { continue }
+            $catalog = Find-CatalogEntry $name ''
+            $tags = @()
+            if ($catalog) { $tags = @(Convert-StringArray $catalog.tags) }
+            Add-IndexGame (New-Candidate -Name $name -Platform 'gog' -AppId $id -InstallDir $folder -ExePath $exe -Tags $tags -Installed $true)
+            $found = $true
+        }
+    }
+    if ($found) { return }
+    foreach ($root in @('C:\GOG Games', 'D:\GOG Games')) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            $catalog = Find-CatalogEntry $dir.Name ''
+            $tags = @()
+            if ($catalog) { $tags = @(Convert-StringArray $catalog.tags) }
+            Add-IndexGame (New-Candidate -Name $dir.Name -Platform 'gog' -InstallDir $dir.FullName -Tags $tags -Installed $true)
+        }
+    }
+}
+
+function Add-RiotGames {
+    $valorant = 'C:\Riot Games\VALORANT'
+    if (Test-Path -LiteralPath $valorant) {
+        $live = Join-Path $valorant 'live'
+        $install = $(if (Test-Path -LiteralPath $live) { $live } else { $valorant })
+        Add-IndexGame (New-Candidate -Name 'VALORANT' -Platform 'riot' -InstallDir $install -Tags @('fps') -Installed $true)
+    }
+    $league = 'C:\Riot Games\League of Legends\Game\League of Legends.exe'
+    if (Test-Path -LiteralPath $league) {
+        Add-IndexGame (New-Candidate -Name 'League of Legends' -Platform 'riot' -InstallDir 'C:\Riot Games\League of Legends\Game' -ExePath $league -ExeNames @('League of Legends.exe') -Tags @('moba') -Installed $true)
+    }
+}
+
+function Add-XboxFolderGames {
+    foreach ($root in @('C:\XboxGames', 'D:\XboxGames')) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            if ($dir.Name -match '^(Content|Games)$') { continue }
+            Add-IndexGame (New-Candidate -Name $dir.Name -Platform 'xbox' -InstallDir $dir.FullName -Installed $true)
+        }
+    }
+}
+
+function Add-SteamOwnedGames {
+    param($Playtimes)
+    $root = $null
+    $steam = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    if ($steam -and $steam.SteamPath) { $root = [string]$steam.SteamPath }
+    if (-not $root) { return }
+    $wanted = @{}
+    if ($Playtimes) {
+        foreach ($key in @($Playtimes.Keys)) {
+            if ($key -match '^\d+$') { $wanted[$key] = $true }
+        }
+    }
+    $userRoot = Join-Path $root 'userdata'
+    if (Test-Path -LiteralPath $userRoot) {
+        foreach ($userDir in @(Get-ChildItem -LiteralPath $userRoot -Directory -ErrorAction SilentlyContinue)) {
+            $cache = Join-Path $userDir.FullName 'config\librarycache'
+            if (-not (Test-Path -LiteralPath $cache)) { continue }
+            foreach ($file in @(Get-ChildItem -LiteralPath $cache -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+                $appId = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+                if ($appId -match '^\d+$') { $wanted[$appId] = $true }
+            }
+        }
+    }
+    $ids = New-Object System.Collections.Generic.List[uint32]
+    foreach ($key in @($wanted.Keys)) {
+        if ($script:ToolAppIds.ContainsKey([string]$key)) { continue }
+        try { [void]$ids.Add([uint32]$key) } catch {}
+    }
+    if ($ids.Count -eq 0) { return }
+    $infoPath = Join-Path $root 'appcache\appinfo.vdf'
+    $hits = @()
+    try { $hits = @([Playlog.SteamAppInfo]::Read($infoPath, $ids.ToArray())) } catch { $hits = @() }
+    foreach ($hit in $hits) {
+        if (-not $hit -or -not $hit.Name) { continue }
+        $type = ([string]$hit.Type).ToLowerInvariant()
+        if ($type -and $type -ne 'game') { continue }
+        $name = ([string]$hit.Name).Trim()
+        if (-not $name) { continue }
+        if ($name -match 'Redistributable|Dedicated Server|Proton |Linux Runtime|Steamworks Common|Soundtrack|Server$') { continue }
+        $appId = [string]$hit.AppId
+        if ($script:ToolAppIds.ContainsKey($appId)) { continue }
+        $minutes = 0
+        $last = $null
+        if ($Playtimes -and $Playtimes.ContainsKey($appId)) {
+            $minutes = [int]$Playtimes[$appId].minutes
+            $last = $Playtimes[$appId].last
+        }
+        $catalog = Find-CatalogEntry $name $appId
+        $tags = @()
+        $exeNames = @()
+        if ($catalog) {
+            $tags = @(Convert-StringArray $catalog.tags)
+            $exeNames = @(Convert-StringArray $catalog.exes)
+        }
+        Add-IndexGame (New-Candidate -Name $name -Platform 'steam' -AppId $appId -ExeNames $exeNames -Tags $tags -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $false -Cover (Get-SteamCoverUrl $appId))
+    }
+}
+
+function Add-LauncherAccountGames {
+    $root = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\ThirPartyManagedApps'
+    if (-not (Test-Path -LiteralPath $root)) { return }
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $item = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+            $name = [string]$item.Title
+            if (-not $name) { $name = [string]$item.AppName }
+            if (-not $name) { continue }
+            $provider = [string]$item.Provider
+            $platform = 'epic'
+            if ($provider -match 'Ubisoft') { $platform = 'ubisoft' }
+            elseif ($provider -match 'EA|Origin') { $platform = 'ea' }
+            $install = ''
+            $installed = $false
+            if ($item.RegistryPath -and $item.RegistryKey) {
+                $reg = 'HKLM:\' + ([string]$item.RegistryPath).TrimStart('\')
+                if (Test-Path $reg) {
+                    $props = Get-ItemProperty $reg -ErrorAction SilentlyContinue
+                    $keyName = [string]$item.RegistryKey
+                    if ($props -and $props.$keyName) { $install = [string]$props.$keyName }
+                }
+            }
+            if ($install -and (Test-Path -LiteralPath $install)) { $installed = $true }
+            $exe = ''
+            if ($installed -and $item.MainWindowProcessName) {
+                $leaf = [string]$item.MainWindowProcessName
+                $candidateExe = Join-Path $install $leaf
+                if (Test-Path -LiteralPath $candidateExe) { $exe = $candidateExe }
+            }
+            $appId = [string]$item.CatalogID
+            if (-not $appId) { $appId = [string]$item.GameID }
+            Add-IndexGame (New-Candidate -Name $name -Platform $platform -AppId $appId -InstallDir $install -ExePath $exe -Installed $installed)
+        } catch {}
+    }
+}
+
+function Add-Minecraft {
+    foreach ($path in @(
+        (Join-Path $env:ProgramFiles 'Minecraft Launcher\MinecraftLauncher.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Minecraft Launcher\MinecraftLauncher.exe')
+    )) {
+        if ($path -and (Test-Path -LiteralPath $path)) {
+            Add-IndexGame (New-Candidate -Name 'Minecraft' -Platform 'manual' -InstallDir (Split-Path -Parent $path) -ExePath $path -ExeNames @('MinecraftLauncher.exe') -Tags @('sandbox') -Installed $true)
+            return
+        }
+    }
+}
+
+function Build-Index {
+    $script:Index = New-Object System.Collections.ArrayList
+    $playtimes = @{}
+    try { $playtimes = Get-SteamPlaytimes } catch { $playtimes = @{} }
+    try { Add-SteamGames $playtimes } catch {}
+    try { Add-SteamOwnedGames $playtimes } catch {}
+    try { Add-EpicGames } catch {}
+    try { Add-LauncherAccountGames } catch {}
+    try { Add-GogGames } catch {}
+    try { Add-RiotGames } catch {}
+    try { Add-XboxFolderGames } catch {}
+    try { Add-Minecraft } catch {}
+}
+
+function Publish-Candidate {
+    param($Candidate)
+    $last = $null
+    if ($Candidate.lastPlayedUnix) { $last = [int64]$Candidate.lastPlayedUnix }
+    [ordered]@{
+        name = [string]$Candidate.name
+        platform = [string]$Candidate.platform
+        appId = [string]$Candidate.appId
+        installDir = [string]$Candidate.installDir
+        exePath = [string]$Candidate.exePath
+        exeNames = @(Convert-StringArray $Candidate.exeNames)
+        launchUrl = [string]$Candidate.launchUrl
+        cover = [string]$Candidate.cover
+        playtimeMinutes = [int]$Candidate.playtimeMinutes
+        lastPlayedUnix = $last
+        tags = @(Convert-StringArray $Candidate.tags)
+        installed = [bool]$Candidate.installed
+        already = (Test-GameInLibrary $Candidate)
+    }
+}
+
+function Get-ScanPayload {
+    Build-Index
+    $games = New-Object System.Collections.Generic.List[object]
+    $counts = @{}
+    foreach ($candidate in @($script:Index)) {
+        $games.Add((Publish-Candidate $candidate))
+        $platform = [string]$candidate.platform
+        if (-not $counts.ContainsKey($platform)) { $counts[$platform] = 0 }
+        $counts[$platform] = [int]$counts[$platform] + 1
+    }
+    $sorted = @($games | Sort-Object { $_.name })
+    [ordered]@{
+        counts = $counts
+        games = $sorted
+    }
+}
+
+function Find-IndexOwner {
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    $best = $null
+    $bestLen = 0
+    foreach ($candidate in @($script:Index)) {
+        if ($candidate.installDir -and (Test-UnderDir $Path $candidate.installDir)) {
+            $len = (Normalize-Dir $candidate.installDir).Length
+            if ($len -gt $bestLen) { $best = $candidate; $bestLen = $len }
+        }
+    }
+    return $best
+}
+
+function Find-SteamContext {
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    $norm = $Path.Replace('/', '\')
+    $marker = '\steamapps\common\'
+    $index = $norm.ToLowerInvariant().IndexOf($marker)
+    if ($index -lt 0) { return $null }
+    $after = $norm.Substring($index + $marker.Length)
+    $folder = $after.Split('\')[0]
+    if (-not $folder) { return $null }
+    $steamapps = $norm.Substring(0, $index) + '\steamapps'
+    if (-not (Test-Path -LiteralPath $steamapps)) { return $null }
+    foreach ($manifest in @(Get-ChildItem -LiteralPath $steamapps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $tree = Read-VdfFile $manifest.FullName
+            $state = Get-VdfChild $tree 'AppState'
+            if ($state -isnot [System.Collections.IDictionary]) { continue }
+            if ([string]$state['installdir'] -eq $folder) {
+                return [pscustomobject]@{
+                    name = [string]$state['name']
+                    appId = [string]$state['appid']
+                    installDir = (Join-Path (Join-Path $steamapps 'common') $folder)
+                }
+            }
+        } catch {}
+    }
+    return [pscustomobject]@{
+        name = $folder
+        appId = ''
+        installDir = (Join-Path (Join-Path $steamapps 'common') $folder)
+    }
+}
+
+function Get-ExeDescription {
+    param([string]$Path)
+    try {
+        $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        foreach ($value in @($info.FileDescription, $info.ProductName)) {
+            if (-not $value) { continue }
+            $text = $value.Trim()
+            $lower = $text.ToLowerInvariant()
+            if ($text.Length -lt 2) { continue }
+            if ($lower -in @('game', 'application', 'unity', 'unreal', 'electron', 'setup', 'app', 'client')) { continue }
+            return $text
+        }
+    } catch {}
+    return [System.IO.Path]::GetFileNameWithoutExtension($Path)
+}
+
+function Get-SteamAppDetails {
+    param([string]$AppId)
+    if (-not $AppId) { return $null }
+    if ($script:SteamApiCache.ContainsKey($AppId)) { return $script:SteamApiCache[$AppId] }
+    $result = $null
+    try {
+        $url = "https://store.steampowered.com/api/appdetails?appids=$AppId"
+        $response = Invoke-RestMethod -Uri $url -TimeoutSec 6
+        $node = $response.$AppId
+        if ($node -and $node.success -and $node.data.name) {
+            $dev = ''
+            if ($node.data.developers) { $dev = [string]@($node.data.developers)[0] }
+            $result = [pscustomobject]@{
+                name = [string]$node.data.name
+                cover = $(if ($node.data.header_image) { [string]$node.data.header_image } else { (Get-SteamCoverUrl $AppId) })
+                developer = $dev
+            }
+        }
+    } catch { $result = $null }
+    $script:SteamApiCache[$AppId] = $result
+    return $result
+}
+
+function Search-Playlog {
+    param([string]$Query)
+    $query = $(if ($Query) { $Query.Trim() } else { '' })
+    $foundMatches = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    if (-not $query) {
+        return [ordered]@{ matches = @() }
+    }
+
+    function Add-Match {
+        param($Candidate)
+        if (-not $Candidate -or -not $Candidate.name) { return }
+        $key = ([string]$Candidate.platform + '|' + [string]$Candidate.appId + '|' + (Normalize-GameName $Candidate.name))
+        if ($seen.ContainsKey($key)) { return }
+        $seen[$key] = $true
+        [void]$foundMatches.Add((Publish-Candidate $Candidate))
+    }
+
+    $needle = Normalize-GameName $query
+    foreach ($candidate in @($script:Index)) {
+        $name = Normalize-GameName $candidate.name
+        $idMatch = $candidate.appId -and ([string]$candidate.appId -eq $query)
+        if ($idMatch -or ($needle -and $name.Contains($needle))) { Add-Match $candidate }
+    }
+    foreach ($entry in @($script:Catalog)) {
+        $name = Normalize-GameName $entry.name
+        $idMatch = $entry.appId -and ([string]$entry.appId -eq $query)
+        if (-not $idMatch -and -not ($needle -and $name.Contains($needle))) { continue }
+        $installed = $false
+        $installDir = ''
+        $exe = ''
+        $minutes = 0
+        $last = $null
+        foreach ($candidate in @($script:Index)) {
+            $sameId = $entry.appId -and $candidate.appId -eq [string]$entry.appId -and $candidate.platform -eq 'steam'
+            $sameName = (Normalize-GameName $candidate.name) -eq $name
+            if ($sameId -or $sameName) {
+                $installed = $true
+                $installDir = [string]$candidate.installDir
+                $exe = [string]$candidate.exePath
+                $minutes = [int]$candidate.playtimeMinutes
+                $last = $candidate.lastPlayedUnix
+                break
+            }
+        }
+        $platform = $(if ($entry.platform) { [string]$entry.platform } else { 'steam' })
+        Add-Match (New-Candidate -Name $entry.name -Platform $platform -AppId ([string]$entry.appId) -InstallDir $installDir -ExePath $exe -ExeNames $entry.exes -Tags $entry.tags -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $installed -Cover $(if ($entry.appId) { Get-SteamCoverUrl ([string]$entry.appId) } else { '' }))
+    }
+    if ($query -match '^\d{3,8}$') {
+        $info = Get-SteamAppDetails $query
+        if ($info) {
+            $installed = $false
+            $installDir = ''
+            $minutes = 0
+            $last = $null
+            foreach ($candidate in @($script:Index)) {
+                if ($candidate.platform -eq 'steam' -and [string]$candidate.appId -eq $query) {
+                    $installed = $true
+                    $installDir = [string]$candidate.installDir
+                    $minutes = [int]$candidate.playtimeMinutes
+                    $last = $candidate.lastPlayedUnix
+                    break
+                }
+            }
+            Add-Match (New-Candidate -Name $info.name -Platform 'steam' -AppId $query -InstallDir $installDir -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $installed -Cover $info.cover)
+        }
+    }
+    return [ordered]@{ matches = $foundMatches }
+}
+
+function Identify-Executable {
+    param([string]$Path)
+    if (-not $Path) { return [ordered]@{ match = $null; matches = @() } }
+    $resolved = Resolve-Shortcut $Path
+    if (-not (Test-Path -LiteralPath $resolved)) {
+        return [ordered]@{ match = $null; matches = @(); error = 'File not found' }
+    }
+    $owner = Find-IndexOwner $resolved
+    if (-not $owner) {
+        $steam = Find-SteamContext $resolved
+        if ($steam) {
+            $minutes = 0
+            $last = $null
+            foreach ($candidate in @($script:Index)) {
+                if ($candidate.platform -eq 'steam' -and $candidate.appId -eq $steam.appId) {
+                    $minutes = [int]$candidate.playtimeMinutes
+                    $last = $candidate.lastPlayedUnix
+                    break
+                }
+            }
+            $owner = New-Candidate -Name $steam.name -Platform 'steam' -AppId $steam.appId -InstallDir $steam.installDir -ExePath $resolved -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $true
+        }
+    }
+    $found = New-Object System.Collections.Generic.List[object]
+    if ($owner) {
+        if (-not $owner.exePath) { $owner.exePath = $resolved }
+        $found.Add((Publish-Candidate $owner))
+    }
+    $exeName = [System.IO.Path]::GetFileName($resolved)
+    $catalog = Find-CatalogByExe $exeName
+    if ($catalog) {
+        $found.Add((Publish-Candidate (New-Candidate -Name $catalog.name -Platform $(if ($catalog.platform) { [string]$catalog.platform } else { 'manual' }) -AppId ([string]$catalog.appId) -ExePath $resolved -InstallDir (Split-Path -Parent $resolved) -ExeNames @($exeName) -Tags $catalog.tags -Installed $true)))
+    }
+    $fallbackName = Get-ExeDescription $resolved
+    $fallback = New-Candidate -Name $fallbackName -Platform 'manual' -ExePath $resolved -InstallDir (Split-Path -Parent $resolved) -ExeNames @($exeName) -Installed $true
+    if ($found.Count -eq 0) { $found.Add((Publish-Candidate $fallback)) }
+    return [ordered]@{
+        match = $found[0]
+        matches = $found
+        path = $resolved
+    }
+}
+
+function Resolve-Shortcut {
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    if ([System.IO.Path]::GetExtension($Path).ToLowerInvariant() -ne '.lnk') { return $Path }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut($Path)
+        if ($link.TargetPath) { return [string]$link.TargetPath }
+    } catch {}
+    return $Path
+}
+
+function Get-RunningProcesses {
+    @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+}
+
+function Get-ProcessSuggestions {
+    $procs = @(Get-RunningProcesses)
+    $foreground = 0
+    try { $foreground = [int][Playlog.WinForeground]::Pid() } catch { $foreground = 0 }
+    $ignored = @{}
+    foreach ($name in @($script:Store.settings.ignored)) { if ($name) { $ignored[[string]$name] = $true } }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($proc in $procs) {
+        $path = [string]$proc.ExecutablePath
+        $name = [string]$proc.Name
+        if (-not $path -or -not $name) { continue }
+        $lower = $name.ToLowerInvariant()
+        if ($ignored.ContainsKey($lower)) { continue }
+        if (Test-DeniedExe $name) { continue }
+        $catalog = Find-CatalogByExe $name
+        $owner = Find-IndexOwner $path
+        $gameFolder = Test-GameFolderPath $path
+        $noisy = $script:NoiseExes.ContainsKey($lower)
+        $inWindows = $path.StartsWith($env:SystemRoot, [System.StringComparison]::OrdinalIgnoreCase)
+        if ($noisy -and -not $catalog -and -not $owner) { continue }
+        if ($inWindows -and -not $catalog) { continue }
+        $size = 0
+        try { $size = (New-Object System.IO.FileInfo $path).Length } catch { $size = 0 }
+        $isForeground = ([int]$proc.ProcessId -eq $foreground)
+        $interesting = $catalog -or $owner -or $gameFolder -or ($isForeground -and $size -gt 15MB -and -not $noisy)
+        if (-not $interesting) { continue }
+        if ($owner -and (Test-GameInLibrary $owner)) { continue }
+        if (-not $owner -and $path) {
+            $known = $false
+            foreach ($game in @($script:Store.games)) {
+                if ($game.exePath -and (Test-SamePath $game.exePath $path)) { $known = $true; break }
+            }
+            if ($known) { continue }
+        }
+        $candidate = $null
+        if ($owner) {
+            if (-not $owner.exePath) { $owner.exePath = $path }
+            $candidate = $owner
+        } elseif ($catalog) {
+            $candidate = New-Candidate -Name $catalog.name -Platform $(if ($catalog.platform) { [string]$catalog.platform } else { 'manual' }) -AppId ([string]$catalog.appId) -ExePath $path -InstallDir (Split-Path -Parent $path) -ExeNames @($name) -Tags $catalog.tags -Installed $true
+        } else {
+            $steam = Find-SteamContext $path
+            if ($steam) {
+                $candidate = New-Candidate -Name $steam.name -Platform 'steam' -AppId $steam.appId -InstallDir $steam.installDir -ExePath $path -Installed $true
+            } else {
+                $candidate = New-Candidate -Name (Get-ExeDescription $path) -Platform 'manual' -ExePath $path -InstallDir (Split-Path -Parent $path) -ExeNames @($name) -Installed $true
+            }
+        }
+        $published = Publish-Candidate $candidate
+        $published['exeName'] = $name
+        $published['pid'] = [int]$proc.ProcessId
+        $list.Add($published)
+        if ($list.Count -ge 40) { break }
+    }
+    return [ordered]@{ processes = $list }
+}
+
+function Test-GameFolderPath {
+    param([string]$Path)
+    $lower = $Path.ToLowerInvariant()
+    return $lower.Contains('\steamapps\common\') -or $lower.Contains('\epic games\') -or $lower.Contains('\gog games\') -or $lower.Contains('\gog galaxy\games\') -or $lower.Contains('\riot games\') -or $lower.Contains('\xboxgames\')
+}
+
+function Cache-CoverFile {
+    param([string]$Url, [string]$Id)
+    if (-not $Url) { return '' }
+    if ($Url.StartsWith('/covers/')) { return $Url }
+    if ($Url -notmatch '^https?://') { return $Url }
+    $ext = '.jpg'
+    if ($Url -match '\.png(\?|$)') { $ext = '.png' }
+    elseif ($Url -match '\.webp(\?|$)') { $ext = '.webp' }
+    $dir = Join-Path $script:DataDir 'covers'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $destName = ($Id + $ext)
+    $dest = Join-Path $dir $destName
+    if (Test-Path -LiteralPath $dest) {
+        $existing = Get-Item -LiteralPath $dest
+        if ($existing.Length -ge 800) { return "/covers/$destName" }
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    }
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $dest -TimeoutSec 8 -UseBasicParsing | Out-Null
+        if (Test-Path -LiteralPath $dest) {
+            $saved = Get-Item -LiteralPath $dest
+            if ($saved.Length -ge 800) { return "/covers/$destName" }
+            Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+    return ''
+}
+
+function Import-LocalCover {
+    param([string]$Source, [string]$Id)
+    if (-not $Source -or -not (Test-Path -LiteralPath $Source)) { return '' }
+    $ext = [System.IO.Path]::GetExtension($Source).ToLowerInvariant()
+    if ($ext -notin @('.png', '.jpg', '.jpeg', '.webp', '.gif')) { throw 'Choose a png, jpg, webp, or gif image.' }
+    if ($ext -eq '.jpeg') { $ext = '.jpg' }
+    $dir = Join-Path $script:DataDir 'covers'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $destName = (New-PlaylogId 'c') + $ext
+    Copy-Item -LiteralPath $Source -Destination (Join-Path $dir $destName)
+    return "/covers/$destName"
+}
+
+function New-GameFromCandidate {
+    param($Item, [string]$Status, [switch]$KeepRemoteCover)
+    $name = $(if ($Item.name) { [string]$Item.name.Trim() } else { '' })
+    if (-not $name) { throw 'A game needs a name.' }
+    if ($name.Length -gt 140) { $name = $name.Substring(0, 140) }
+    $platform = $(if ($Item.platform) { [string]$Item.platform } else { 'manual' })
+    $allowed = @('steam', 'epic', 'gog', 'riot', 'xbox', 'battlenet', 'ubisoft', 'ea', 'manual')
+    if ($allowed -notcontains $platform) { $platform = 'manual' }
+    $owned = $true
+    if ($null -ne $Item.installed) { $owned = [bool]$Item.installed }
+    $candidate = New-Candidate -Name $name -Platform $platform -AppId ([string]$Item.appId) -InstallDir ([string]$Item.installDir) -ExePath ([string]$Item.exePath) -ExeNames $Item.exeNames -LaunchUrl ([string]$Item.launchUrl) -Cover ([string]$Item.cover) -Tags $Item.tags -PlaytimeMinutes 0 -Installed $owned
+    if ($Item.playtimeMinutes) { $candidate.playtimeMinutes = [int]$Item.playtimeMinutes }
+    $candidate = Resolve-CandidateExe $candidate
+    $id = New-PlaylogId 'g'
+    $cover = ''
+    if ($KeepRemoteCover -and $candidate.cover -match '^https://') { $cover = [string]$candidate.cover }
+    else { $cover = Cache-CoverFile $candidate.cover $id }
+    if (-not $Status) {
+        $hasTarget = $candidate.exePath -or $candidate.installDir -or $Item.installed
+        if (-not $hasTarget -and -not $candidate.exePath) { $Status = 'wishlist' }
+        elseif ([int]$candidate.playtimeMinutes -gt 0) { $Status = 'playing' }
+        else { $Status = 'backlog' }
+    }
+    $game = [pscustomobject]@{
+        id = $id
+        name = $name
+        platform = $platform
+        appId = [string]$candidate.appId
+        exePath = [string]$candidate.exePath
+        exeNames = @(Convert-StringArray $candidate.exeNames)
+        installDir = [string]$candidate.installDir
+        launchUrl = [string]$candidate.launchUrl
+        cover = $cover
+        status = $Status
+        rating = 0
+        notes = ''
+        tags = @(Convert-StringArray $candidate.tags)
+        favorite = $false
+        hidden = $false
+        installed = [bool]$candidate.installed
+        playtimeSeconds = 0
+        lastPlayed = $null
+        addedAt = (Get-Date).ToString('o')
+        goalHours = $null
+    }
+    if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
+    [void]$script:Store.games.Add($game)
+    if ([int]$candidate.playtimeMinutes -gt 30 -and $Item.fromScan) {
+        $started = Get-Date
+        if ($Item.lastPlayedUnix) {
+            try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$Item.lastPlayedUnix).LocalDateTime } catch { $started = Get-Date }
+        }
+        Add-PlaySession -GameId $id -Seconds ([int]$candidate.playtimeMinutes * 60) -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
+    }
+    if ($Item.initialMinutes -and [int]$Item.initialMinutes -gt 0) {
+        $minutes = [Math]::Min(600000, [int]$Item.initialMinutes)
+        $started = (Get-Date).AddMinutes(-$minutes)
+        Add-PlaySession -GameId $id -Seconds ($minutes * 60) -Source 'manual' -StartedAt $started -EndedAt (Get-Date) | Out-Null
+    }
+    return $game
+}
+
+function Show-PickDialog {
+    param([string]$Mode, [string]$Filter, [string]$Title)
+    $out = Join-Path $env:TEMP ('playlog-dialog-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $dialog = Join-Path $script:Root 'src\dialog.ps1'
+    $argList = @(
+        '-NoProfile', '-STA', '-File', $dialog,
+        '-Mode', $Mode,
+        '-Filter', $Filter,
+        '-Title', $Title,
+        '-OutFile', $out
+    )
+    $proc = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $argList -PassThru -Wait
+    $path = ''
+    if (Test-Path -LiteralPath $out) {
+        $path = [System.IO.File]::ReadAllText($out).Trim()
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    }
+    if ($Mode -eq 'file' -and $path) { $path = Resolve-Shortcut $path }
+    return $path
+}
+
+function Repair-InstallDir {
+    param([string]$Value)
+    if (-not $Value) { return '' }
+    if (Test-Path -LiteralPath $Value) {
+        try { return [System.IO.Path]::GetFullPath($Value).TrimEnd('\') } catch { return $Value }
+    }
+    $parts = [regex]::Split($Value, '\s+(?=[A-Za-z]:\\)')
+    foreach ($part in $parts) {
+        $part = $part.Trim()
+        if ($part -and (Test-Path -LiteralPath $part)) {
+            try { return [System.IO.Path]::GetFullPath($part).TrimEnd('\') } catch { return $part }
+        }
+    }
+    return $Value
+}
+
+function Repair-Library {
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if ($game.exePath -and (Test-Path -LiteralPath ([string]$game.exePath) -PathType Container)) {
+            if (-not $game.installDir) { $game.installDir = [string]$game.exePath }
+            $game.exePath = ''
+            $changed = $true
+        }
+        $dir = Repair-InstallDir ([string]$game.installDir)
+        if ($dir -ne [string]$game.installDir) {
+            $game.installDir = $dir
+            $changed = $true
+        }
+        $game.tags = @(Convert-StringArray $game.tags)
+        $game.exeNames = @(Convert-StringArray $game.exeNames)
+        $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
+        if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
+            $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true
+            Resolve-CandidateExe $candidate | Out-Null
+            if ($candidate.exePath) {
+                $game.exePath = [string]$candidate.exePath
+                $game.exeNames = @(Convert-StringArray $candidate.exeNames)
+                $changed = $true
+            }
+        }
+    }
+    if ($changed) { Save-Store }
+}
+
+function Import-AccountGames {
+    $added = 0
+    foreach ($candidate in @($script:Index)) {
+        if (-not $candidate -or -not $candidate.name) { continue }
+        $platform = [string]$candidate.platform
+        $bring = ($platform -eq 'steam' -and -not $candidate.installed) -or ($platform -eq 'ubisoft') -or ($platform -eq 'ea')
+        if (-not $bring) { continue }
+        if (Test-GameInLibrary $candidate) { continue }
+        if (Test-Dismissed $candidate) { continue }
+        try { $candidate | Add-Member -NotePropertyName fromScan -NotePropertyValue $true -Force } catch {}
+        New-GameFromCandidate $candidate 'backlog' -KeepRemoteCover | Out-Null
+        $added++
+    }
+    if ($added -gt 0) { Save-Store }
+    return $added
+}
+
+function Link-InstalledGames {
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        $match = $null
+        foreach ($candidate in @($script:Index)) {
+            $samePlatform = [string]$candidate.platform -eq [string]$game.platform
+            $sameId = $game.appId -and [string]$candidate.appId -eq [string]$game.appId -and $samePlatform
+            $sameName = $samePlatform -and [string]$candidate.name -eq [string]$game.name
+            if ($sameId -or $sameName) { $match = $candidate; break }
+        }
+        if ($match -and $match.installDir -and [string]$match.installDir -ne [string]$game.installDir) {
+            $game.installDir = [string]$match.installDir
+            $changed = $true
+        }
+        $catalog = Find-CatalogEntry ([string]$game.name) ([string]$game.appId)
+        $tagBlob = @($game.tags) -join ' '
+        if ($catalog -and (@($game.tags).Count -eq 0 -or $tagBlob.Length -gt 40)) {
+            $game.tags = @(Convert-StringArray $catalog.tags)
+            $changed = $true
+        }
+        if ($game.exePath -and (Test-DeniedExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
+            $game.exePath = ''
+        }
+        $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
+        if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
+            $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true
+            Resolve-CandidateExe $candidate | Out-Null
+            if ($candidate.exePath -and [string]$candidate.exePath -ne [string]$game.exePath) {
+                $game.exePath = [string]$candidate.exePath
+                $game.exeNames = @(Convert-StringArray $candidate.exeNames)
+                $changed = $true
+            }
+        }
+    }
+    if ($changed) { Save-Store }
+}

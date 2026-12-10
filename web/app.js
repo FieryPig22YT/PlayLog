@@ -1,0 +1,1788 @@
+const ui = {
+  view: "library",
+  query: "",
+  status: "all",
+  platform: "all",
+  sort: "recent",
+  layout: "grid",
+  onlyFav: false,
+  onlyOff: false,
+  showHidden: false,
+  snap: null,
+  builtView: "",
+  builtKey: "",
+  drawerToken: "",
+  confirmId: "",
+  picked: new Set(),
+  scanGames: [],
+  scanCounts: null,
+  processes: [],
+  scanning: false,
+  board: "records",
+  theme: "ink",
+  queue: []
+};
+
+const THEMES = [
+  { id: "ink", name: "Ink" },
+  { id: "midnight", name: "Midnight" },
+  { id: "ember", name: "Ember" },
+  { id: "harbor", name: "Harbor", need: "Log 10 hours", test: (stats) => stats.hours >= 10 },
+  { id: "dusk", name: "Dusk", need: "Log 25 hours", test: (stats) => stats.hours >= 25 },
+  { id: "paper", name: "Paper", need: "Log 50 hours", test: (stats) => stats.hours >= 50 },
+  { id: "arcade", name: "Arcade", need: "Log 100 hours", test: (stats) => stats.hours >= 100 },
+  { id: "crimson", name: "Crimson", need: "Log 250 hours", test: (stats) => stats.hours >= 250 },
+  { id: "gold", name: "Gold", need: "Log 500 hours", test: (stats) => stats.hours >= 500 },
+  { id: "void", name: "Void", need: "Log 1,000 hours", test: (stats) => stats.hours >= 1000 },
+  { id: "mythic", name: "Mythic", need: "Log 2,000 hours", test: (stats) => stats.hours >= 2000 },
+  { id: "glacier", name: "Glacier", need: "Reach a 7-day streak", test: (stats) => stats.streak >= 7 },
+  { id: "sakura", name: "Sakura", need: "Finish a game", test: (stats) => stats.completed >= 1 },
+  { id: "crown", name: "Crown", need: "Finish 5 games", test: (stats) => stats.completed >= 5 },
+  { id: "aurora", name: "Aurora", need: "Hit this week's hour goal", test: (stats) => stats.weekGoal },
+  { id: "forge", name: "Forge", need: "Play 3 different games this week", test: (stats) => stats.spread >= 3 },
+  { id: "shift", name: "Shift", fade: true },
+  { id: "tide", name: "Tide", fade: true }
+];
+
+const platformLabel = {
+  steam: "Steam",
+  epic: "Epic",
+  gog: "GOG",
+  riot: "Riot",
+  xbox: "Xbox",
+  ubisoft: "Ubisoft",
+  ea: "EA",
+  manual: "Manual"
+};
+const statusLabel = {
+  playing: "Playing",
+  backlog: "Backlog",
+  completed: "Completed",
+  dropped: "Dropped",
+  wishlist: "Wishlist"
+};
+
+let inflight = 0;
+let toastTimer = 0;
+let findTimer = 0;
+const fieldTimers = {};
+
+function loadUi() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("playlog-ui") || "{}");
+    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board"].forEach((key) => {
+      if (saved[key] !== undefined) ui[key] = saved[key];
+    });
+  } catch (_) {}
+}
+function saveUi() {
+  localStorage.setItem("playlog-ui", JSON.stringify({
+    status: ui.status,
+    platform: ui.platform,
+    sort: ui.sort,
+    layout: ui.layout,
+    onlyFav: ui.onlyFav,
+    onlyOff: ui.onlyOff,
+    showHidden: ui.showHidden,
+    board: ui.board
+  }));
+}
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+function arr(value) {
+  if (Array.isArray(value)) return value;
+  if (value == null) return [];
+  return [value];
+}
+function games() { return ui.snap ? arr(ui.snap.games) : []; }
+function sessions() { return ui.snap ? arr(ui.snap.sessions) : []; }
+function gameById(id) { return games().find((game) => game.id === id) || null; }
+function selected() { return ui.selectedId ? gameById(ui.selectedId) : null; }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || "GET",
+    headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+function themeStats() {
+  const start = weekStart(0);
+  const next = weekStart(1);
+  const last = weekStart(-1);
+  const thisWeek = secondsBetween(start, next) / 3600;
+  const lastWeek = secondsBetween(last, start) / 3600;
+  const target = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek)) : 5);
+  const weekIds = new Set(sessions().filter((session) => {
+    if (!session || session.source === "import" || !session.startedAt || (session.seconds || 0) < 60) return false;
+    const when = new Date(session.startedAt);
+    return when >= start && when < next;
+  }).map((session) => session.gameId));
+  return {
+    hours: totalSeconds() / 3600,
+    completed: games().filter((game) => !game.hidden && game.status === "completed").length,
+    streak: Math.max(streak(), bestStreak()),
+    weekGoal: thisWeek >= target,
+    spread: weekIds.size
+  };
+}
+function themeOpen(theme) {
+  if (!theme) return false;
+  if (!theme.test) return true;
+  if (!ui.snap) return false;
+  return !!theme.test(themeStats());
+}
+function paintThemes() {
+  const box = document.getElementById("themes");
+  if (!box) return;
+  const locked = THEMES.filter((theme) => !themeOpen(theme)).length;
+  box.innerHTML = THEMES.map((theme) => {
+    const open = themeOpen(theme);
+    const title = open ? theme.name : theme.name + " — " + theme.need;
+    return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
+  }).join("");
+  box.title = locked ? locked + " themes still locked" : "All themes unlocked";
+}
+let seenUnlocks = null;
+function noteUnlocks() {
+  if (!ui.snap) return;
+  const open = THEMES.filter(themeOpen).map((theme) => theme.id);
+  if (seenUnlocks) {
+    open.filter((id) => seenUnlocks.indexOf(id) < 0).forEach((id) => {
+      const theme = THEMES.find((item) => item.id === id);
+      if (theme && theme.need) toast(theme.name + " theme unlocked");
+    });
+  }
+  seenUnlocks = open;
+}
+
+function applyTheme(name) {
+  const match = THEMES.find((theme) => theme.id === name);
+  const theme = match && themeOpen(match) ? match.id : "ink";
+  ui.theme = theme;
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem("playlog-theme", theme);
+  paintThemes();
+}
+applyTheme(localStorage.getItem("playlog-theme") || "ink");
+
+function apply(snap, force) {
+  if (!snap || !snap.games) return;
+  snap.games = arr(snap.games).map((game) => ({ ...game, tags: arr(game.tags), exeNames: arr(game.exeNames) }));
+  snap.sessions = arr(snap.sessions);
+  ui.snap = snap;
+  ui.offline = false;
+  if (snap.theme) applyTheme(snap.theme);
+  noteUnlocks();
+  render(!!force);
+}
+
+async function refresh() {
+  if (inflight) return;
+  try {
+    const snap = await api("/api/snapshot");
+    if (inflight) return;
+    apply(snap);
+    setBanner("");
+  } catch (_) {
+    setBanner("Playlog stopped responding. Keep the Playlog window open.");
+  }
+}
+
+async function mutate(path, opts) {
+  inflight += 1;
+  try {
+    const snap = await api(path, opts);
+    apply(snap, true);
+    return snap;
+  } catch (error) {
+    toast(error.message);
+    return null;
+  } finally {
+    inflight -= 1;
+  }
+}
+
+function toast(message) {
+  const el = document.getElementById("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+}
+function setBanner(text) {
+  const el = document.getElementById("banner");
+  el.hidden = !text;
+  el.textContent = text || "";
+}
+
+function hue(name) {
+  let hash = 0;
+  const text = name || "";
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+  return hash % 360;
+}
+function formatHours(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  const hours = total / 3600;
+  if (total < 30) return "0m";
+  if (total < 3600) return Math.round(total / 60) + "m";
+  if (hours < 10) return (Math.round(hours * 10) / 10).toFixed(1).replace(/\.0$/, "") + "h";
+  return Math.round(hours) + "h";
+}
+function formatHoursLong(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (hours <= 0) return minutes + "m";
+  return hours + "h " + minutes + "m";
+}
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  if (hours > 0) return hours + ":" + pad(minutes) + ":" + pad(secs);
+  return minutes + ":" + pad(secs);
+}
+function formatWhen(iso) {
+  if (!iso) return "Never played";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Never played";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const that = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const diff = Math.round((today - that) / 86400000);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (diff <= 0) return "Today " + time;
+  if (diff === 1) return "Yesterday " + time;
+  if (diff < 7) return diff + " days ago";
+  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+function dayKey(date) {
+  return date.getFullYear() + "-" + (date.getMonth() + 1) + "-" + date.getDate();
+}
+function last7() {
+  const days = [];
+  const now = new Date();
+  for (let i = 6; i >= 0; i -= 1) days.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
+  return days;
+}
+function secondsOnDay(day) {
+  const start = day.getTime();
+  const end = start + 86400000;
+  let total = 0;
+  sessions().forEach((session) => {
+    if (session.source === "import" || !session.startedAt) return;
+    const began = new Date(session.startedAt).getTime();
+    const finished = began + (Number(session.seconds) || 0) * 1000;
+    const overlap = Math.min(finished, end) - Math.max(began, start);
+    if (overlap > 0) total += overlap / 1000;
+  });
+  return total;
+}
+function weekSeconds() {
+  return last7().reduce((sum, day) => sum + secondsOnDay(day), 0);
+}
+function streak() {
+  const played = new Set();
+  sessions().forEach((session) => {
+    if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
+    played.add(dayKey(new Date(session.startedAt)));
+  });
+  let count = 0;
+  const cursor = new Date();
+  cursor.setHours(0, 0, 0, 0);
+  if (!played.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+  while (played.has(dayKey(cursor))) {
+    count += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return count;
+}
+function totalSeconds() {
+  return games().filter((game) => !game.hidden).reduce((sum, game) => sum + (game.playtimeSeconds || 0), 0);
+}
+function openSession(id) {
+  return sessions().find((session) => session.gameId === id && session.source === "auto" && !session.endedAt) || null;
+}
+function coverHtml(name, cover, tiny) {
+  const letter = esc((name || "?").trim().charAt(0).toUpperCase() || "?");
+  const image = cover ? `<img alt="" src="${esc(cover)}" onerror="this.remove()" />` : "";
+  return `<div class="cover${tiny ? " tiny" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
+}
+
+function notInstalled(game) {
+  if (!game || game.platform === "manual") return false;
+  return !(game.exeExists || game.installExists);
+}
+function visibleGames() {
+  const query = ui.query.trim().toLowerCase();
+  return games().filter((game) => {
+    if (game.hidden && !ui.showHidden) return false;
+    if (ui.onlyFav && !game.favorite) return false;
+    if (ui.onlyOff && !notInstalled(game)) return false;
+    if (ui.status !== "all" && game.status !== ui.status) return false;
+    if (ui.platform !== "all" && game.platform !== ui.platform) return false;
+    if (!query) return true;
+    const blob = [game.name, game.platform, game.appId, ...(game.tags || []), game.notes || ""].join(" ").toLowerCase();
+    return blob.includes(query);
+  });
+}
+function sortedGames(list) {
+  const copy = list.slice();
+  const recent = (game) => game.lastPlayed ? new Date(game.lastPlayed).getTime() : 0;
+  copy.sort((a, b) => {
+    const pin = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pin) return pin;
+    if (ui.sort === "name") return a.name.localeCompare(b.name);
+    if (ui.sort === "playtime") return (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0);
+    if (ui.sort === "rating") return (b.rating || 0) - (a.rating || 0) || a.name.localeCompare(b.name);
+    if (ui.sort === "added") return new Date(b.addedAt || 0) - new Date(a.addedAt || 0);
+    return recent(b) - recent(a) || (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0);
+  });
+  return copy;
+}
+
+function bestStreak() {
+  const days = [];
+  sessions().forEach((session) => {
+    if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
+    const date = new Date(session.startedAt);
+    days.push(new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime());
+  });
+  days.sort((a, b) => a - b);
+  let best = 0;
+  let run = 0;
+  let prev = null;
+  days.forEach((time) => {
+    if (time === prev) return;
+    run = prev != null && time - prev === 86400000 ? run + 1 : 1;
+    if (run > best) best = run;
+    prev = time;
+  });
+  return best;
+}
+function trackers() {
+  const empty = { goals: [], missions: [], achievements: [], records: [], counters: [] };
+  if (!ui.snap || !ui.snap.trackers) return empty;
+  const source = ui.snap.trackers;
+  empty.goals = arr(source.goals);
+  empty.missions = arr(source.missions);
+  empty.achievements = arr(source.achievements);
+  empty.records = arr(source.records);
+  empty.counters = arr(source.counters);
+  return empty;
+}
+function trackedSessions() {
+  return sessions().filter((session) => session.source !== "import");
+}
+function gameName(id) {
+  const game = id && gameById(id);
+  return game ? game.name : "";
+}
+function gameSelect(id) {
+  const options = games().slice().sort((a, b) => a.name.localeCompare(b.name)).map((game) => (
+    `<option value="${esc(game.id)}">${esc(game.name)}</option>`
+  )).join("");
+  return `<select id="${id}"><option value="">No game</option>${options}</select>`;
+}
+function matchesQuery(text) {
+  const query = ui.query.trim().toLowerCase();
+  if (!query) return true;
+  return String(text || "").toLowerCase().indexOf(query) >= 0;
+}
+
+function viewKey() {
+  if (ui.view === "add") return "add";
+  if (ui.view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
+  if (ui.view === "board") {
+    const pack = trackers();
+    const blob = ["goals", "missions", "achievements", "records", "counters"].map((key) => (
+      pack[key].map((item) => [item.id, item.done ? 1 : 0, item.progress, item.count, item.value, item.target, item.title].join("~")).join(",")
+    )).join("|");
+    const linked = games().filter((game) => game.goalHours).map((game) => game.id + ":" + game.goalHours + ":" + Math.floor((game.playtimeSeconds || 0) / 60)).join(",");
+    return ["board", ui.board, ui.query, blob, linked, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
+  }
+  if (ui.view === "activity") {
+    const ids = sessions().map((session) => session.id + ":" + (session.endedAt || "open")).join(",");
+    return ["activity", ui.query, ids].join("|");
+  }
+  const list = sortedGames(visibleGames());
+  const structural = list.map((game) => [
+    game.id, game.name, game.status, game.favorite ? 1 : 0, game.pinned ? 1 : 0, game.hidden ? 1 : 0,
+    game.rating || 0, game.cover || "", game.goalHours || "", (game.tags || []).join(","),
+    game.exePath || "", game.installDir || ""
+  ].join("~")).join("|");
+  return ["library", ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
+}
+
+function weekHtml() {
+  const days = last7();
+  const values = days.map(secondsOnDay);
+  const max = Math.max(1, ...values);
+  const scale = (value) => value > 0 ? Math.max(value / max, 0.14) : 0;
+  const labels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const today = dayKey(new Date());
+  return `<div class="bars">${days.map((day, index) => `
+    <div class="bar${dayKey(day) === today ? " today" : ""}" data-day="${dayKey(day)}" title="${esc(formatHoursLong(values[index]))}">
+      <span style="--v:${scale(values[index])}"></span>
+      <i>${labels[day.getDay()]}</i>
+    </div>`).join("")}</div>`;
+}
+
+function heatmapHtml() {
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  const start = new Date(end);
+  start.setDate(start.getDate() - (52 * 7 + end.getDay()));
+  const totals = {};
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.startedAt) return;
+    const key = dayKey(new Date(session.startedAt));
+    totals[key] = (totals[key] || 0) + (session.seconds || 0);
+  });
+  const cells = [];
+  const cursor = new Date(start);
+  while (cursor <= end) {
+    const key = dayKey(cursor);
+    cells.push({ key, seconds: totals[key] || 0 });
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  const max = Math.max(1, ...cells.map((cell) => cell.seconds));
+  return `<div class="heat">${cells.map((cell) => {
+    const level = cell.seconds <= 0 ? 0 : Math.min(4, Math.ceil((cell.seconds / max) * 4));
+    return `<i class="h${level}" title="${esc(cell.key)} · ${esc(formatHoursLong(cell.seconds))}"></i>`;
+  }).join("")}</div>`;
+}
+function backlogPool() {
+  return games().filter((game) => game && !game.hidden && game.status === "backlog");
+}
+function shuffleGames(list) {
+  const copy = list.slice();
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    const item = copy[index];
+    copy[index] = copy[swap];
+    copy[swap] = item;
+  }
+  return copy;
+}
+function ensureQueue() {
+  const pool = backlogPool();
+  const ids = new Set(pool.map((game) => game.id));
+  ui.queue = (ui.queue || []).filter((id) => ids.has(id));
+  if (!ui.queue.length) ui.queue = shuffleGames(pool).slice(0, 6).map((game) => game.id);
+}
+function queueHtml() {
+  ensureQueue();
+  const current = gameById(ui.queue[0]);
+  if (!current) return "";
+  const later = ui.queue.slice(1, 3).map(gameById).filter(Boolean);
+  return `<section class="queue">
+    <div class="queue-copy">
+      <p class="meta">Up next from the backlog</p>
+      <h2>${esc(current.name)}</h2>
+      <p>${esc(formatHours(current.playtimeSeconds))}${later.length ? " · then " + esc(later.map((game) => game.name).join(", ")) : ""}</p>
+    </div>
+    ${coverHtml(current.name, current.cover, true)}
+    <div class="actions">
+      <button type="button" class="primary" data-act="open" data-id="${esc(current.id)}">Open</button>
+      <button type="button" class="ghost" data-act="queue-next">Next</button>
+      <button type="button" class="ghost" data-act="queue-shuffle">Shuffle</button>
+    </div>
+  </section>`;
+}
+
+function libraryHtml() {
+  const owned = games().filter((game) => !game.hidden || ui.showHidden);
+  if (!ui.snap) return `<p class="muted">Loading library…</p>`;
+  if (owned.length === 0) {
+    return `<div class="empty">
+      <h2>Nothing on the shelf yet.</h2>
+      <p>Scan Steam, Epic, GOG, Riot, and Xbox folders, or add a game by name, App ID, or exe.</p>
+      <button type="button" class="primary" data-act="goto-scan">Scan this PC</button>
+    </div>`;
+  }
+  const list = sortedGames(visibleGames());
+  const platforms = [...new Set(games().map((game) => game.platform))].sort();
+  const showContinue = !ui.query && ui.status === "all" && ui.platform === "all" && !ui.onlyFav && !ui.onlyOff;
+  const recent = sortedGames(games().filter((game) => !game.hidden && game.lastPlayed)).slice(0, 4);
+  const hiddenCount = games().filter((game) => game.hidden).length;
+  return `
+    <div class="stats-row">
+      <div class="panel">
+        <div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div>
+        <p>this week · <span data-streak>${streak()}</span>-day streak</p>
+      </div>
+      <div class="panel">${weekHtml()}</div>
+      <div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div>
+    </div>
+    <div class="toolbar">
+      <div class="filters">
+        ${["all", "playing", "backlog", "completed", "dropped", "wishlist"].map((status) =>
+          `<button type="button" data-act="status" data-status="${status}" class="${ui.status === status ? "on" : ""}">${status === "all" ? "All" : statusLabel[status]}</button>`
+        ).join("")}
+        <button type="button" data-act="fav-filter" class="${ui.onlyFav ? "on" : ""}">Favorites</button>
+        ${games().some(notInstalled) ? `<button type="button" data-act="off-filter" class="${ui.onlyOff ? "on" : ""}">Not installed</button>` : ""}
+      </div>
+      <div class="inline">
+        <select id="platform" aria-label="Platform">
+          <option value="all">All platforms</option>
+          ${platforms.map((platform) => `<option value="${esc(platform)}" ${ui.platform === platform ? "selected" : ""}>${esc(platformLabel[platform] || platform)}</option>`).join("")}
+        </select>
+        <select id="sort" aria-label="Sort">
+          ${[["recent", "Last played"], ["playtime", "Most played"], ["name", "Name"], ["rating", "Rating"], ["added", "Recently added"]].map(([value, label]) =>
+            `<option value="${value}" ${ui.sort === value ? "selected" : ""}>${label}</option>`).join("")}
+        </select>
+        <div class="seg">
+          <button type="button" data-act="layout" data-layout="grid" class="${ui.layout === "grid" ? "on" : ""}">Grid</button>
+          <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">List</button>
+        </div>
+        ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
+        ${games().some((game) => !game.cover) ? `<button type="button" class="ghost" data-act="fill-covers">Find missing covers</button>` : ""}
+      </div>
+    </div>
+    ${showContinue && recent.length ? `<div class="section-label">Jump back in</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
+    ${(ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : ""}
+    <div class="section-label">${list.length} shown · ${esc(formatHoursLong(totalSeconds()))} logged</div>
+    ${list.length === 0 ? `<div class="empty"><h2>No games match.</h2><p>Try another filter or clear the search.</p></div>` : (ui.layout === "list" ? `<div class="list">${list.map(rowHtml).join("")}</div>` : `<div class="grid">${list.map(cardHtml).join("")}</div>`)}
+  `;
+}
+
+function cardHtml(game) {
+  const live = ui.snap && ui.snap.activeGameId === game.id;
+  const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
+  return `<article class="card${live ? " is-live" : ""}" data-game="${esc(game.id)}">
+    <button type="button" class="card" data-act="open" data-id="${esc(game.id)}">
+      ${coverHtml(game.name, game.cover)}
+      <div class="card-body">
+        <h3>${esc(game.name)}</h3>
+        <div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.pinned ? `<span>Pinned</span>` : ""}${notInstalled(game) ? `<span>Not installed</span>` : ""}</div>
+        <div class="card-foot">
+          <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(game.playtimeSeconds))}</span>
+          <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live " + esc(formatClock((openSession(game.id) || {}).seconds || 0)) : ""}</span>
+        </div>
+        ${game.goalHours ? `<div class="goal" title="Goal ${esc(game.goalHours)}h"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
+      </div>
+    </button>
+  </article>`;
+}
+function miniHtml(game) {
+  return `<button type="button" class="mini" data-act="open" data-id="${esc(game.id)}">
+    ${coverHtml(game.name, game.cover)}
+    <div class="mini-body"><h3>${esc(game.name)}</h3><div class="meta">${esc(formatHours(game.playtimeSeconds))} · ${esc(formatWhen(game.lastPlayed))}</div></div>
+  </button>`;
+}
+function rowHtml(game) {
+  const live = ui.snap && ui.snap.activeGameId === game.id;
+  return `<button type="button" class="row-card${live ? " is-live" : ""}" data-act="open" data-id="${esc(game.id)}" data-game="${esc(game.id)}">
+    ${coverHtml(game.name, game.cover)}
+    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div></div>
+    <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(game.playtimeSeconds))}</strong>
+    <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live" : ""}</span>
+  </button>`;
+}
+
+function activityHtml() {
+  const query = ui.query.trim().toLowerCase();
+  const items = sessions()
+    .filter((session) => session.source !== "import")
+    .filter((session) => {
+      if (!query) return true;
+      const game = gameById(session.gameId);
+      return game && game.name.toLowerCase().includes(query);
+    })
+    .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
+  const imported = sessions().filter((session) => session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
+  if (items.length === 0) {
+    return `<div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div><div class="empty"><h2>No sessions yet.</h2><p>Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list.</p>${imported ? `<p>${esc(formatHoursLong(imported))} imported from launchers.</p>` : ""}</div>`;
+  }
+  const groups = [];
+  items.forEach((session) => {
+    const label = new Date(session.startedAt).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    let group = groups.find((item) => item.label === label);
+    if (!group) { group = { label, items: [] }; groups.push(group); }
+    group.items.push(session);
+  });
+  return `
+    <div class="stats-row"><div class="panel"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>played across the last 7 days</p></div><div class="panel">${weekHtml()}</div><div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div></div>
+    ${groups.map((group) => `<section class="day-group"><h3>${esc(group.label)}</h3><div class="sessions">${group.items.map(sessionHtml).join("")}</div></section>`).join("")}
+    ${imported ? `<p class="muted">${esc(formatHoursLong(imported))} of launcher history is stored on the games and hidden here.</p>` : ""}
+  `;
+}
+function sessionHtml(session) {
+  const game = gameById(session.gameId);
+  const name = game ? game.name : "Removed game";
+  const start = new Date(session.startedAt);
+  const end = new Date(start.getTime() + (session.seconds || 0) * 1000);
+  const a = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const b = session.endedAt ? end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "now";
+  return `<article class="session">
+    <div class="who">${game ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(name)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? "Tracked" : "Logged"}</p></div></div>
+    <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(session.seconds))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">Remove</button></div>
+  </article>`;
+}
+
+function addHtml() {
+  return `
+    <div class="add-grid">
+      <section class="panel">
+        <h2>Scan this PC</h2>
+        <p>Looks through Steam, Epic, GOG, Riot, and Xbox folders. Steam playtime can come along.</p>
+        <button type="button" class="primary" id="scan-btn" data-act="scan">Scan installed games</button>
+      </section>
+      <section class="panel">
+        <h2>Find by name or App ID</h2>
+        <p>Matches installed games and a built-in list. A numeric id is looked up on Steam when you're online.</p>
+        <label class="field"><span>Name or App ID</span><input id="find-q" placeholder="Hades, Elden Ring, 1245620" /></label>
+        <div id="hits" class="hits"></div>
+      </section>
+      <section class="panel">
+        <h2>Add it yourself</h2>
+        <p>Pick the exe and Playlog will try to name it. A shortcut works too.</p>
+        <label class="field"><span>Name</span><input id="m-name" /></label>
+        <label class="field"><span>Platform</span>
+          <select id="m-platform">${Object.keys(platformLabel).map((key) => `<option value="${key}">${platformLabel[key]}</option>`).join("")}</select>
+        </label>
+        <label class="field"><span>Steam App ID</span><input id="m-app" inputmode="numeric" /></label>
+        <label class="field"><span>Executable</span><input id="m-exe" placeholder="D:\\Games\\...\\game.exe" /></label>
+        <div class="actions">
+          <button type="button" class="ghost" data-act="browse-manual">Browse exe</button>
+          <button type="button" class="primary" data-act="add-manual">Add game</button>
+        </div>
+        <label class="field"><span>Status</span>
+          <select id="m-status"><option value="backlog">Backlog</option><option value="playing">Playing</option><option value="completed">Completed</option><option value="wishlist">Wishlist</option></select>
+        </label>
+        <label class="field"><span>Hours already played</span><input id="m-hours" type="number" min="0" step="0.5" placeholder="0" /></label>
+        <label class="field"><span>Tags</span><input id="m-tags" placeholder="rpg, co-op" /></label>
+        <div id="identify"></div>
+      </section>
+    </div>
+    <div id="scan-slot"></div>
+    <div class="section-label">Running programs</div>
+    <p class="muted">Programs that look like games. Add one to start tracking it.</p>
+    <div class="actions" style="margin-bottom:10px"><button type="button" class="ghost" data-act="refresh-procs">Refresh</button></div>
+    <div id="proc-slot" class="proc-list"></div>
+  `;
+}
+
+function keyOf(candidate) {
+  return [candidate.platform || "", candidate.appId || "", candidate.name || "", candidate.exePath || ""].join("|");
+}
+function mountScan() {
+  const slot = document.getElementById("scan-slot");
+  if (!slot) return;
+  if (!ui.scanGames.length) { slot.innerHTML = ""; return; }
+  const fresh = ui.scanGames.filter((game) => !game.already);
+  slot.innerHTML = `
+    <div class="section-label">${ui.scanGames.length} found${ui.scanCounts ? " · " + esc(Object.entries(ui.scanCounts).map(([key, count]) => (platformLabel[key] || key) + " " + count).join(", ")) : ""}</div>
+    <div class="actions" style="margin-bottom:10px">
+      <button type="button" class="ghost" data-act="pick-all">Select new (${fresh.length})</button>
+      <button type="button" class="ghost" data-act="pick-none">Clear</button>
+      <button type="button" class="primary" id="import-btn" data-act="import">Add selected (${ui.picked.size})</button>
+    </div>
+    <div class="scan-list">${ui.scanGames.map((game) => `
+      <label class="cand">
+        <input type="checkbox" data-act="toggle-cand" data-key="${esc(keyOf(game))}" ${ui.picked.has(keyOf(game)) ? "checked" : ""} ${game.already ? "disabled" : ""} />
+        ${coverHtml(game.name, game.cover, true)}
+        <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformLabel[game.platform] || game.platform)}${game.playtimeMinutes ? " · " + esc(formatHours(game.playtimeMinutes * 60)) + " on Steam" : ""}${game.exePath || game.installDir ? "" : " · link exe later"}${game.already ? " · in library" : ""}</p></div>
+      </label>`).join("")}</div>`;
+}
+function mountProcs() {
+  const slot = document.getElementById("proc-slot");
+  if (!slot) return;
+  if (!ui.processes.length) {
+    slot.innerHTML = `<p class="muted">No extra game-like programs are running.</p>`;
+    return;
+  }
+  slot.innerHTML = ui.processes.map((proc, index) => `
+    <article class="proc">
+      ${coverHtml(proc.name, proc.cover, true)}
+      <div class="grow"><strong>${esc(proc.name)}</strong><p>${esc(proc.exeName || "")} · ${esc(proc.exePath || "")}</p></div>
+      <button type="button" class="ghost" data-act="ignore-proc" data-name="${esc(proc.exeName || "")}">Ignore</button>
+      <button type="button" class="primary" data-act="add-proc" data-index="${index}">Add</button>
+    </article>`).join("");
+}
+function hitsHtml(list) {
+  if (!list.length) return `<p class="muted">No matches.</p>`;
+  return list.map((game, index) => `
+    <article class="hit">
+      ${coverHtml(game.name, game.cover, true)}
+      <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformLabel[game.platform] || game.platform)}${game.installed ? " · installed" : " · not installed"}${game.already ? " · in library" : ""}${game.playtimeMinutes ? " · " + esc(formatHours(game.playtimeMinutes * 60)) : ""}</p></div>
+      <button type="button" class="primary" data-act="add-hit" data-index="${index}" ${game.already ? "disabled" : ""}>${game.already ? "Added" : "Add"}</button>
+    </article>`).join("");
+}
+
+function loadGameInfo(id) {
+  const seq = (ui.infoSeq = (ui.infoSeq || 0) + 1);
+  api("/api/games/" + encodeURIComponent(id) + "/info").then((data) => {
+    if (seq !== ui.infoSeq || ui.selectedId !== id) return;
+    data.gameId = id;
+    ui.info = data;
+    syncDrawer();
+  }).catch((error) => {
+    if (seq !== ui.infoSeq) return;
+    ui.info = { gameId: id, note: error.message, achievements: [], available: false };
+    syncDrawer();
+  });
+}
+
+function coverPicksHtml(game) {
+  if (!ui.coverHits || ui.coverHits.id !== game.id) return "";
+  if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam…</p>`;
+  const hits = arr(ui.coverHits.matches);
+  if (!hits.length) return `<p class="muted">No Steam art matched that name.</p>`;
+  return `<div class="cover-picks">${hits.map((hit) => `<button type="button" class="cover-pick" data-act="use-cover" data-id="${esc(game.id)}" data-app="${esc(hit.appId)}" data-url="${esc(hit.image)}"><img alt="" src="${esc(hit.image)}" /><span>${esc(hit.name)}</span></button>`).join("")}</div>`;
+}
+
+function settingsHtml() {
+  const discord = (ui.snap && ui.snap.discord) || {};
+  const missing = games().filter((game) => !game.cover).length;
+  return `<div class="settings">
+    <section class="panel">
+      <h2>Discord</h2>
+      <p>Shows the game you are playing in your Discord status. Create an application, name it Playlog, and paste its application ID.</p>
+      <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>Discord presence</span></button>
+      <label class="field"><span>Application ID</span><input id="discord-id" inputmode="numeric" value="${esc(discord.clientId || "")}" placeholder="18 digit ID" /></label>
+      <div class="actions">
+        <button type="button" class="primary" data-act="save-discord">Save</button>
+        <a class="ghost link" href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord developer portal</a>
+      </div>
+      <p class="meta" data-discord-status>${discord.connected ? "Connected" : esc(discord.error || "Not connected yet")}</p>
+    </section>
+    <section class="panel">
+      <h2>Covers</h2>
+      <p>Missing art is looked up on Steam by the game's name. An exact name match is saved. Anything uncertain stays blank so you can pick it in the game panel.</p>
+      <button type="button" class="primary" data-act="fill-covers" ${missing ? "" : "disabled"}>${missing ? "Find " + missing + " missing covers" : "Every game has a cover"}</button>
+    </section>
+  </div>`;
+}
+
+function infoHtml(game) {
+  const steam = game.platform === "steam" || game.appId;
+  if (!steam) {
+    return `<div class="section-label">Game info</div><p class="muted">Steam keeps achievements and store details on this PC. Other stores do not, so those games stay on the time you log here.</p>`;
+  }
+  const info = ui.info && ui.info.gameId === game.id ? ui.info : null;
+  if (!info) return `<div class="section-label">Game info</div><p class="muted">Reading the Steam cache…</p>`;
+  const about = info.about ? `<p class="about">${esc(info.about)}</p>` : "";
+  const maker = [info.developer, info.publisher].filter((part, index, list) => part && list.indexOf(part) === index).join(" · ");
+  const list = arr(info.achievements);
+  const ordered = list.slice().sort((a, b) => (b.unlocked === true) - (a.unlocked === true) || (a.unlocked === false) - (b.unlocked === false));
+  const shown = ui.achAll ? ordered : ordered.slice(0, 6);
+  const rows = shown.map((item) => {
+    const mark = item.unlocked === true ? "Unlocked" : item.unlocked === false ? "Locked" : "Not cached";
+    return `<article class="ach${item.unlocked === true ? " on" : ""}">${item.icon ? `<img alt="" src="${esc(item.icon)}" />` : `<span class="ach-mark"></span>`}<div><strong>${esc(item.name || "Achievement")}</strong><p>${esc(item.description || "")}</p><span class="meta">${mark}${item.percent ? " · " + esc(String(item.percent)) + "% of players" : ""}</span></div></article>`;
+  }).join("");
+  const more = ordered.length > 6 ? `<button type="button" class="ghost" data-act="ach-all">${ui.achAll ? "Show fewer" : "Show all " + ordered.length}</button>` : "";
+  const count = info.total ? `${info.unlocked || 0} of ${info.total} unlocked` : "No achievement list";
+  return `<div class="section-label">From Steam</div>${maker ? `<p class="meta">${esc(maker)}</p>` : ""}${about}<div class="section-label">Achievements</div><p class="meta">${esc(count)}</p>${rows || `<p class="muted">${esc(info.note || "Nothing cached yet.")}</p>`}${more}`;
+}
+
+function drawerHtml(game) {
+  const imported = sessions().filter((session) => session.gameId === game.id && session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
+  const recent = sessions().filter((session) => session.gameId === game.id && session.source !== "import").sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)).slice(0, 8);
+  const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
+  const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath;
+  return `
+    <div class="drawer-head">
+      <div class="meta"><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.appId ? `<span>App ${esc(game.appId)}</span>` : ""}</div>
+      <button type="button" class="ghost" data-act="close">Close</button>
+    </div>
+    ${coverHtml(game.name, game.cover)}
+    <div class="actions" style="margin-top:8px">
+      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Find cover</button>
+      <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">From a file</button>
+      <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? "Favorited" : "Favorite"}</button>
+      <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? "Unpin" : "Pin"}</button>
+    </div>
+    ${coverPicksHtml(game)}
+    <label class="field"><span>Name</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
+    <div class="seg">
+      ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${statusLabel[status]}</button>`).join("")}
+    </div>
+    <div class="stars" role="group" aria-label="Rating">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${star} star">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
+    <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(game.playtimeSeconds))}</p>
+    <p class="meta">${esc(formatWhen(game.lastPlayed))}${imported ? " · includes " + esc(formatHoursLong(imported)) + " imported" : ""}</p>
+    ${infoHtml(game)}
+    ${game.goalHours ? `<div class="goal"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
+    <div class="actions">
+      <button type="button" class="primary" data-act="launch" data-id="${esc(game.id)}" ${canLaunch ? "" : "disabled"}>Launch</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="15">+15m</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="30">+30m</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="60">+1h</button>
+    </div>
+    <div class="time-form">
+      <input id="time-date" type="date" value="${new Date().toISOString().slice(0, 10)}" aria-label="Date" />
+      <input id="time-h" type="number" min="0" max="999" placeholder="Hours" aria-label="Hours" />
+      <input id="time-m" type="number" min="0" max="59" placeholder="Min" aria-label="Minutes" />
+      <button type="button" class="ghost" data-act="save-time" data-id="${esc(game.id)}">Log</button>
+    </div>
+    <label class="field"><span>Goal hours</span><input data-field="goalHours" data-id="${esc(game.id)}" type="number" min="0" step="1" value="${game.goalHours ?? ""}" placeholder="Optional" /></label>
+    <label class="field"><span>Tags</span><input data-field="tags" data-id="${esc(game.id)}" value="${esc((game.tags || []).join(", "))}" placeholder="rpg, co-op" /></label>
+    <label class="field"><span>Notes</span><textarea data-field="notes" data-id="${esc(game.id)}" rows="4" placeholder="What you liked, mods, where you left off">${esc(game.notes || "")}</textarea></label>
+    <label class="field"><span>Steam App ID</span><input data-field="appId" data-id="${esc(game.id)}" value="${esc(game.appId || "")}" /></label>
+    <div class="field"><span>Executable</span><p class="path">${esc(game.exePath || "Not linked")}</p>${game.exePath && game.exeExists === false ? `<p class="warn">That file is missing. The game may have moved.</p>` : ""}<button type="button" class="ghost" data-act="browse-exe" data-id="${esc(game.id)}">Link exe</button></div>
+    <div class="field"><span>Install folder</span><p class="path">${esc(game.installDir || "Not set")}</p>${game.installDir && game.installExists === false ? `<p class="warn">That folder is missing.</p>` : ""}<button type="button" class="ghost" data-act="browse-dir" data-id="${esc(game.id)}">Set folder</button></div>
+    ${!game.exePath && !game.installDir ? `<p class="warn">Auto-tracking starts once an exe or install folder is set. Steam games can still be launched from an App ID.</p>` : `<p class="muted">Time counts while a program from this folder is running.</p>`}
+    <div class="section-label">Sessions</div>
+    <div class="sessions">${recent.length ? recent.map(sessionHtml).join("") : `<p class="muted">No tracked sessions yet.</p>`}</div>
+    <div class="actions" style="margin-top:16px">
+      <button type="button" class="ghost" data-act="hide" data-id="${esc(game.id)}">${game.hidden ? "Unhide" : "Hide"}</button>
+      ${ui.confirmId === game.id
+        ? `<button type="button" class="danger" data-act="delete-game" data-id="${esc(game.id)}">Remove permanently</button>`
+        : `<button type="button" class="danger" data-act="delete-ask" data-id="${esc(game.id)}">Remove</button>`}
+    </div>
+  `;
+}
+
+function builtinAchievements() {
+  const list = games().filter((game) => !game.hidden);
+  const played = trackedSessions();
+  const completed = list.filter((game) => game.status === "completed").length;
+  const hours = totalSeconds() / 3600;
+  const night = played.some((session) => new Date(session.startedAt).getHours() < 5);
+  const weekendKeys = new Set();
+  played.forEach((session) => {
+    if ((session.seconds || 0) < 60 || !session.startedAt) return;
+    const date = new Date(session.startedAt);
+    const day = date.getDay();
+    if (day !== 0 && day !== 6) return;
+    const saturday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - (day === 0 ? 1 : 0));
+    weekendKeys.add(dayKey(saturday) + ":" + day);
+  });
+  const weekend = [...weekendKeys].some((key) => key.endsWith(":6") && weekendKeys.has(key.replace(":6", ":0")));
+  return [
+    { id: "boot", title: "First boot", detail: "Log a play session", on: played.length > 0 },
+    { id: "regular", title: "Regular", detail: "Log 10 sessions", on: played.length >= 10 },
+    { id: "ten", title: "Settling in", detail: "Log 10 hours", on: hours >= 10 },
+    { id: "hundred", title: "Triple digits", detail: "Log 100 hours", on: hours >= 100 },
+    { id: "thousand", title: "Four figures", detail: "Log 1,000 hours", on: hours >= 1000 },
+    { id: "shelf", title: "Shelf starter", detail: "Keep 5 games", on: list.length >= 5 },
+    { id: "collector", title: "Collector", detail: "Keep 20 games", on: list.length >= 20 },
+    { id: "credits", title: "Credits", detail: "Complete a game", on: completed >= 1 },
+    { id: "finisher", title: "Finisher", detail: "Complete 5 games", on: completed >= 5 },
+    { id: "roll", title: "On a roll", detail: "Play 3 days in a row", on: bestStreak() >= 3 },
+    { id: "week", title: "Week locked", detail: "Play 7 days in a row", on: bestStreak() >= 7 },
+    { id: "marathon", title: "Marathon", detail: "One session of 3 hours", on: played.some((session) => session.seconds >= 10800) },
+    { id: "owl", title: "Night owl", detail: "Start a session before 5am", on: night },
+    { id: "weekend", title: "Weekend set", detail: "Play on Saturday and Sunday", on: weekend },
+    { id: "star", title: "Starred", detail: "Favorite a game", on: list.some((game) => game.favorite) },
+    { id: "critic", title: "Critic", detail: "Rate a game", on: list.some((game) => game.rating > 0) },
+    { id: "weekgoal", title: "Week cleared", detail: "Hit this week's hour goal", on: themeStats().weekGoal },
+    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: themeStats().spread >= 3 }
+  ];
+}
+
+function goalProgress(goal) {
+  const game = goal.gameId && gameById(goal.gameId);
+  if (goal.kind === "hours" && game) return (game.playtimeSeconds || 0) / 3600;
+  if (goal.kind === "sessions" && game) return sessions().filter((session) => session.gameId === game.id && session.source !== "import").length;
+  if (goal.kind === "complete" && game) return game.status === "completed" ? 1 : 0;
+  if (goal.kind === "hours" && !game) return totalSeconds() / 3600;
+  return Number(goal.progress) || 0;
+}
+function missionProgress(mission) {
+  const game = mission.gameId && gameById(mission.gameId);
+  if (mission.target > 0 && game) return (game.playtimeSeconds || 0) / 60;
+  return mission.done ? (mission.target || 1) : (Number(mission.progress) || 0);
+}
+
+function recordsHtml() {
+  const played = trackedSessions();
+  let longest = null;
+  played.forEach((session) => {
+    if (!longest || (session.seconds || 0) > (longest.seconds || 0)) longest = session;
+  });
+  const days = [];
+  const cursor = new Date();
+  cursor.setHours(0, 0, 0, 0);
+  for (let i = 0; i < 120; i += 1) {
+    days.push(secondsOnDay(new Date(cursor)));
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  const biggest = Math.max(0, ...days);
+  const ranked = games().filter((game) => !game.hidden).slice().sort((a, b) => (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0));
+  const top = ranked[0];
+  const cards = [
+    ["Longest session", longest ? formatHoursLong(longest.seconds) : "—", longest ? gameName(longest.gameId) : "No live sessions yet"],
+    ["Biggest day", biggest > 0 ? formatHoursLong(biggest) : "—", "Last 120 days"],
+    ["Best streak", bestStreak() ? bestStreak() + (bestStreak() === 1 ? " day" : " days") : "—", "Current " + streak() + (streak() === 1 ? " day" : " days")],
+    ["Most played", top && top.playtimeSeconds ? formatHours(top.playtimeSeconds) : "—", top ? top.name : "Empty library"],
+    ["Completed", String(games().filter((game) => game.status === "completed").length), "Marked finished"],
+    ["Sessions", String(played.length), "Not counting imports"]
+  ];
+  const manual = trackers().records.filter((item) => matchesQuery(item.title + " " + gameName(item.gameId) + " " + item.value));
+  const manualHtml = manual.length ? manual.map((item) => `
+    <article class="record">
+      <span>${esc(gameName(item.gameId) || item.unit || "Personal")}</span>
+      <strong>${esc(item.value || "—")}</strong>
+      <em>${esc(item.title)}${item.notes ? " · " + esc(item.notes) : ""}</em>
+      <div class="tile-actions"><button type="button" class="texty" data-act="tracker-delete" data-kind="records" data-id="${esc(item.id)}">Remove</button></div>
+    </article>`).join("") : `<p class="empty-tile">High scores, fastest clears, and other records you want to remember.</p>`;
+  return `
+    <div class="lane">
+      <div>
+        <div class="lane-head"><div><h2>From your library</h2><p>Pulled from sessions and playtime.</p></div></div>
+        <div class="record-grid">${cards.map(([label, value, note]) => `<article class="record"><span>${esc(label)}</span><strong>${esc(value)}</strong><em>${esc(note)}</em></article>`).join("")}</div>
+        <div class="lane-head" style="margin-top:22px"><div><h2>Your records</h2><p>Scores and clears you log yourself.</p></div></div>
+        <div class="record-grid">${manualHtml}</div>
+      </div>
+      <form class="tile composer" data-act="tracker-add" data-kind="records">
+        <div class="lane-head"><div><h2>Log a record</h2><p>A score, time, or rank.</p></div></div>
+        <input id="rec-title" placeholder="Title" maxlength="80" />
+        <div class="row"><input id="rec-value" placeholder="Value" maxlength="40" /><input id="rec-unit" placeholder="Unit" maxlength="24" /></div>
+        ${gameSelect("rec-game")}
+        <input id="rec-notes" placeholder="Note" maxlength="120" />
+        <button type="button" class="primary" data-act="tracker-add" data-kind="records">Save record</button>
+      </form>
+    </div>`;
+}
+
+function achievementsHtml() {
+  const custom = trackers().achievements.filter((item) => matchesQuery(item.title + " " + item.detail));
+  const builtin = builtinAchievements().filter((item) => matchesQuery(item.title + " " + item.detail));
+  const unlocked = builtin.filter((item) => item.on).length + custom.filter((item) => item.done).length;
+  const total = builtin.length + custom.length;
+  const cards = builtin.map((item) => `<article class="badge ${item.on ? "on" : "off"}"><span>${item.on ? "Unlocked" : "Locked"}</span><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail)}</em></article>`).join("");
+  const mine = custom.map((item) => `
+    <article class="badge ${item.done ? "on" : "off"}">
+      <span>${item.done ? "Awarded" : "Not yet"}</span>
+      <strong>${esc(item.title)}</strong>
+      <em class="meta">${esc(item.detail || "Personal achievement")}</em>
+      <div class="tile-actions">
+        <button type="button" class="ghost" data-act="tracker-done" data-kind="achievements" data-id="${esc(item.id)}" data-done="${item.done ? "0" : "1"}">${item.done ? "Take back" : "Award"}</button>
+        <button type="button" class="texty" data-act="tracker-delete" data-kind="achievements" data-id="${esc(item.id)}">Remove</button>
+      </div>
+    </article>`).join("");
+  return `
+    <div class="lane">
+      <div>
+        <div class="lane-head"><div><h2>Achievements</h2><p>${unlocked} of ${total} unlocked.</p></div></div>
+        <div class="badge-grid">${cards}${mine}</div>
+      </div>
+      <form class="tile composer">
+        <div class="lane-head"><div><h2>Personal badge</h2><p>Something the library cannot see.</p></div></div>
+        <input id="ach-title" placeholder="Title" maxlength="80" />
+        <input id="ach-detail" placeholder="How you earn it" maxlength="120" />
+        <button type="button" class="primary" data-act="tracker-add" data-kind="achievements">Add achievement</button>
+      </form>
+    </div>`;
+}
+
+function weekStart(offset) {
+  const now = new Date();
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + (offset || 0) * 7);
+  monday.setHours(0, 0, 0, 0);
+  return monday;
+}
+function secondsBetween(start, end, gameId) {
+  return sessions().reduce((sum, session) => {
+    if (!session || session.source === "import" || !session.startedAt) return sum;
+    if (gameId && session.gameId !== gameId) return sum;
+    const when = new Date(session.startedAt);
+    if (when < start || (end && when >= end)) return sum;
+    return sum + (session.seconds || 0);
+  }, 0);
+}
+function nextMilestone(hours) {
+  const steps = [1, 5, 10, 20, 50, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
+  for (let i = 0; i < steps.length; i += 1) if (hours < steps[i]) return steps[i];
+  return Math.ceil((hours + 1) / 500) * 500;
+}
+function trackedGames() {
+  return games().filter((game) => game && !game.hidden);
+}
+function goalCard(title, meta, current, target, gameId) {
+  const safe = target > 0 ? target : 1;
+  const pct = Math.min(100, Math.max(0, current / safe * 100));
+  const done = current >= safe;
+  return `<article class="tile${done ? " done" : ""}"><h3>${esc(title)}</h3><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
+}
+function goalsHtml() {
+  const start = weekStart(0);
+  const next = weekStart(1);
+  const last = weekStart(-1);
+  const thisWeek = secondsBetween(start, next);
+  const lastWeek = secondsBetween(last, start);
+  const targetHours = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek / 3600)) : 5);
+  const cards = [];
+  cards.push(goalCard(
+    "Play " + targetHours + "h this week",
+    formatHours(thisWeek) + " of " + targetHours + "h" + (lastWeek > 0 ? " · last week was " + formatHours(lastWeek) : ""),
+    thisWeek / 3600,
+    targetHours
+  ));
+  const recent = trackedGames()
+    .filter((game) => game.status !== "completed" && game.status !== "dropped" && (game.playtimeSeconds || 0) > 0)
+    .slice()
+    .sort((a, b) => new Date(b.lastPlayed || 0) - new Date(a.lastPlayed || 0))
+    .slice(0, 3);
+  recent.forEach((game) => {
+    const hours = (game.playtimeSeconds || 0) / 3600;
+    const goal = game.goalHours && game.goalHours > hours ? game.goalHours : nextMilestone(hours);
+    cards.push(goalCard(
+      "Reach " + goal + "h in " + game.name,
+      formatHours(game.playtimeSeconds) + " of " + goal + "h",
+      hours,
+      goal,
+      game.id
+    ));
+  });
+  const finish = trackedGames()
+    .filter((game) => game.status === "backlog" && (game.playtimeSeconds || 0) >= 3600)
+    .sort((a, b) => (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0))[0];
+  if (finish) {
+    cards.push(goalCard(
+      "Finish " + finish.name,
+      formatHours(finish.playtimeSeconds) + " logged · mark it completed in the game panel when you are done",
+      finish.status === "completed" ? 1 : 0,
+      1,
+      finish.id
+    ));
+  }
+  return `
+    <div class="lane">
+      <div class="stack">
+        <div class="lane-head"><div><h2>Goals</h2><p>Built from this week's time and the games you are actually playing.</p></div></div>
+        ${cards.length ? cards.join("") : `<p class="empty-tile">Add a game and play it. Goals show up from that time.</p>`}
+      </div>
+    </div>`;
+}
+
+function missionsHtml() {
+  const start = weekStart(0);
+  const next = weekStart(1);
+  const last = weekStart(-1);
+  const weekSessions = sessions().filter((session) => session && session.source !== "import" && session.startedAt && new Date(session.startedAt) >= start && new Date(session.startedAt) < next && (session.seconds || 0) >= 60);
+  const distinct = new Set(weekSessions.map((session) => session.gameId)).size;
+  const cards = [];
+  cards.push(goalCard("Play 2 different games", distinct + " of 2 this week", distinct, 2));
+  const focus = trackedGames()
+    .filter((game) => game.status === "playing" || game.status === "backlog")
+    .slice()
+    .sort((a, b) => new Date(b.lastPlayed || 0) - new Date(a.lastPlayed || 0))[0];
+  if (focus) {
+    const minutes = secondsBetween(start, next, focus.id) / 60;
+    cards.push(goalCard("Spend 45 minutes in " + focus.name, Math.floor(minutes) + " of 45 min this week", minutes, 45, focus.id));
+  }
+  const staleCut = Date.now() - 21 * 86400000;
+  const stale = trackedGames()
+    .filter((game) => (game.status === "playing" || game.status === "backlog") && game.lastPlayed && new Date(game.lastPlayed).getTime() < staleCut)
+    .sort((a, b) => new Date(a.lastPlayed) - new Date(b.lastPlayed))[0];
+  if (stale && (!focus || stale.id !== focus.id)) {
+    const minutes = secondsBetween(start, next, stale.id) / 60;
+    cards.push(goalCard("Come back to " + stale.name, "Last played " + formatWhen(stale.lastPlayed) + " · " + Math.floor(minutes) + " of 20 min", minutes, 20, stale.id));
+  }
+  const lastWeek = secondsBetween(last, start);
+  const thisWeek = secondsBetween(start, next);
+  if (lastWeek >= 1800) {
+    cards.push(goalCard("Beat last week", formatHours(thisWeek) + " this week · last week was " + formatHours(lastWeek), thisWeek, lastWeek));
+  }
+  return `
+    <div class="lane">
+      <div class="stack">
+        <div class="lane-head"><div><h2>Missions</h2><p>This week, from your library. They complete on their own.</p></div></div>
+        ${cards.join("")}
+      </div>
+    </div>`;
+}
+
+function countersHtml() {
+  const items = trackers().counters.filter((item) => matchesQuery(item.title + " " + gameName(item.gameId)));
+  const cards = items.map((item) => `
+    <article class="tile counter">
+      <div><h3>${esc(item.title)}</h3><p class="meta">${esc(gameName(item.gameId) || "Counter")}</p></div>
+      <b>${esc(String(item.count || 0))}</b>
+      <div class="stepper">
+        <button type="button" data-act="tracker-step" data-kind="counters" data-id="${esc(item.id)}" data-delta="-1">−</button>
+        <button type="button" data-act="tracker-step" data-kind="counters" data-id="${esc(item.id)}" data-delta="1">+</button>
+        <button type="button" class="texty" data-act="tracker-delete" data-kind="counters" data-id="${esc(item.id)}">Remove</button>
+      </div>
+    </article>`).join("");
+  return `
+    <div class="lane">
+      <div class="stack">
+        <div class="lane-head"><div><h2>Counters</h2><p>Deaths, runs, chapters, wins.</p></div></div>
+        ${cards || `<p class="empty-tile">No counters yet.</p>`}
+      </div>
+      <form class="tile composer">
+        <div class="lane-head"><div><h2>New counter</h2><p>Tap plus and minus while you play.</p></div></div>
+        <input id="cnt-title" placeholder="Title" maxlength="80" />
+        ${gameSelect("cnt-game")}
+        <button type="button" class="primary" data-act="tracker-add" data-kind="counters">Add counter</button>
+      </form>
+    </div>`;
+}
+
+function boardHtml() {
+  const tabs = [
+    ["records", "Records"],
+    ["achievements", "Achievements"],
+    ["goals", "Goals"],
+    ["missions", "Missions"],
+    ["counters", "Counters"]
+  ];
+  const body = {
+    records: recordsHtml,
+    achievements: achievementsHtml,
+    goals: goalsHtml,
+    missions: missionsHtml,
+    counters: countersHtml
+  }[ui.board] || recordsHtml;
+  return `<div class="board"><div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="board" data-board="${id}" class="${ui.board === id ? "on" : ""}">${label}</button>`).join("")}</div>${body()}</div>`;
+}
+
+function updateChrome() {
+  const titles = {
+    library: ["Library", "Your games"],
+    board: ["Board", "Records and goals"],
+    activity: ["Activity", "What you've played"],
+    add: ["Add", "Add a game"],
+    settings: ["Settings", "Discord and covers"]
+  };
+  document.getElementById("kicker").textContent = titles[ui.view][0];
+  document.getElementById("title").textContent = titles[ui.view][1];
+  document.getElementById("search-wrap").hidden = ui.view === "add" || ui.view === "settings";
+  document.querySelectorAll(".nav-links button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.view === ui.view);
+  });
+  paintThemes();
+  const week = weekSeconds();
+  const run = streak();
+  document.getElementById("nav-stats").innerHTML = `
+    <strong data-nav-week>${esc(formatHours(week))}</strong><span>this week</span>
+    <div class="split"><div><b data-nav-total>${esc(formatHours(totalSeconds()))}</b><span>logged</span></div><div><b data-streak>${run}</b><span>day streak</span></div></div>`;
+}
+
+function editingText(root) {
+  const active = document.activeElement;
+  if (!active || !active.closest || !root || !active.closest(root)) return false;
+  if (active.matches("textarea")) return true;
+  if (!active.matches("input")) return false;
+  const type = (active.getAttribute("type") || "text").toLowerCase();
+  return type === "text" || type === "search" || type === "number" || type === "url" || type === "email" || type === "";
+}
+function render(force) {
+  updateChrome();
+  paintThemes();
+  const view = document.getElementById("view");
+  const key = viewKey();
+  const changed = ui.builtView !== ui.view || (ui.view !== "add" && key !== ui.builtKey);
+  if ((force || !editingText("#view")) && (force || changed)) {
+    const top = view.scrollTop;
+    const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, add: addHtml, settings: settingsHtml };
+    view.innerHTML = (pages[ui.view] || libraryHtml)();
+    if (ui.builtView === ui.view) view.scrollTop = top;
+    ui.builtView = ui.view;
+    ui.builtKey = key;
+    if (ui.view === "add") {
+      mountScan();
+      mountProcs();
+    }
+  }
+  patchLive();
+  syncDrawer(force);
+}
+
+function patchLive() {
+  document.querySelectorAll("[data-pt]").forEach((el) => {
+    const game = gameById(el.dataset.pt);
+    if (!game) return;
+    el.textContent = el.dataset.ptMode === "long" ? formatHoursLong(game.playtimeSeconds) : formatHours(game.playtimeSeconds);
+  });
+  document.querySelectorAll("[data-live]").forEach((el) => {
+    const game = gameById(el.dataset.live);
+    const session = game && openSession(game.id);
+    const active = ui.snap && ui.snap.activeGameId === (game && game.id);
+    el.textContent = active && session ? "Live " + formatClock(session.seconds) : "";
+  });
+  document.querySelectorAll("[data-game]").forEach((el) => {
+    el.classList.toggle("is-live", !!(ui.snap && el.dataset.game === ui.snap.activeGameId));
+  });
+  document.querySelectorAll("[data-goal]").forEach((el) => {
+    const game = gameById(el.dataset.goal);
+    if (!game || !game.goalHours) return;
+    el.style.width = Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) + "%";
+  });
+  document.querySelectorAll("[data-sec]").forEach((el) => {
+    const session = sessions().find((item) => item.id === el.dataset.sec);
+    if (session) el.textContent = formatHoursLong(session.seconds);
+  });
+  const days = last7();
+  const values = days.map(secondsOnDay);
+  const max = Math.max(1, ...values);
+  document.querySelectorAll("[data-day]").forEach((el) => {
+    const index = days.findIndex((day) => dayKey(day) === el.dataset.day);
+    if (index < 0) return;
+    const bar = el.querySelector("span");
+    if (bar) bar.style.setProperty("--v", String(values[index] > 0 ? Math.max(values[index] / max, 0.14) : 0));
+  });
+  document.querySelectorAll("[data-week-total]").forEach((el) => { el.textContent = formatHoursLong(weekSeconds()); });
+  const navWeek = document.querySelector("[data-nav-week]");
+  if (navWeek) navWeek.textContent = formatHours(weekSeconds());
+  const navTotal = document.querySelector("[data-nav-total]");
+  if (navTotal) navTotal.textContent = formatHours(totalSeconds());
+  const discordLine = document.getElementById("discord-line");
+  const discord = ui.snap && ui.snap.discord;
+  if (discordLine) {
+    discordLine.hidden = !(discord && discord.enabled);
+    if (discord && discord.enabled) discordLine.textContent = discord.connected ? "Discord presence is live" : (discord.error || "Discord connects when a game is running");
+  }
+  document.querySelectorAll('[data-act="discord-toggle"]').forEach((el) => {
+    const on = !!(discord && discord.enabled);
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  document.querySelectorAll("[data-discord-status]").forEach((el) => {
+    if (!discord) return;
+    el.textContent = discord.connected ? "Connected" : (discord.error || "Not connected yet");
+  });
+  syncNow();
+}
+
+function syncNow() {
+  const bar = document.getElementById("nowbar");
+  const id = ui.snap && ui.snap.activeGameId;
+  const game = id && gameById(id);
+  if (!game) {
+    bar.hidden = true;
+    bar.dataset.id = "";
+    document.body.classList.remove("has-now");
+    return;
+  }
+  const session = openSession(game.id);
+  const clock = session ? formatClock(session.seconds) : "";
+  bar.hidden = false;
+  document.body.classList.add("has-now");
+  if (bar.dataset.id !== game.id) {
+    bar.dataset.id = game.id;
+    bar.innerHTML = `${coverHtml(game.name, game.cover, true)}<div class="grow"><strong>${esc(game.name)}</strong><span class="meta">Playing now</span></div><em data-clock>${esc(clock)}</em><button type="button" class="primary" data-act="open" data-id="${esc(game.id)}">Open</button>`;
+  } else {
+    const clockEl = bar.querySelector("[data-clock]");
+    if (clockEl) clockEl.textContent = clock;
+  }
+}
+
+function syncDrawer(force) {
+  const drawer = document.getElementById("drawer");
+  const backdrop = document.getElementById("backdrop");
+  const game = selected();
+  if (!game) {
+    drawer.classList.remove("open");
+    drawer.setAttribute("aria-hidden", "true");
+    backdrop.hidden = true;
+    ui.drawerToken = "";
+    return;
+  }
+  if (force && !editingText("#drawer")) ui.drawerToken = "";
+  const recent = sessions().filter((session) => session.gameId === game.id).map((session) => session.id + ":" + (session.endedAt || "open") + ":" + Math.floor((session.seconds || 0) / 30)).join(",");
+  const picks = ui.coverHits && ui.coverHits.id === game.id ? ui.coverHits.matches.length + ":" + (ui.coverHits.token || "") : "";
+  const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length].join(":") : "wait";
+  const token = [game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, ui.confirmId, recent, infoStamp, picks].join("|");
+  if (!editingText("#drawer") && token !== ui.drawerToken) {
+    drawer.innerHTML = drawerHtml(game);
+    ui.drawerToken = token;
+  }
+  drawer.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  backdrop.hidden = false;
+}
+
+function setView(view) {
+  ui.view = view;
+  if (view === "add") loadProcesses();
+  render(true);
+}
+function closeDrawer() {
+  ui.selectedId = null;
+  ui.confirmId = "";
+  syncDrawer();
+}
+
+function payloadFrom(candidate, extra) {
+  return Object.assign({
+    name: candidate.name,
+    platform: candidate.platform || "manual",
+    appId: candidate.appId || "",
+    installDir: candidate.installDir || "",
+    exePath: candidate.exePath || "",
+    exeNames: candidate.exeNames || [],
+    launchUrl: candidate.launchUrl || "",
+    cover: candidate.cover || "",
+    playtimeMinutes: candidate.playtimeMinutes || 0,
+    lastPlayedUnix: candidate.lastPlayedUnix || null,
+    tags: candidate.tags || [],
+    installed: candidate.installed !== false,
+    fromScan: true
+  }, extra || {});
+}
+
+async function importGames(list) {
+  if (!list.length) { toast("Select a game first."); return; }
+  const snap = await mutate("/api/import", { method: "POST", body: { games: list } });
+  if (!snap) return;
+  const added = snap.added || 0;
+  const skipped = snap.skipped || 0;
+  toast(added ? `Added ${added}${skipped ? `, skipped ${skipped}` : ""}` : "Already in the library");
+  ui.picked.clear();
+  if (ui.scanGames.length) {
+    ui.scanGames = ui.scanGames.map((game) => ({ ...game, already: game.already || list.some((item) => item.name === game.name && item.platform === game.platform) }));
+    mountScan();
+  }
+}
+
+async function loadProcesses() {
+  try {
+    const data = await api("/api/processes");
+    ui.processes = arr(data.processes);
+    mountProcs();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function scheduleFind(value) {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(async () => {
+    const box = document.getElementById("hits");
+    if (!box) return;
+    if (!value.trim()) { box.innerHTML = ""; ui.hits = []; return; }
+    try {
+      const data = await api("/api/search?q=" + encodeURIComponent(value.trim()));
+      ui.hits = arr(data.matches);
+      const current = document.getElementById("hits");
+      if (current) current.innerHTML = hitsHtml(ui.hits);
+    } catch (error) {
+      toast(error.message);
+    }
+  }, 280);
+}
+
+function scheduleField(input) {
+  const id = input.dataset.id;
+  const field = input.dataset.field;
+  const key = id + ":" + field;
+  clearTimeout(fieldTimers[key]);
+  fieldTimers[key] = setTimeout(() => commitField(input), 450);
+}
+function commitField(input) {
+  const id = input.dataset.id;
+  const field = input.dataset.field;
+  if (!id || !field) return;
+  let value = input.value;
+  if (field === "goalHours") value = value === "" ? null : Number(value);
+  if (field === "tags") value = value.split(",").map((tag) => tag.trim()).filter(Boolean);
+  mutate("/api/games/" + id, { method: "PATCH", body: { [field]: value } });
+}
+
+function fieldValue(id) {
+  const el = document.getElementById(id);
+  return el ? String(el.value || "").trim() : "";
+}
+async function addTracker(kind) {
+  let body = null;
+  if (kind === "records") {
+    body = { title: fieldValue("rec-title"), value: fieldValue("rec-value"), unit: fieldValue("rec-unit"), gameId: fieldValue("rec-game"), notes: fieldValue("rec-notes") };
+  } else if (kind === "achievements") {
+    body = { title: fieldValue("ach-title"), detail: fieldValue("ach-detail"), done: true };
+  } else if (kind === "goals") {
+    body = { title: fieldValue("goal-title"), kind: fieldValue("goal-kind") || "hours", target: Number(fieldValue("goal-target") || 1), gameId: fieldValue("goal-game"), deadline: fieldValue("goal-deadline") };
+  } else if (kind === "missions") {
+    body = { title: fieldValue("mis-title"), detail: fieldValue("mis-detail"), gameId: fieldValue("mis-game"), target: Number(fieldValue("mis-target") || 0), due: fieldValue("mis-due") };
+  } else if (kind === "counters") {
+    body = { title: fieldValue("cnt-title"), gameId: fieldValue("cnt-game"), count: 0, step: 1 };
+  }
+  if (!body || !body.title) { toast("Give it a name."); return; }
+  const snap = await mutate("/api/trackers/" + kind, { method: "POST", body });
+  if (!snap) return;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  ui.builtKey = "";
+  render();
+  toast("Saved");
+}
+
+async function onClick(event) {
+  const target = event.target.closest("[data-act], [data-view]");
+  if (!target) return;
+  if (target.dataset.view) { setView(target.dataset.view); return; }
+  const act = target.dataset.act;
+  const id = target.dataset.id;
+  if (act === "ach-all") {
+    ui.achAll = !ui.achAll;
+    syncDrawer();
+    return;
+  }
+  if (act === "theme") {
+    const def = THEMES.find((theme) => theme.id === target.dataset.theme);
+    if (!def || !themeOpen(def)) {
+      toast(def && def.need ? def.need : "That theme is still locked");
+      return;
+    }
+    applyTheme(def.id);
+    mutate("/api/theme", { method: "POST", body: { theme: ui.theme } });
+    return;
+  }
+  if (act === "board") {
+    ui.board = target.dataset.board || "records";
+    saveUi();
+    render(true);
+    return;
+  }
+  if (act === "tracker-add") {
+    await addTracker(target.dataset.kind);
+    return;
+  }
+  if (act === "tracker-delete") {
+    await mutate("/api/trackers/" + target.dataset.kind + "/" + id, { method: "DELETE" });
+    return;
+  }
+  if (act === "tracker-done") {
+    await mutate("/api/trackers/" + target.dataset.kind + "/" + id, { method: "PATCH", body: { done: target.dataset.done === "1" } });
+    return;
+  }
+  if (act === "tracker-step") {
+    const kind = target.dataset.kind;
+    const pack = trackers()[kind] || [];
+    const item = pack.find((entry) => entry.id === id);
+    if (!item) return;
+    if (kind === "counters") {
+      const count = Math.max(0, (Number(item.count) || 0) + Number(target.dataset.delta || 1));
+      await mutate("/api/trackers/counters/" + id, { method: "PATCH", body: { count } });
+    } else {
+      const progress = Math.max(0, (Number(item.progress) || 0) + Number(target.dataset.delta || 1));
+      await mutate("/api/trackers/" + kind + "/" + id, { method: "PATCH", body: { progress } });
+    }
+    return;
+  }
+  if (act === "find-cover") {
+    const game = gameById(id);
+    if (!game) return;
+    ui.coverHits = { id, matches: [], token: "loading" };
+    syncDrawer();
+    try {
+      const data = await api("/api/covers/search?q=" + encodeURIComponent(game.name));
+      if (ui.selectedId !== id) return;
+      ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
+      syncDrawer();
+    } catch (error) {
+      ui.coverHits = { id, matches: [], token: "empty" };
+      toast(error.message);
+      syncDrawer();
+    }
+    return;
+  }
+  if (act === "use-cover") {
+    const snap = await mutate("/api/games/" + id + "/cover-remote", { method: "POST", body: { url: target.dataset.url, appId: target.dataset.app || "" } });
+    if (snap) {
+      ui.coverHits = null;
+      toast("Cover saved");
+    }
+    return;
+  }
+  if (act === "fill-covers") {
+    toast("Looking up covers…");
+    const snap = await mutate("/api/covers/fill", { method: "POST", body: {} });
+    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers added") : "No exact Steam matches. Use Find cover on a game to pick one.");
+    return;
+  }
+  if (act === "discord-toggle") {
+    const discord = (ui.snap && ui.snap.discord) || {};
+    const field = document.getElementById("discord-id");
+    const clientId = ((field && field.value) || discord.clientId || "").trim();
+    const enabled = !discord.enabled;
+    if (enabled && !/^\d{15,22}$/.test(clientId)) {
+      toast("Paste a Discord application ID in Settings first.");
+      if (ui.view !== "settings") setView("settings");
+      return;
+    }
+    const snap = await mutate("/api/discord", { method: "POST", body: { clientId, enabled } });
+    if (snap) toast(enabled ? "Discord presence on" : "Discord presence off");
+    return;
+  }
+  if (act === "save-discord") {
+    const discord = (ui.snap && ui.snap.discord) || {};
+    const clientId = ((document.getElementById("discord-id") || {}).value || "").trim();
+    const snap = await mutate("/api/discord", { method: "POST", body: { clientId, enabled: !!discord.enabled } });
+    if (snap) toast("Discord application ID saved");
+    return;
+  }
+  if (act === "open") {
+    ui.selectedId = id;
+    ui.confirmId = "";
+    ui.achAll = false;
+    ui.info = null;
+    ui.coverHits = null;
+    syncDrawer();
+    loadGameInfo(id);
+    return;
+  }
+  if (act === "close") { closeDrawer(); return; }
+  if (act === "status") { ui.status = target.dataset.status; saveUi(); render(true); return; }
+  if (act === "fav-filter") { ui.onlyFav = !ui.onlyFav; saveUi(); render(true); return; }
+  if (act === "off-filter") { ui.onlyOff = !ui.onlyOff; saveUi(); render(true); return; }
+  if (act === "layout") { ui.layout = target.dataset.layout; saveUi(); render(true); return; }
+  if (act === "goto-scan") { setView("add"); document.getElementById("scan-btn")?.click(); return; }
+  if (act === "set-status") { await mutate("/api/games/" + id, { method: "PATCH", body: { status: target.dataset.status } }); return; }
+  if (act === "rate") {
+    const game = gameById(id);
+    const value = Number(target.dataset.value);
+    await mutate("/api/games/" + id, { method: "PATCH", body: { rating: game && game.rating === value ? 0 : value } });
+    return;
+  }
+  if (act === "fav") {
+    const game = gameById(id);
+    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { favorite: !game.favorite } });
+    return;
+  }
+  if (act === "pin") {
+    const game = gameById(id);
+    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { pinned: !game.pinned } });
+    return;
+  }
+  if (act === "queue-next") {
+    ensureQueue();
+    ui.queue.shift();
+    ensureQueue();
+    render(true);
+    return;
+  }
+  if (act === "queue-shuffle") {
+    ui.queue = [];
+    ensureQueue();
+    render(true);
+    return;
+  }
+  if (act === "hide") {
+    const game = gameById(id);
+    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { hidden: !game.hidden } });
+    return;
+  }
+  if (act === "launch") {
+    try { await api("/api/launch/" + id, { method: "POST" }); toast("Launching…"); }
+    catch (error) { toast(error.message); }
+    return;
+  }
+  if (act === "quick-time") {
+    await mutate("/api/games/" + id + "/sessions", { method: "POST", body: { minutes: Number(target.dataset.min) } });
+    toast("Time logged");
+    return;
+  }
+  if (act === "save-time") {
+    const hours = Number(document.getElementById("time-h").value || 0);
+    const minutes = Number(document.getElementById("time-m").value || 0) + Math.round(hours * 60);
+    const date = document.getElementById("time-date").value;
+    const snap = await mutate("/api/games/" + id + "/sessions", { method: "POST", body: { minutes, date } });
+    if (snap) toast("Time logged");
+    return;
+  }
+  if (act === "delete-session") { await mutate("/api/sessions/" + id, { method: "DELETE" }); return; }
+  if (act === "delete-ask") { ui.confirmId = id; ui.drawerToken = ""; syncDrawer(); return; }
+  if (act === "delete-game") { ui.selectedId = null; await mutate("/api/games/" + id, { method: "DELETE" }); toast("Removed"); return; }
+  if (act === "browse-exe") {
+    const picked = await api("/api/browse", { method: "POST", body: { type: "exe" } });
+    if (picked.path) await mutate("/api/games/" + id, { method: "PATCH", body: { exePath: picked.path } });
+    return;
+  }
+  if (act === "browse-dir") {
+    const picked = await api("/api/browse", { method: "POST", body: { type: "folder" } });
+    if (picked.path) await mutate("/api/games/" + id, { method: "PATCH", body: { installDir: picked.path } });
+    return;
+  }
+  if (act === "cover") { await mutate("/api/games/" + id + "/cover", { method: "POST", body: {} }); return; }
+  if (act === "scan") {
+    const button = document.getElementById("scan-btn");
+    if (button) { button.disabled = true; button.textContent = "Scanning…"; }
+    ui.scanning = true;
+    try {
+      const data = await api("/api/scan", { method: "POST" });
+      ui.scanGames = arr(data.games);
+      ui.scanCounts = data.counts || null;
+      ui.picked = new Set(ui.scanGames.filter((game) => !game.already).map(keyOf));
+      mountScan();
+      toast(`Found ${ui.scanGames.length} games`);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      ui.scanning = false;
+      if (button) { button.disabled = false; button.textContent = "Scan installed games"; }
+    }
+    return;
+  }
+  if (act === "pick-all") {
+    ui.scanGames.filter((game) => !game.already).forEach((game) => ui.picked.add(keyOf(game)));
+    mountScan();
+    return;
+  }
+  if (act === "pick-none") { ui.picked.clear(); mountScan(); return; }
+  if (act === "import") {
+    const chosen = ui.scanGames.filter((game) => ui.picked.has(keyOf(game)) && !game.already).map((game) => payloadFrom(game));
+    const button = document.getElementById("import-btn");
+    if (button) { button.disabled = true; button.textContent = "Adding…"; }
+    await importGames(chosen);
+    return;
+  }
+  if (act === "add-hit") {
+    const game = (ui.hits || [])[Number(target.dataset.index)];
+    if (game && !game.already) await importGames([payloadFrom(game)]);
+    return;
+  }
+  if (act === "add-proc") {
+    const proc = ui.processes[Number(target.dataset.index)];
+    if (proc) await importGames([payloadFrom(proc)]);
+    return;
+  }
+  if (act === "ignore-proc") {
+    const data = await api("/api/ignore", { method: "POST", body: { name: target.dataset.name } });
+    ui.processes = arr(data.processes);
+    mountProcs();
+    return;
+  }
+  if (act === "refresh-procs") { await loadProcesses(); return; }
+  if (act === "browse-manual") {
+    const picked = await api("/api/browse", { method: "POST", body: { type: "exe" } });
+    if (!picked.path) return;
+    const input = document.getElementById("m-exe");
+    if (input) input.value = picked.path;
+    await identifyManual(picked.path);
+    return;
+  }
+  if (act === "add-manual") { await addManual(); }
+}
+
+async function identifyManual(path) {
+  const box = document.getElementById("identify");
+  try {
+    const data = await api("/api/identify", { method: "POST", body: { exePath: path } });
+    const match = data.match;
+    if (!match) { if (box) box.innerHTML = ""; return; }
+    const name = document.getElementById("m-name");
+    const app = document.getElementById("m-app");
+    const platform = document.getElementById("m-platform");
+    if (name && !name.value) name.value = match.name || "";
+    if (app && !app.value && match.appId) app.value = match.appId;
+    if (platform && match.platform) platform.value = match.platform;
+    ui.manualMatch = match;
+    if (box) box.innerHTML = `<p class="muted">Looks like ${esc(match.name)}${match.appId ? " · App " + esc(match.appId) : ""}.</p>`;
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function addManual() {
+  const name = document.getElementById("m-name").value.trim();
+  if (!name) { toast("Give the game a name."); return; }
+  const hours = Number(document.getElementById("m-hours").value || 0);
+  const tags = document.getElementById("m-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean);
+  const game = {
+    name,
+    platform: document.getElementById("m-platform").value,
+    appId: document.getElementById("m-app").value.trim(),
+    exePath: document.getElementById("m-exe").value.trim(),
+    installDir: "",
+    status: document.getElementById("m-status").value,
+    tags,
+    installed: true,
+    fromScan: false,
+    initialMinutes: Math.round(Math.max(0, hours) * 60),
+    cover: ui.manualMatch && ui.manualMatch.name === name ? ui.manualMatch.cover : "",
+    exeNames: ui.manualMatch && ui.manualMatch.exeNames ? ui.manualMatch.exeNames : [],
+    playtimeMinutes: 0
+  };
+  const snap = await mutate("/api/import", { method: "POST", body: { games: [game] } });
+  if (!snap) return;
+  toast("Added " + name);
+  document.getElementById("m-name").value = "";
+  document.getElementById("m-app").value = "";
+  document.getElementById("m-exe").value = "";
+  document.getElementById("m-hours").value = "";
+  document.getElementById("m-tags").value = "";
+  ui.manualMatch = null;
+  const added = games().find((item) => item.name === name);
+  if (added) { ui.selectedId = added.id; setView("library"); }
+}
+
+document.body.addEventListener("click", (event) => { onClick(event); });
+document.body.addEventListener("submit", (event) => {
+  const button = event.target.querySelector && event.target.querySelector("[data-kind]");
+  if (!button) return;
+  event.preventDefault();
+  addTracker(button.dataset.kind);
+});
+document.body.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.id === "platform") { ui.platform = target.value; saveUi(); render(true); }
+  if (target.id === "sort") { ui.sort = target.value; saveUi(); render(true); }
+  if (target.id === "show-hidden") { ui.showHidden = target.checked; saveUi(); render(true); }
+  if (target.dataset.act === "toggle-cand") {
+    if (target.checked) ui.picked.add(target.dataset.key); else ui.picked.delete(target.dataset.key);
+    const button = document.getElementById("import-btn");
+    if (button) button.textContent = `Add selected (${ui.picked.size})`;
+  }
+  if (target.dataset.field && target.dataset.field !== "name" && target.dataset.field !== "notes") commitField(target);
+});
+document.body.addEventListener("input", (event) => {
+  const target = event.target;
+  if (target.id === "find-q") scheduleFind(target.value);
+  if (target.id === "m-exe") {
+    clearTimeout(fieldTimers.exe);
+    fieldTimers.exe = setTimeout(() => { if (target.value.trim().length > 3) identifyManual(target.value.trim()); }, 500);
+  }
+  if (target.dataset.field === "name" || target.dataset.field === "notes") scheduleField(target);
+});
+document.getElementById("q").addEventListener("input", (event) => {
+  ui.query = event.target.value;
+  render(true);
+});
+document.getElementById("backdrop").addEventListener("click", closeDrawer);
+document.getElementById("btn-data").addEventListener("click", () => api("/api/open-data", { method: "POST" }).catch((error) => toast(error.message)));
+document.getElementById("btn-export").addEventListener("click", async () => {
+  const res = await fetch("/api/export");
+  const blob = await res.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "playlog-backup.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+document.getElementById("btn-restore").addEventListener("click", () => document.getElementById("restore-file").click());
+document.getElementById("restore-file").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const snap = await mutate("/api/restore", { method: "POST", body: data });
+    if (snap) toast(`Restored ${snap.added || 0} games`);
+  } catch (error) {
+    toast(error.message);
+  }
+});
+window.addEventListener("keydown", (event) => {
+  const typing = document.activeElement && document.activeElement.matches("input, textarea, select");
+  if (event.key === "/" && !typing) {
+    event.preventDefault();
+    if (ui.view !== "library") setView("library");
+    document.getElementById("q").focus();
+  }
+  if (event.key === "Escape") {
+    if (typing) { document.activeElement.blur(); return; }
+    closeDrawer();
+  }
+});
+
+loadUi();
+refresh();
+setInterval(refresh, 4000);

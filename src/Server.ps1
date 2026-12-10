@@ -1,0 +1,577 @@
+function Start-PlaylogServer {
+    param([int]$Port = 48123, [switch]$Silent)
+
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $Port)
+    try {
+        $listener.Start()
+    } catch {
+        Write-Host "Port $Port is already in use. Close the other Playlog window and try again."
+        return
+    }
+
+    $url = "http://127.0.0.1:$Port/"
+    if (-not $Silent) {
+        Write-Host ""
+        Write-Host "Playlog is running at $url"
+        Write-Host "Tracking stays on while this window is open. Close it to stop."
+        Write-Host ""
+        try { Start-Process $url } catch {}
+    } else {
+        Write-Host "Playlog tracker ready at $url"
+    }
+
+    while (-not $script:StopServer) {
+        Update-TrackingIfDue
+        if (-not $listener.Pending()) {
+            Start-Sleep -Milliseconds 80
+            continue
+        }
+        $client = $listener.AcceptTcpClient()
+        try { Handle-Client $client } catch {
+            Write-Host ("Request error: " + $_.Exception.Message)
+        } finally {
+            try { $client.Close() } catch {}
+        }
+    }
+    $listener.Stop()
+}
+
+function Handle-Client {
+    param($Client)
+    $Client.NoDelay = $true
+    $stream = $Client.GetStream()
+    $stream.ReadTimeout = 20000
+    $stream.WriteTimeout = 20000
+    $request = Read-HttpRequest $stream
+    if (-not $request) { return }
+    try {
+        Invoke-Route $stream $request
+    } catch {
+        Send-Json $stream 500 @{ error = $_.Exception.Message }
+    }
+}
+
+function Read-HttpRequest {
+    param($Stream)
+    $header = New-Object System.Collections.Generic.List[byte]
+    while ($header.Count -lt 65536) {
+        $byte = $Stream.ReadByte()
+        if ($byte -lt 0) { break }
+        $header.Add([byte]$byte)
+        $count = $header.Count
+        if ($count -ge 4 -and $header[$count - 4] -eq 13 -and $header[$count - 3] -eq 10 -and $header[$count - 2] -eq 13 -and $header[$count - 1] -eq 10) {
+            break
+        }
+    }
+    if ($header.Count -eq 0) { return $null }
+    $headText = [System.Text.Encoding]::ASCII.GetString($header.ToArray())
+    $blocks = $headText -split "`r`n`r`n", 2
+    $lines = $blocks[0] -split "`r`n"
+    $first = $lines[0].Split(' ')
+    if ($first.Count -lt 2) { return $null }
+    $target = $first[1]
+    $path = $target
+    $queryText = ''
+    $qIndex = $target.IndexOf('?')
+    if ($qIndex -ge 0) {
+        $path = $target.Substring(0, $qIndex)
+        $queryText = $target.Substring($qIndex + 1)
+    }
+    $headers = @{}
+    foreach ($line in $lines | Select-Object -Skip 1) {
+        $splitAt = $line.IndexOf(':')
+        if ($splitAt -gt 0) {
+            $headers[$line.Substring(0, $splitAt).Trim().ToLowerInvariant()] = $line.Substring($splitAt + 1).Trim()
+        }
+    }
+    $length = 0
+    if ($headers.ContainsKey('content-length')) { $length = [int]$headers['content-length'] }
+    if ($length -gt 12000000) { throw 'Request is too large.' }
+    $bodyBytes = New-Object byte[] 0
+    if ($length -gt 0) {
+        $bodyBytes = New-Object byte[] $length
+        $offset = 0
+        while ($offset -lt $length) {
+            $read = $Stream.Read($bodyBytes, $offset, $length - $offset)
+            if ($read -le 0) { break }
+            $offset += $read
+        }
+    }
+    $body = $null
+    if ($bodyBytes.Length -gt 0) {
+        $text = [System.Text.Encoding]::UTF8.GetString($bodyBytes)
+        if ($text.Trim()) { $body = $text | ConvertFrom-Json }
+    }
+    return [pscustomobject]@{
+        Method = $first[0].ToUpperInvariant()
+        Path = [System.Uri]::UnescapeDataString($path)
+        Query = (Parse-Query $queryText)
+        Body = $body
+    }
+}
+
+function Parse-Query {
+    param([string]$Text)
+    $map = @{}
+    if (-not $Text) { return $map }
+    foreach ($pair in $Text.Split('&')) {
+        if (-not $pair) { continue }
+        $parts = $pair.Split('=')
+        $key = [System.Net.WebUtility]::UrlDecode($parts[0])
+        $value = ''
+        if ($parts.Length -gt 1) {
+            $value = [System.Net.WebUtility]::UrlDecode(($parts[1..($parts.Length - 1)] -join '='))
+        }
+        $map[$key] = $value
+    }
+    return $map
+}
+
+function Send-Bytes {
+    param($Stream, [int]$Status, [string]$ContentType, [byte[]]$Bytes, [string]$Extra = '')
+    $text = @{
+        200 = 'OK'
+        400 = 'Bad Request'
+        404 = 'Not Found'
+        405 = 'Method Not Allowed'
+        500 = 'Internal Server Error'
+    }[[int]$Status]
+    if (-not $text) { $text = 'OK' }
+    $head = "HTTP/1.1 $Status $text`r`nContent-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`nConnection: close`r`nCache-Control: no-cache`r`n$Extra`r`n"
+    $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+    $Stream.Write($headBytes, 0, $headBytes.Length)
+    if ($Bytes.Length -gt 0) { $Stream.Write($Bytes, 0, $Bytes.Length) }
+    $Stream.Flush()
+}
+
+function Send-Json {
+    param($Stream, [int]$Status, $Object)
+    $json = $Object | ConvertTo-Json -Depth 12
+    if (-not $json) { $json = '{}' }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    Send-Bytes $Stream $Status 'application/json; charset=utf-8' $bytes
+}
+
+function Send-Snapshot {
+    param($Stream, [int]$Status = 200, $Extra)
+    $snap = Get-SnapshotObject
+    if ($Extra) {
+        foreach ($key in @($Extra.Keys)) { $snap[$key] = $Extra[$key] }
+    }
+    Send-Json $Stream $Status $snap
+}
+
+function Send-File {
+    param($Stream, [string]$Path, [string]$ContentType)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Send-Json $Stream 404 @{ error = 'Not found' }
+        return
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    Send-Bytes $Stream 200 $ContentType $bytes
+}
+
+function Get-ContentType {
+    param([string]$Path)
+    switch ([System.IO.Path]::GetExtension($Path).ToLowerInvariant()) {
+        '.html' { return 'text/html; charset=utf-8' }
+        '.css' { return 'text/css; charset=utf-8' }
+        '.js' { return 'text/javascript; charset=utf-8' }
+        '.svg' { return 'image/svg+xml' }
+        '.json' { return 'application/json; charset=utf-8' }
+        '.png' { return 'image/png' }
+        '.jpg' { return 'image/jpeg' }
+        '.jpeg' { return 'image/jpeg' }
+        '.webp' { return 'image/webp' }
+        '.gif' { return 'image/gif' }
+        default { return 'application/octet-stream' }
+    }
+}
+
+function Test-Inside {
+    param([string]$Root, [string]$Path)
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    return $fullPath.StartsWith($fullRoot + '\', [System.StringComparison]::OrdinalIgnoreCase) -or ($fullPath -ieq $fullRoot)
+}
+
+function Invoke-Route {
+    param($Stream, $Request)
+    $method = $Request.Method
+    $path = $Request.Path
+    if ($path.Contains('..')) {
+        Send-Json $Stream 400 @{ error = 'Bad path' }
+        return
+    }
+
+    if ($path -eq '/' -or $path -eq '') {
+        Send-File $Stream (Join-Path $script:Root 'web\index.html') 'text/html; charset=utf-8'
+        return
+    }
+    if ($path -eq '/app.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png') {
+        $file = Join-Path $script:Root ('web' + ($path -replace '/', '\'))
+        Send-File $Stream $file (Get-ContentType $file)
+        return
+    }
+    if ($path.StartsWith('/covers/')) {
+        $name = [System.IO.Path]::GetFileName($path)
+        $file = Join-Path (Join-Path $script:DataDir 'covers') $name
+        if (-not (Test-Inside (Join-Path $script:DataDir 'covers') $file)) {
+            Send-Json $Stream 400 @{ error = 'Bad path' }
+            return
+        }
+        Send-File $Stream $file (Get-ContentType $file)
+        return
+    }
+
+    if (-not $path.StartsWith('/api/')) {
+        Send-Json $Stream 404 @{ error = 'Not found' }
+        return
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream; return }
+    if ($method -eq 'GET' -and $path -eq '/api/search') {
+        $query = ''
+        if ($Request.Query.ContainsKey('q')) { $query = [string]$Request.Query['q'] }
+        Send-Json $Stream 200 (Search-Playlog $query)
+        return
+    }
+    if ($method -eq 'GET' -and $path -eq '/api/processes') {
+        Send-Json $Stream 200 (Get-ProcessSuggestions)
+        return
+    }
+    if ($method -eq 'GET' -and $path -eq '/api/export') {
+        $json = $script:Store | ConvertTo-Json -Depth 12
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        Send-Bytes $Stream 200 'application/json; charset=utf-8' $bytes "Content-Disposition: attachment; filename=`"playlog-backup.json`"`r`n"
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/scan') {
+        Send-Json $Stream 200 (Get-ScanPayload)
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/import') {
+        $added = 0
+        $skipped = 0
+        $items = @()
+        if ($Request.Body -and $Request.Body.games) { $items = @($Request.Body.games) }
+        foreach ($item in $items) {
+            if (Test-GameInLibrary $item) { $skipped++; continue }
+            $status = ''
+            if ($item.status) { $status = [string]$item.status }
+            New-GameFromCandidate $item $status | Out-Null
+            $added++
+        }
+        Save-Store
+        Send-Snapshot $Stream 200 @{ added = $added; skipped = $skipped }
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/identify') {
+        $exe = ''
+        if ($Request.Body -and $Request.Body.exePath) { $exe = [string]$Request.Body.exePath }
+        Send-Json $Stream 200 (Identify-Executable $exe)
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/browse') {
+        $type = 'exe'
+        if ($Request.Body -and $Request.Body.type) { $type = [string]$Request.Body.type }
+        if ($type -eq 'folder') {
+            $picked = Show-PickDialog 'folder' '' 'Select the game folder'
+        } elseif ($type -eq 'image') {
+            $picked = Show-PickDialog 'file' 'Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif' 'Select cover art'
+        } else {
+            $picked = Show-PickDialog 'file' 'Games (*.exe;*.lnk)|*.exe;*.lnk' 'Select the game executable'
+        }
+        Send-Json $Stream 200 @{ path = $picked }
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/open-data') {
+        Start-Process explorer.exe $script:DataDir
+        Send-Json $Stream 200 @{ ok = $true }
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/ignore') {
+        $name = ''
+        if ($Request.Body -and $Request.Body.name) { $name = ([string]$Request.Body.name).ToLowerInvariant() }
+        if ($name -and -not @($script:Store.settings.ignored).Contains($name)) {
+            [void]$script:Store.settings.ignored.Add($name)
+            Save-Store
+        }
+        Send-Json $Stream 200 (Get-ProcessSuggestions)
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/theme') {
+        $name = 'ink'
+        if ($Request.Body -and $Request.Body.theme) { $name = [string]$Request.Body.theme }
+        $allowedThemes = @('ink', 'midnight', 'ember', 'harbor', 'dusk', 'paper', 'arcade', 'crimson', 'gold', 'void', 'mythic', 'glacier', 'sakura', 'crown', 'aurora', 'forge', 'shift', 'tide')
+        if ($allowedThemes -notcontains $name) { $name = 'ink' }
+        $script:Store.settings.theme = $name
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/trackers/(goals|missions|achievements|records|counters)$' -and $method -eq 'POST') {
+        Add-Tracker $Matches[1] $Request.Body | Out-Null
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/trackers/(goals|missions|achievements|records|counters)/([^/]+)$' -and $method -eq 'PATCH') {
+        Update-Tracker $Matches[1] ([System.Uri]::UnescapeDataString($Matches[2])) $Request.Body
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/trackers/(goals|missions|achievements|records|counters)/([^/]+)$' -and $method -eq 'DELETE') {
+        Remove-Tracker $Matches[1] ([System.Uri]::UnescapeDataString($Matches[2])) | Out-Null
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($method -eq 'GET' -and $path -eq '/api/covers/search') {
+        $query = ''
+        if ($Request.Query -and $Request.Query['q']) { $query = [string]$Request.Query['q'] }
+        $hits = New-Object System.Collections.Generic.List[object]
+        foreach ($hit in (Search-SteamCovers $query)) {
+            if ($hit -and $hit.name -and $hit.image) { [void]$hits.Add($hit) }
+        }
+        if ($hits.Count -eq 0) {
+            Send-Json $Stream 200 ([pscustomobject]@{ matches = @() })
+        } else {
+            Send-Json $Stream 200 @{ matches = $hits.ToArray() }
+        }
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
+        $result = Fill-MissingCovers
+        Send-Snapshot $Stream 200 $result
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/discord') {
+        $clientId = ''
+        $enabled = $false
+        if ($Request.Body -and $Request.Body.clientId) { $clientId = ([string]$Request.Body.clientId).Trim() }
+        if ($Request.Body -and $Request.Body.enabled) { $enabled = [bool]$Request.Body.enabled }
+        if ($clientId -and $clientId -notmatch '^\d{15,22}$') { throw 'The Discord application ID should be 15 to 22 digits.' }
+        Set-NoteProperty $script:Store.settings 'discordClientId' $clientId
+        Set-NoteProperty $script:Store.settings 'discordEnabled' $enabled
+        Save-Store
+        Close-DiscordPipe
+        $script:DiscordShownId = ''
+        $script:DiscordRetry = [datetime]::MinValue
+        Send-Snapshot $Stream
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/shutdown') {
+        $changed = Close-OpenSessions $null (Get-Date)
+        if ($changed) {
+            foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+            Save-Store
+        }
+        $script:StopServer = $true
+        Send-Json $Stream 200 @{ ok = $true }
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/startup') {
+        $enabled = $true
+        if ($Request.Body -and $null -ne $Request.Body.enabled) { $enabled = [bool]$Request.Body.enabled }
+        Set-NoteProperty $script:Store.settings 'launchAtLogin' $enabled
+        Save-Store
+        Send-Json $Stream 200 @{ enabled = [bool]$script:Store.settings.launchAtLogin }
+        return
+    }
+    if ($method -eq 'GET' -and $path -match '^/api/games/([^/]+)/info$') {
+        $game = Find-Game ([System.Uri]::UnescapeDataString($Matches[1]))
+        if (-not $game) { Send-Json $Stream 404 @{ error = 'Not found' }; return }
+        $info = Get-SteamGameInfo ([string]$game.appId)
+        $info.gameId = [string]$game.id
+        Send-Json $Stream 200 $info
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/restore') {
+        $result = Restore-Backup $Request.Body
+        Save-Store
+        Send-Snapshot $Stream 200 $result
+        return
+    }
+    if ($method -eq 'POST' -and $path -match '^/api/launch/([^/]+)$') {
+        Launch-Game ([System.Uri]::UnescapeDataString($Matches[1]))
+        Send-Json $Stream 200 @{ ok = $true }
+        return
+    }
+    if ($path -match '^/api/games/([^/]+)/sessions$' -and $method -eq 'POST') {
+        Add-ManualSession ([System.Uri]::UnescapeDataString($Matches[1])) $Request.Body
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/games/([^/]+)$' -and $method -eq 'PATCH') {
+        Update-GameFields ([System.Uri]::UnescapeDataString($Matches[1])) $Request.Body
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/games/([^/]+)$' -and $method -eq 'DELETE') {
+        $ok = Remove-GameById ([System.Uri]::UnescapeDataString($Matches[1]))
+        if (-not $ok) { Send-Json $Stream 404 @{ error = 'Game not found' }; return }
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/sessions/([^/]+)$' -and $method -eq 'DELETE') {
+        $ok = Remove-SessionById ([System.Uri]::UnescapeDataString($Matches[1]))
+        if (-not $ok) { Send-Json $Stream 404 @{ error = 'Session not found' }; return }
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/games/([^/]+)/cover$' -and $method -eq 'POST') {
+        $id = [System.Uri]::UnescapeDataString($Matches[1])
+        $game = Find-Game $id
+        if (-not $game) { Send-Json $Stream 404 @{ error = 'Game not found' }; return }
+        $source = ''
+        if ($Request.Body -and $Request.Body.path) { $source = [string]$Request.Body.path }
+        if (-not $source) { $source = Show-PickDialog 'file' 'Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif' 'Select cover art' }
+        if ($source) { $game.cover = Import-LocalCover $source $id }
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+    if ($path -match '^/api/games/([^/]+)/cover-remote$' -and $method -eq 'POST') {
+        $game = Find-Game ([System.Uri]::UnescapeDataString($Matches[1]))
+        if (-not $game) { Send-Json $Stream 404 @{ error = 'Game not found' }; return }
+        $url = ''
+        $appId = ''
+        if ($Request.Body -and $Request.Body.url) { $url = [string]$Request.Body.url }
+        if ($Request.Body -and $Request.Body.appId) { $appId = [string]$Request.Body.appId }
+        Set-RemoteCover $game $url $appId
+        Save-Store
+        Send-Snapshot $Stream
+        return
+    }
+
+    Send-Json $Stream 404 @{ error = 'Not found' }
+}
+
+function Update-GameFields {
+    param([string]$Id, $Patch)
+    $game = Find-Game $Id
+    if (-not $game) { throw 'Game not found' }
+    if ($null -eq $Patch) { return }
+    foreach ($prop in @($Patch.PSObject.Properties)) {
+        switch ($prop.Name) {
+            'name' {
+                $name = [string]$prop.Value
+                if ($name.Trim()) { $game.name = $name.Trim() }
+            }
+            'status' {
+                $status = [string]$prop.Value
+                if (@('playing', 'backlog', 'completed', 'dropped', 'wishlist') -contains $status) {
+                    $game.status = $status
+                    if ($status -eq 'playing') { Set-GameField $game 'playingSince' (Get-Date).ToString('o') }
+                }
+            }
+            'rating' { $game.rating = [Math]::Max(0, [Math]::Min(5, [int]$prop.Value)) }
+            'notes' { $game.notes = [string]$prop.Value }
+            'favorite' { $game.favorite = [bool]$prop.Value }
+            'pinned' { Set-GameField $game 'pinned' ([bool]$prop.Value) }
+            'hidden' { $game.hidden = [bool]$prop.Value }
+            'platform' {
+                $platform = [string]$prop.Value
+                if (@('steam', 'epic', 'gog', 'riot', 'xbox', 'battlenet', 'manual') -contains $platform) { $game.platform = $platform }
+            }
+            'appId' { $game.appId = [string]$prop.Value }
+            'exePath' { $game.exePath = [string]$prop.Value }
+            'installDir' { $game.installDir = [string]$prop.Value }
+            'cover' { $game.cover = [string]$prop.Value }
+            'goalHours' {
+                if ($null -eq $prop.Value -or [string]$prop.Value -eq '') { $game.goalHours = $null }
+                else { $game.goalHours = [double]$prop.Value }
+            }
+            'tags' { $game.tags = @(Convert-TagList $prop.Value) }
+        }
+    }
+    if ($game.notes -and $game.notes.Length -gt 8000) { $game.notes = $game.notes.Substring(0, 8000) }
+}
+
+function Convert-TagList {
+    param($Value)
+    $raw = @()
+    if ($Value -is [string]) { $raw = $Value.Split(',') }
+    elseif ($null -ne $Value) { $raw = @($Value) }
+    $tags = New-Object System.Collections.Generic.List[string]
+    foreach ($tag in $raw) {
+        if ($null -eq $tag) { continue }
+        $text = ([string]$tag).Trim()
+        if (-not $text) { continue }
+        if ($text.Length -gt 24) { $text = $text.Substring(0, 24) }
+        if (-not $tags.Contains($text) -and $tags.Count -lt 12) { $tags.Add($text) }
+    }
+    foreach ($tag in $tags) { $tag }
+}
+
+function Add-ManualSession {
+    param([string]$Id, $Body)
+    $game = Find-Game $Id
+    if (-not $game) { throw 'Game not found' }
+    $minutes = 0
+    if ($Body.minutes) { $minutes = [int]$Body.minutes }
+    if ($Body.hours) { $minutes += [int]([double]$Body.hours * 60) }
+    if ($minutes -le 0) { throw 'Enter some time to log.' }
+    if ($minutes -gt 600000) { throw 'That is too much time for one entry.' }
+    $started = (Get-Date).AddMinutes(-$minutes)
+    if ($Body.date -and [string]$Body.date -match '^\d{4}-\d{2}-\d{2}$') {
+        $started = [datetime]::Parse([string]$Body.date).AddHours(12)
+    }
+    Add-PlaySession -GameId $Id -Seconds ($minutes * 60) -Source 'manual' -StartedAt $started -EndedAt $started.AddMinutes($minutes) | Out-Null
+}
+
+function Launch-Game {
+    param([string]$Id)
+    $game = Find-Game $Id
+    if (-not $game) { throw 'Game not found' }
+    if ($game.platform -eq 'steam' -and $game.appId) {
+        Start-Process ("steam://rungameid/" + $game.appId)
+        return
+    }
+    if ($game.launchUrl) {
+        Start-Process ([string]$game.launchUrl)
+        return
+    }
+    if ($game.exePath -and (Test-Path -LiteralPath $game.exePath)) {
+        $work = Split-Path -Parent ([string]$game.exePath)
+        Start-Process -FilePath ([string]$game.exePath) -WorkingDirectory $work
+        return
+    }
+    throw 'No launch target yet. Link an executable or a Steam App ID.'
+}
+
+function Restore-Backup {
+    param($Body)
+    if ($null -eq $Body -or -not $Body.games) { throw 'That file does not look like a Playlog backup.' }
+    $addedGames = 0
+    $addedSessions = 0
+    $knownGames = @{}
+    $knownSessions = @{}
+    foreach ($game in @($script:Store.games)) { $knownGames[[string]$game.id] = $true }
+    foreach ($session in @($script:Store.sessions)) { $knownSessions[[string]$session.id] = $true }
+    foreach ($game in @($Body.games)) {
+        if (-not $game.id -or $knownGames.ContainsKey([string]$game.id)) { continue }
+        if (Test-GameInLibrary $game) { continue }
+        [void]$script:Store.games.Add($game)
+        $knownGames[[string]$game.id] = $true
+        $addedGames++
+    }
+    if ($Body.sessions) {
+        foreach ($session in @($Body.sessions)) {
+            if (-not $session.id -or $knownSessions.ContainsKey([string]$session.id)) { continue }
+            if (-not $knownGames.ContainsKey([string]$session.gameId)) { continue }
+            [void]$script:Store.sessions.Add($session)
+            $addedSessions++
+        }
+    }
+    $ids = @{}
+    foreach ($game in @($script:Store.games)) { $ids[[string]$game.id] = $true }
+    foreach ($id in @($ids.Keys)) { Update-GameTotals $id }
+    return @{ added = $addedGames; sessions = $addedSessions }
+}

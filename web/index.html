@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>Playlog</title>
+<link rel="icon" href="/favicon.svg" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@360;480;560;650&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<div id="shell">
+  <aside class="nav">
+    <div class="brand">
+      <span class="mark"><img src="/favicon.svg" alt="" /></span>
+      <div>
+        <strong>Playlog</strong>
+        <em>on this PC</em>
+      </div>
+    </div>
+    <nav class="nav-links" aria-label="Primary">
+      <button type="button" data-view="library" class="active">Library</button>
+      <button type="button" data-view="board">Board</button>
+      <button type="button" data-view="activity">Activity</button>
+      <button type="button" data-view="add">Add game</button>
+      <button type="button" data-view="settings">Settings</button>
+    </nav>
+    <div class="nav-stats" id="nav-stats"></div>
+    <div class="themes" id="themes" aria-label="Theme">
+      <button type="button" data-act="theme" data-theme="ink" title="Ink"></button>
+      <button type="button" data-act="theme" data-theme="midnight" title="Midnight"></button>
+      <button type="button" data-act="theme" data-theme="ember" title="Ember"></button>
+      <button type="button" data-act="theme" data-theme="harbor" title="Harbor"></button>
+      <button type="button" data-act="theme" data-theme="dusk" title="Dusk"></button>
+      <button type="button" data-act="theme" data-theme="paper" title="Paper"></button>
+      <button type="button" data-act="theme" data-theme="arcade" title="Arcade"></button>
+      <button type="button" data-act="theme" data-theme="crimson" title="Crimson"></button>
+      <button type="button" data-act="theme" data-theme="gold" title="Gold"></button>
+      <button type="button" data-act="theme" data-theme="void" title="Void"></button>
+      <button type="button" data-act="theme" data-theme="mythic" title="Mythic"></button>
+      <button type="button" data-act="theme" data-theme="glacier" title="Glacier"></button>
+      <button type="button" data-act="theme" data-theme="sakura" title="Sakura"></button>
+      <button type="button" data-act="theme" data-theme="crown" title="Crown"></button>
+      <button type="button" data-act="theme" data-theme="aurora" title="Aurora"></button>
+      <button type="button" data-act="theme" data-theme="forge" title="Forge"></button>
+      <button type="button" data-act="theme" data-theme="shift" class="fade" title="Shift"></button>
+      <button type="button" data-act="theme" data-theme="tide" class="fade" title="Tide"></button>
+    </div>
+    <div class="nav-foot">
+      <p><span class="pulse" aria-hidden="true"></span> Tracking while Playlog is running</p>
+      <button type="button" id="discord-switch" class="switch" data-act="discord-toggle" aria-pressed="false"><span>Discord presence</span></button>
+      <p id="discord-line" class="discord-line" hidden></p>
+      <button type="button" id="btn-data" class="texty">Open data folder</button>
+      <button type="button" id="btn-export" class="texty">Export backup</button>
+      <button type="button" id="btn-restore" class="texty">Restore backup</button>
+      <input id="restore-file" type="file" accept="application/json,.json" hidden />
+    </div>
+  </aside>
+  <section class="workspace">
+    <div id="banner" class="banner" hidden></div>
+    <header class="top">
+      <div>
+        <p class="kicker" id="kicker">Library</p>
+        <h1 id="title">Your games</h1>
+      </div>
+      <label class="search" id="search-wrap">
+        <span class="sr">Search</span>
+        <input id="q" type="search" placeholder="Search games  (/)" autocomplete="off" />
+      </label>
+    </header>
+    <div id="view" class="view">
+      <p class="muted">Loading library…</p>
+    </div>
+  </section>
+</div>
+<div id="backdrop" hidden></div>
+<aside id="drawer" class="drawer" aria-hidden="true"></aside>
+<div id="nowbar" class="nowbar" hidden></div>
+<div id="toast" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

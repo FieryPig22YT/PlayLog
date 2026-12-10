@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 128">
+  <rect width="520" height="128" rx="28" fill="#14160F"/>
+  <g transform="translate(28 24)">
+    <rect width="80" height="80" rx="20" fill="#DFF25A"/>
+    <path d="M30 20c-.9 0-1.6.7-1.6 1.6v28.6c0 1.5 1.7 2.4 2.9 1.5l22.2-14.3c1.1-.7 1.1-2.3 0-3L31.3 20.2c-.4-.2-.8-.2-1.3-.2z" fill="#17190F"/>
+    <rect x="26" y="58" width="28" height="6" rx="3" fill="#17190F"/>
+  </g>
+  <text x="132" y="80" fill="#F4F1E8" font-family="Segoe UI, Outfit, sans-serif" font-size="52" font-weight="650" letter-spacing="-1.5">Playlog</text>
+</svg>

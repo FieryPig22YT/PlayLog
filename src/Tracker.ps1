@@ -1,0 +1,172 @@
+$script:ActiveGameId = $null
+$script:LastPoll = Get-Date
+$script:NextPoll = (Get-Date).AddSeconds(2)
+$script:TimeRemainder = 0.0
+
+function Test-ProcessMatch {
+    param($Game, $Proc)
+    $name = [string]$Proc.Name
+    if (-not $name -or (Test-DeniedExe $name)) { return $false }
+    if ($script:UtilityExes.ContainsKey($name.ToLowerInvariant())) { return $false }
+    $path = [string]$Proc.ExecutablePath
+    if ($path) {
+        if ($Game.installDir -and (Test-UnderDir $path $Game.installDir)) { return $true }
+        if ($Game.exePath -and (Test-SamePath $path $Game.exePath)) { return $true }
+        return $false
+    }
+    if ($Game.exePath -and ($name -ieq [System.IO.Path]::GetFileName([string]$Game.exePath))) { return $true }
+    foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {
+        if ($name -ieq $exeName) { return $true }
+    }
+    return $false
+}
+
+function Close-OpenSessions {
+    param($RunningIds, $Now)
+    $changed = $false
+    $remove = New-Object System.Collections.Generic.List[object]
+    $running = @{}
+    foreach ($id in $RunningIds) { if ($id) { $running[[string]$id] = $true } }
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.source -ne 'auto' -or $session.endedAt) { continue }
+        if ($running.ContainsKey([string]$session.gameId)) { continue }
+        if ([int]$session.seconds -lt 20) { $remove.Add($session) }
+        else { $session.endedAt = $Now.ToString('o') }
+        $changed = $true
+    }
+    foreach ($session in $remove) {
+        [void]$script:Store.sessions.Remove($session)
+    }
+    return $changed
+}
+
+function Add-RunningTime {
+    param($Game, [int]$Seconds, $Now)
+    $open = $null
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq [string]$Game.id -and [string]$session.source -eq 'auto' -and -not $session.endedAt) {
+            $open = $session
+            break
+        }
+    }
+    if (-not $open) {
+        $open = [pscustomobject]@{
+            id = (New-PlaylogId 's')
+            gameId = [string]$Game.id
+            startedAt = $Now.AddSeconds(-$Seconds).ToString('o')
+            endedAt = $null
+            seconds = 0
+            source = 'auto'
+        }
+        [void]$script:Store.sessions.Add($open)
+    }
+    $open.seconds = [int]$open.seconds + $Seconds
+    if ($Game.status -eq 'backlog' -or $Game.status -eq 'wishlist') {
+        $Game.status = 'playing'
+        Set-GameField $Game 'playingSince' $Now.ToString('o')
+    }
+}
+
+function Update-StalePlaying {
+    param($RunningIds)
+    $live = @{}
+    foreach ($id in @($RunningIds)) { if ($id) { $live[[string]$id] = $true } }
+    $cutoff = (Get-Date).AddDays(-30)
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if ([string]$game.status -ne 'playing') { continue }
+        if ($live.ContainsKey([string]$game.id)) { continue }
+        $last = $null
+        $since = $null
+        try { if ($game.lastPlayed) { $last = [datetime]$game.lastPlayed } } catch {}
+        try { if ($game.playingSince) { $since = [datetime]$game.playingSince } } catch {}
+        $playedRecently = $last -and $last -ge $cutoff
+        $markedRecently = $since -and $since -ge $cutoff
+        if ($playedRecently -or $markedRecently) { continue }
+        $game.status = 'backlog'
+        $changed = $true
+    }
+    return $changed
+}
+
+function Update-Tracking {
+    $now = Get-Date
+    $elapsed = ($now - $script:LastPoll).TotalSeconds
+    $script:LastPoll = $now
+    if ($elapsed -lt 0) { $elapsed = 0 }
+    if ($elapsed -gt 180) { $elapsed = 0 }
+    $script:TimeRemainder += $elapsed
+    $whole = [int][Math]::Floor($script:TimeRemainder)
+    if ($whole -gt 0) { $script:TimeRemainder -= $whole }
+
+    $trackable = New-Object System.Collections.Generic.List[object]
+    foreach ($game in @($script:Store.games)) {
+        if ($game.hidden) { continue }
+        $hasDir = $game.installDir -and (Test-SafeDir ([string]$game.installDir))
+        $hasExe = [string]$game.exePath
+        $hasNames = @(Convert-StringArray $game.exeNames).Count -gt 0
+        if ($hasDir -or $hasExe -or $hasNames) { $trackable.Add($game) }
+    }
+
+    $procs = @()
+    if ($trackable.Count -gt 0) {
+        try {
+            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+        } catch {
+            $procs = @()
+        }
+    }
+
+    $foreground = 0
+    try { $foreground = [int][Playlog.WinForeground]::Pid() } catch { $foreground = 0 }
+
+    $runningIds = New-Object System.Collections.Generic.List[string]
+    $active = $null
+    foreach ($game in $trackable) {
+        $matched = $false
+        $hasForeground = $false
+        foreach ($proc in $procs) {
+            if (-not (Test-ProcessMatch $game $proc)) { continue }
+            $matched = $true
+            if ([int]$proc.ProcessId -eq $foreground) { $hasForeground = $true }
+        }
+        if (-not $matched) { continue }
+        $runningIds.Add([string]$game.id)
+        if ($hasForeground) { $active = $game }
+        elseif (-not $active) { $active = $game }
+        if ($whole -gt 0) { Add-RunningTime $game $whole $now }
+    }
+
+    $changed = Close-OpenSessions $runningIds $now
+    if (Update-StalePlaying $runningIds) { $changed = $true }
+    if ($whole -gt 0 -and $runningIds.Count -gt 0) { $changed = $true }
+    if ($changed) {
+        foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+        Save-Store
+    }
+
+    if ($active) { $script:ActiveGameId = [string]$active.id }
+    else { $script:ActiveGameId = $null }
+}
+
+function Update-TrackingIfDue {
+    if ((Get-Date) -lt $script:NextPoll) { return }
+    $script:NextPoll = (Get-Date).AddSeconds(5)
+    try { Update-Tracking } catch {
+        Write-Host ("Tracking error: " + $_.Exception.Message)
+    }
+    try { Sync-DiscordPresence } catch {
+        $script:DiscordError = $_.Exception.Message
+        $script:DiscordConnected = $false
+    }
+}
+
+function Close-DanglingSessions {
+    $now = Get-Date
+    $changed = Close-OpenSessions @() $now
+    if ($changed) {
+        $ids = @{}
+        foreach ($game in @($script:Store.games)) { Update-GameTotals $game.id }
+        Save-Store
+    }
+}
