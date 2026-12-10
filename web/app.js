@@ -1552,6 +1552,28 @@ async function onClick(event) {
     if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { pinned: !game.pinned } });
     return;
   }
+  if (act === "update-later") {
+    ui.updateDismissed = true;
+    const layer = document.getElementById("update");
+    if (layer) layer.hidden = true;
+    return;
+  }
+  if (act === "update-now") {
+    const button = target;
+    button.disabled = true;
+    button.textContent = "Updating…";
+    try {
+      await api("/api/update", { method: "POST" });
+      document.getElementById("update-title").textContent = "Playlog is updating";
+      document.getElementById("update-from").textContent = "It will close and open again. Your games stay on this PC.";
+      document.getElementById("update-notes").innerHTML = "";
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = "Update";
+      toast(error.message);
+    }
+    return;
+  }
   if (act === "queue-next") {
     ensureQueue();
     ui.queue.shift();
@@ -1783,6 +1805,31 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+function showUpdatePrompt(info) {
+  const layer = document.getElementById("update");
+  if (!layer || !info) return;
+  document.getElementById("update-title").textContent = "Playlog " + info.latest + " is ready";
+  document.getElementById("update-from").textContent = "You have " + (info.current || "an older version");
+  const notes = Array.isArray(info.notes) ? info.notes.filter(Boolean) : [];
+  document.getElementById("update-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
+  layer.hidden = false;
+}
+async function checkUpdate() {
+  if (ui.updateChecked || ui.updateDismissed) return;
+  try {
+    const info = await api("/api/update");
+    ui.updateChecked = true;
+    ui.pendingUpdate = info;
+    if (info && info.available) showUpdatePrompt(info);
+  } catch (_) {}
+}
+window.checkPlaylogUpdate = function () {
+  ui.updateDismissed = false;
+  ui.updateChecked = false;
+  checkUpdate();
+};
+
 loadUi();
 refresh();
+checkUpdate();
 setInterval(refresh, 4000);

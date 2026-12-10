@@ -230,6 +230,15 @@ function Invoke-Route {
     }
 
     if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream; return }
+    if ($method -eq 'GET' -and $path -eq '/api/update') {
+        Send-Json $Stream 200 (Get-PlaylogUpdateInfo)
+        return
+    }
+    if ($method -eq 'POST' -and $path -eq '/api/update') {
+        $result = Start-PlaylogSelfUpdate
+        Send-Json $Stream 200 $result
+        return
+    }
     if ($method -eq 'GET' -and $path -eq '/api/search') {
         $query = ''
         if ($Request.Query.ContainsKey('q')) { $query = [string]$Request.Query['q'] }

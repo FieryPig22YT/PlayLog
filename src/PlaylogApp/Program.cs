@@ -147,6 +147,17 @@ namespace Playlog
             Show();
             WindowState = FormWindowState.Normal;
             Activate();
+            AskForUpdate();
+        }
+
+        void AskForUpdate()
+        {
+            try
+            {
+                if (view != null && view.CoreWebView2 != null)
+                    view.CoreWebView2.ExecuteScriptAsync("window.checkPlaylogUpdate && window.checkPlaylogUpdate()");
+            }
+            catch { }
         }
 
         void Boot()

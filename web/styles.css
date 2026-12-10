@@ -599,6 +599,28 @@ input:focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 body.has-now #toast { bottom: 84px; }
+.update-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.46);
+}
+.update-layer[hidden] { display: none; }
+.update-card {
+  width: min(460px, 100%);
+  padding: 22px;
+  border-radius: 22px;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.update-card h2 { margin: 0 0 6px; font-family: var(--serif); font-weight: 560; letter-spacing: -0.03em; }
+.update-card ul { margin: 14px 0 18px; padding-left: 18px; color: var(--muted); }
+.update-card li + li { margin-top: 6px; }
 
 .discord-line { margin: 0 0 8px; color: var(--lime); font-size: 12px; }
 .about { margin: 6px 0 0; color: var(--muted); font-size: 13px; }

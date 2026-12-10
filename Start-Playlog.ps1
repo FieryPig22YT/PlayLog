@@ -8,6 +8,7 @@ $script:StopServer = $false
 . (Join-Path $script:Root 'src\Tracker.ps1')
 . (Join-Path $script:Root 'src\Discord.ps1')
 . (Join-Path $script:Root 'src\SteamInfo.ps1')
+. (Join-Path $script:Root 'src\Update.ps1')
 . (Join-Path $script:Root 'src\Server.ps1')
 
 function Initialize-Playlog {
