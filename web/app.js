@@ -263,8 +263,8 @@ function formatHours(seconds) {
   const hours = total / 3600;
   if (total < 30) return "0m";
   if (total < 3600) return Math.round(total / 60) + "m";
-  if (hours < 10) return (Math.round(hours * 10) / 10).toFixed(1).replace(/\.0$/, "") + "h";
-  return Math.round(hours) + "h";
+  const shown = Math.round(hours * 10) / 10;
+  return shown.toFixed(1).replace(/\.0$/, "") + "h";
 }
 function formatHoursLong(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -1280,6 +1280,7 @@ function syncNow() {
   const game = id && gameById(id);
   if (!game) {
     bar.hidden = true;
+    bar.innerHTML = "";
     bar.dataset.id = "";
     document.body.classList.remove("has-now");
     return;

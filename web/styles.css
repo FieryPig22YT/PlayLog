@@ -656,6 +656,7 @@ input:focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var
 .path { color: var(--faint); font-size: 12px; word-break: break-all; }
 .time-form { display: grid; grid-template-columns: 1.4fr 0.7fr 0.7fr auto; gap: 8px; margin: 8px 0 12px; }
 
+.nowbar[hidden] { display: none; }
 .nowbar {
   position: fixed;
   left: 16px;

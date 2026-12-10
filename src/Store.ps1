@@ -187,10 +187,16 @@ function Update-GameTotals {
     param([string]$GameId)
     $game = Find-Game $GameId
     if (-not $game) { return }
-    $seconds = 0
+    $import = 0
+    $auto = 0
+    $manual = 0
     $last = $null
     foreach ($session in @(Get-GameSessions $GameId)) {
-        $seconds += [int]$session.seconds
+        $sec = [int]$session.seconds
+        $source = [string]$session.source
+        if ($source -eq 'import') { if ($sec -gt $import) { $import = $sec } }
+        elseif ($source -eq 'manual') { $manual += $sec }
+        else { $auto += $sec }
         $stamp = $session.startedAt
         if ($stamp) {
             try {
@@ -202,9 +208,60 @@ function Update-GameTotals {
             } catch {}
         }
     }
-    $game.playtimeSeconds = [int]$seconds
+    # Launcher history already includes play that happened while Playlog was running.
+    # Keep manual logs, and use Playlog's own clock only when the launcher has no record.
+    if ($import -gt 0) { $game.playtimeSeconds = [int]($import + $manual) }
+    else { $game.playtimeSeconds = [int]($auto + $manual) }
     if ($last) { $game.lastPlayed = $last.ToString('o') }
     else { $game.lastPlayed = $null }
+}
+
+function Sync-LauncherPlaytime {
+    $map = @{}
+    try { $map = Get-SteamPlaytimes } catch { return $false }
+    if (-not $map -or $map.Count -eq 0) { return $false }
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
+        $key = [string]$game.appId
+        if (-not $map.ContainsKey($key)) { continue }
+        $minutes = 0
+        try { $minutes = [int]$map[$key].minutes } catch { $minutes = 0 }
+        if ($minutes -lt 0) { continue }
+        $seconds = $minutes * 60
+        $imports = @()
+        foreach ($session in @(Get-GameSessions ([string]$game.id))) {
+            if ([string]$session.source -eq 'import') { $imports += $session }
+        }
+        if ($imports.Count -eq 0) {
+            if ($seconds -le 0) { continue }
+            $started = Get-Date
+            if ($map[$key].last) {
+                try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$map[$key].last).LocalDateTime } catch {}
+            }
+            Add-PlaySession -GameId ([string]$game.id) -Seconds $seconds -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
+            $changed = $true
+        } else {
+            if ([int]$imports[0].seconds -ne $seconds) {
+                $imports[0].seconds = $seconds
+                $changed = $true
+            }
+            for ($i = 1; $i -lt $imports.Count; $i++) {
+                if ([int]$imports[$i].seconds -ne 0) {
+                    $imports[$i].seconds = 0
+                    $changed = $true
+                }
+            }
+        }
+    }
+    foreach ($game in @($script:Store.games)) {
+        $before = 0
+        try { $before = [int]$game.playtimeSeconds } catch { $before = 0 }
+        Update-GameTotals ([string]$game.id)
+        if ([int]$game.playtimeSeconds -ne $before) { $changed = $true }
+    }
+    if ($changed) { Save-Store }
+    return $changed
 }
 
 function Set-GameField {
