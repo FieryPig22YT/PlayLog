@@ -33,4 +33,8 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
 Start-Sleep -Seconds 1
 $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
 & $robocopy $Source $Dest /E /XD data .git /NFL /NDL /NJH /NJS /NP | Out-Null
+$stamp = Join-Path $env:TEMP 'playlog-update-release.json'
+if (Test-Path -LiteralPath $stamp) {
+    Copy-Item -LiteralPath $stamp -Destination (Join-Path $Dest 'version.json') -Force
+}
 Start-Process -FilePath (Join-Path $Dest 'Playlog.exe') -WorkingDirectory $Dest

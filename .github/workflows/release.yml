@@ -1,0 +1,61 @@
+name: Publish release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publish when the version changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.version // empty' version.json | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ -z "$version" ]; then
+            echo "version.json has no version."
+            exit 1
+          fi
+
+          previous=""
+          empty="0000000000000000000000000000000000000000"
+          if [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "$empty" ]; then
+            previous="$(git show "${BEFORE}:version.json" 2>/dev/null | jq -r '.version // empty' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+          fi
+          if [ "$version" = "$previous" ]; then
+            echo "Version is still ${version}."
+            exit 0
+          fi
+
+          jq -r '
+            .notes // []
+            | if type == "string" then [.] elif type == "array" then . else [] end
+            | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | gsub("^- "; "") | select(length > 0))
+            | .[]
+          ' version.json | sed 's/^/- /' > "$RUNNER_TEMP/playlog-notes.txt"
+          if [ ! -s "$RUNNER_TEMP/playlog-notes.txt" ]; then
+            echo "- Playlog ${version}" > "$RUNNER_TEMP/playlog-notes.txt"
+          fi
+
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "Release ${version} already exists."
+            exit 0
+          fi
+
+          gh release create "$version" \
+            --target "$GITHUB_SHA" \
+            --title "$version" \
+            --latest \
+            --notes-file "$RUNNER_TEMP/playlog-notes.txt"
+          echo "Published ${version}."

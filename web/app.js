@@ -1814,14 +1814,15 @@ window.addEventListener("keydown", (event) => {
 
 function paintVersion(info) {
   const el = document.getElementById("app-version");
-  if (el && info && info.current) el.textContent = "Version " + info.current;
+  if (el && info && info.current) el.textContent = info.current;
 }
 function showUpdatePrompt(info) {
   const layer = document.getElementById("update");
   if (!layer || !info) return;
   document.getElementById("update-title").textContent = "Playlog " + info.latest + " is ready";
   document.getElementById("update-from").textContent = "You have " + (info.current || "an older version");
-  const notes = Array.isArray(info.notes) ? info.notes.filter(Boolean) : [];
+  const raw = info.notes;
+  const notes = (Array.isArray(raw) ? raw : (raw ? String(raw).split(/\r?\n/) : [])).map((line) => String(line).trim()).filter(Boolean);
   document.getElementById("update-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
   layer.hidden = false;
 }
