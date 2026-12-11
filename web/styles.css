@@ -365,12 +365,49 @@ img { max-width: 100%; }
     radial-gradient(480px 300px at 62% 48%, color-mix(in srgb, var(--glow-2) 70%, transparent), transparent 64%),
     var(--bg);
 }
+.boot-flow {
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 30% 40%, color-mix(in srgb, var(--lime) 28%, transparent), transparent 42%),
+    radial-gradient(circle at 70% 55%, color-mix(in srgb, var(--pink) 22%, transparent), transparent 46%);
+  filter: blur(28px);
+  animation: boot-flow 7s ease-in-out infinite alternate;
+}
+.boot-glass {
+  position: relative;
+  z-index: 1;
+  min-width: min(88vw, 320px);
+  padding: 36px 40px 30px;
+  border-radius: 28px;
+  background:
+    linear-gradient(160deg, color-mix(in srgb, var(--card) 62%, transparent), color-mix(in srgb, var(--bg-2) 48%, transparent));
+  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--lime) 10%, transparent) inset,
+    var(--shadow),
+    0 0 60px color-mix(in srgb, var(--lime) 12%, transparent);
+  backdrop-filter: blur(var(--blur));
+  -webkit-backdrop-filter: blur(var(--blur));
+  overflow: hidden;
+  animation: boot-lockup 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.boot-glass::before {
+  content: "";
+  position: absolute;
+  inset: -40% -60%;
+  background: linear-gradient(115deg, transparent 30%, color-mix(in srgb, var(--text) 16%, transparent) 48%, transparent 62%);
+  animation: boot-sheen 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
 .boot-lockup {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  animation: boot-lockup 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .boot-mark {
   position: relative;
@@ -439,6 +476,15 @@ img { max-width: 100%; }
 .boot-dots span:nth-child(2) { animation-delay: 0.14s; }
 .boot-dots span:nth-child(3) { animation-delay: 0.28s; }
 .boot.hide { animation: boot-out 0.42s ease forwards; pointer-events: none; }
+@keyframes boot-flow {
+  from { transform: translate3d(-2%, -1%, 0) scale(1); }
+  to { transform: translate3d(3%, 2%, 0) scale(1.06); }
+}
+@keyframes boot-sheen {
+  0% { transform: translateX(-20%) rotate(8deg); opacity: 0; }
+  35% { opacity: 0.55; }
+  100% { transform: translateX(40%) rotate(8deg); opacity: 0; }
+}
 @keyframes boot-lockup {
   from { opacity: 0; transform: translateY(10px) scale(0.98); }
   to { opacity: 1; transform: none; }
@@ -1623,6 +1669,9 @@ body.has-now #toast { bottom: 84px; }
     transform: none;
     opacity: 1;
   }
+  .boot-flow,
+  .boot-glass,
+  .boot-glass::before,
   .boot-lockup,
   .boot-mark,
   .boot-lockup strong,
@@ -1630,6 +1679,7 @@ body.has-now #toast { bottom: 84px; }
   .boot-dots {
     opacity: 1;
     transform: none;
+    animation: none !important;
   }
   .boot-mark::after {
     content: none;

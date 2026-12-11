@@ -57,6 +57,7 @@ namespace Playlog
         readonly Label status;
         bool shown;
         bool quitting;
+        bool appNavigated;
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -68,18 +69,18 @@ namespace Playlog
             Height = 840;
             MinimumSize = new Size(480, 420);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(16, 18, 14);
+            BackColor = Color.FromArgb(6, 10, 24);
             string iconPath = Path.Combine(root, "playlog.ico");
             if (File.Exists(iconPath)) Icon = new Icon(iconPath);
 
             view = new WebView2();
             view.Dock = DockStyle.Fill;
-            view.DefaultBackgroundColor = Color.FromArgb(16, 18, 14);
+            view.DefaultBackgroundColor = Color.FromArgb(6, 10, 24);
             status = new Label();
             status.Dock = DockStyle.Fill;
             status.TextAlign = ContentAlignment.MiddleCenter;
-            status.ForeColor = Color.FromArgb(223, 242, 90);
-            status.BackColor = Color.FromArgb(16, 18, 14);
+            status.ForeColor = Color.FromArgb(92, 225, 255);
+            status.BackColor = Color.FromArgb(6, 10, 24);
             status.Font = new Font("Segoe UI", 16f);
             status.Text = "Starting Playlog…";
             Controls.Add(view);
@@ -114,7 +115,7 @@ namespace Playlog
         {
             base.OnShown(e);
             if (startHidden && !shown) Hide();
-            ThreadPool.QueueUserWorkItem(delegate { Boot(); });
+            BeginInvoke(new Action(OpenSplashThenApp));
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -163,22 +164,7 @@ namespace Playlog
             catch { }
         }
 
-        void Boot()
-        {
-            try
-            {
-                if (!PortOpen()) StartTracker();
-                for (int i = 0; i < 80 && !PortOpen(); i++) Thread.Sleep(250);
-                if (!PortOpen()) throw new Exception("Playlog could not start.");
-                BeginInvoke(new Action(OpenPage));
-            }
-            catch (Exception ex)
-            {
-                BeginInvoke(new Action(delegate { status.Text = ex.Message; }));
-            }
-        }
-
-        async void OpenPage()
+        async void OpenSplashThenApp()
         {
             try
             {
@@ -188,14 +174,89 @@ namespace Playlog
                 await view.EnsureCoreWebView2Async(env);
                 view.CoreWebView2.Settings.AreDevToolsEnabled = false;
                 view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                view.CoreWebView2.NavigationCompleted += delegate { status.Visible = false; };
-                view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
+                view.CoreWebView2.NavigationCompleted += delegate
+                {
+                    status.Visible = false;
+                };
+
+                // Designed Flow splash before the local server is up — never leave a plain Label as the first paint.
+                string splash = Path.Combine(root, "web", "boot-host.html");
+                if (File.Exists(splash))
+                    view.CoreWebView2.Navigate(new Uri(splash).AbsoluteUri);
+                else
+                    view.CoreWebView2.NavigateToString(InlineSplashHtml());
+                status.Visible = false;
+
+                ThreadPool.QueueUserWorkItem(delegate { WaitForTrackerThenNavigate(); });
+            }
+            catch
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        if (!PortOpen()) StartTracker();
+                        for (int i = 0; i < 80 && !PortOpen(); i++) Thread.Sleep(250);
+                    }
+                    catch { }
+                    BeginInvoke(new Action(delegate
+                    {
+                        OpenEdge();
+                        status.Text = "Opened Playlog in its app window.";
+                    }));
+                });
+            }
+        }
+
+        void WaitForTrackerThenNavigate()
+        {
+            try
+            {
+                if (!PortOpen()) StartTracker();
+                for (int i = 0; i < 80 && !PortOpen(); i++) Thread.Sleep(250);
+                if (!PortOpen()) throw new Exception("Playlog could not start.");
+                BeginInvoke(new Action(NavigateToApp));
+            }
+            catch (Exception ex)
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    status.Visible = true;
+                    status.BringToFront();
+                    status.Text = ex.Message;
+                }));
+            }
+        }
+
+        void NavigateToApp()
+        {
+            if (appNavigated) return;
+            appNavigated = true;
+            try
+            {
+                if (view != null && view.CoreWebView2 != null)
+                    view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
             }
             catch
             {
                 OpenEdge();
+                status.Visible = true;
                 status.Text = "Opened Playlog in its app window.";
             }
+        }
+
+        static string InlineSplashHtml()
+        {
+            return "<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><style>"
+                + "html,body{margin:0;height:100%;background:#060a18;color:#eef3ff;font-family:Segoe UI,sans-serif}"
+                + ".boot{display:grid;place-items:center;height:100%;background:radial-gradient(520px 320px at 42% 40%,rgba(92,225,255,.22),transparent 62%),#060a18}"
+                + ".card{padding:36px 40px;border-radius:28px;background:rgba(21,32,72,.55);border:1px solid rgba(170,210,255,.18);text-align:center}"
+                + "strong{display:block;font-size:34px}em{display:block;margin-top:8px;color:#a8b8d4;font-style:normal;letter-spacing:.12em;text-transform:uppercase;font-size:12px}"
+                + ".dots{display:flex;gap:8px;justify-content:center;margin-top:18px}.dots span{width:7px;height:7px;border-radius:50%;background:#5ce1ff;"
+                + "animation:b .9s infinite cubic-bezier(.28,.84,.42,1)}.dots span:nth-child(2){animation-delay:.14s}.dots span:nth-child(3){animation-delay:.28s}"
+                + "@keyframes b{0%,100%{transform:translateY(0);opacity:.55}35%{transform:translateY(-9px);opacity:1}}"
+                + "</style></head><body><div class=\"boot\"><div class=\"card\"><strong>Playlog</strong><em>Local game library</em>"
+                + "<div class=\"dots\"><span></span><span></span><span></span></div></div></div></body></html>";
         }
 
         void OpenEdge()

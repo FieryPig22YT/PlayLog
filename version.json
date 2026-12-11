@@ -1,8 +1,8 @@
 {
-  "version": "1.3.7",
+  "version": "1.3.8",
   "notes": [
-    "Live now-playing sync: active game + session length heartbeats to Online (feed, friends, profiles)",
-    "Online UI loads one bundle per tab with longer cache — fewer round-trips, deferred of-friends, non-blocking refresh",
-    "Playing-now strip on Friends/Feed; privacy still gates activity visibility"
+    "Optimistic toggles: theme, Discord, and Online privacy flip instantly; server sync runs in the background",
+    "Faster boot: designed Flow splash in the host window, shorter splash wait, Online deferred until after first paint",
+    "Glass boot lockup with flowing brand motion and bouncing dots"
   ]
 }

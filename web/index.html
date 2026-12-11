@@ -18,14 +18,17 @@
   <span class="blob blob-c"></span>
 </div>
 <div id="boot" class="boot" role="status" aria-live="polite" aria-label="Loading Playlog">
-  <div class="boot-lockup">
-    <span class="boot-mark"><img src="/favicon.svg" alt="" /></span>
-    <strong>Playlog</strong>
-    <em>Local game library</em>
-    <div class="boot-dots" aria-hidden="true">
-      <span></span>
-      <span></span>
-      <span></span>
+  <div class="boot-flow" aria-hidden="true"></div>
+  <div class="boot-glass">
+    <div class="boot-lockup">
+      <span class="boot-mark"><img src="/favicon.svg" alt="" /></span>
+      <strong>Playlog</strong>
+      <em>Local game library</em>
+      <div class="boot-dots" aria-hidden="true">
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
     </div>
   </div>
 </div>
@@ -80,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.3.7</span>
+        <span id="app-version" class="app-version">1.3.8</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -128,11 +131,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.3.7</h2>
+  <h2 id="changes-version">1.3.8</h2>
   <ul id="changes-notes">
-    <li>Live now-playing sync: active game + session length heartbeats to Online (feed, friends, profiles)</li>
-    <li>Online UI loads one bundle per tab with longer cache — fewer round-trips, deferred of-friends, non-blocking refresh</li>
-    <li>Playing-now strip on Friends/Feed; privacy still gates activity visibility</li>
+    <li>Optimistic toggles: theme, Discord, and Online privacy flip instantly; server sync runs in the background</li>
+    <li>Faster boot: designed Flow splash in the host window, shorter splash wait, Online deferred until after first paint</li>
+    <li>Glass boot lockup with flowing brand motion and bouncing dots</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

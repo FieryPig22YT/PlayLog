@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="ink">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>Playlog</title>
+<style>
+  :root {
+    --bg: #060a18;
+    --text: #eef3ff;
+    --muted: #a8b8d4;
+    --lime: #5ce1ff;
+    --pink: #d4b0ff;
+    --glow: rgba(92, 225, 255, 0.22);
+    --glow-2: rgba(168, 100, 255, 0.2);
+    --display: "Segoe UI Variable", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--display);
+    overflow: hidden;
+  }
+  .boot {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background:
+      radial-gradient(520px 320px at 42% 40%, color-mix(in srgb, var(--glow) 80%, transparent), transparent 62%),
+      radial-gradient(480px 300px at 62% 48%, color-mix(in srgb, var(--glow-2) 70%, transparent), transparent 64%),
+      var(--bg);
+  }
+  .boot-flow {
+    position: absolute;
+    inset: -20%;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 30% 40%, color-mix(in srgb, var(--lime) 28%, transparent), transparent 42%),
+      radial-gradient(circle at 70% 55%, color-mix(in srgb, var(--pink) 22%, transparent), transparent 46%);
+    filter: blur(28px);
+    animation: boot-flow 7s ease-in-out infinite alternate;
+  }
+  .boot-glass {
+    position: relative;
+    z-index: 1;
+    min-width: min(88vw, 320px);
+    padding: 36px 40px 30px;
+    border-radius: 28px;
+    text-align: center;
+    background: linear-gradient(160deg, rgba(30, 44, 92, 0.55), rgba(12, 18, 42, 0.42));
+    border: 1px solid rgba(170, 210, 255, 0.18);
+    box-shadow:
+      0 0 0 1px rgba(92, 225, 255, 0.08) inset,
+      0 28px 70px rgba(2, 6, 24, 0.55),
+      0 0 60px rgba(92, 225, 255, 0.12);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    overflow: hidden;
+    animation: boot-lockup 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .boot-glass::before {
+    content: "";
+    position: absolute;
+    inset: -40% -60%;
+    background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.14) 48%, transparent 62%);
+    animation: boot-sheen 2.8s ease-in-out infinite;
+    pointer-events: none;
+  }
+  .boot-mark {
+    position: relative;
+    width: 88px;
+    height: 88px;
+    margin: 0 auto 14px;
+    border-radius: 26px;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--lime) 35%, transparent),
+      0 0 42px color-mix(in srgb, var(--lime) 28%, transparent),
+      0 18px 48px color-mix(in srgb, var(--pink) 18%, transparent);
+    animation: boot-logo 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .boot-mark img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    border-radius: inherit;
+  }
+  strong {
+    display: block;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-shadow: 0 0 28px color-mix(in srgb, var(--lime) 28%, transparent);
+    animation: boot-word 0.75s 0.12s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  em {
+    display: block;
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-style: normal;
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    animation: boot-word 0.75s 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .boot-dots {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 8px;
+    height: 18px;
+    margin-top: 18px;
+    animation: boot-word 0.55s 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .boot-dots span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--lime);
+    box-shadow: 0 0 12px color-mix(in srgb, var(--lime) 55%, transparent);
+    animation: boot-dot-bounce 0.9s infinite cubic-bezier(0.28, 0.84, 0.42, 1);
+  }
+  .boot-dots span:nth-child(2) { animation-delay: 0.14s; }
+  .boot-dots span:nth-child(3) { animation-delay: 0.28s; }
+  @keyframes boot-flow {
+    from { transform: translate3d(-2%, -1%, 0) scale(1); }
+    to { transform: translate3d(3%, 2%, 0) scale(1.06); }
+  }
+  @keyframes boot-sheen {
+    0% { transform: translateX(-20%) rotate(8deg); opacity: 0; }
+    35% { opacity: 0.55; }
+    100% { transform: translateX(40%) rotate(8deg); opacity: 0; }
+  }
+  @keyframes boot-lockup {
+    from { opacity: 0; transform: translateY(10px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes boot-logo {
+    from { opacity: 0; transform: scale(0.78) translateY(12px) rotate(-6deg); }
+    65% { opacity: 1; transform: scale(1.04) translateY(-2px) rotate(0deg); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes boot-word {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes boot-dot-bounce {
+    0%, 100% { transform: translateY(0) scale(1, 1); opacity: 0.55; }
+    35% { transform: translateY(-9px) scale(1.05, 1.08); opacity: 1; }
+    55% { transform: translateY(0) scale(1.12, 0.86); opacity: 0.85; }
+    70% { transform: translateY(-3px) scale(1, 1); opacity: 0.75; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .boot-flow, .boot-glass, .boot-glass::before, .boot-mark, strong, em, .boot-dots, .boot-dots span {
+      animation: none !important;
+      opacity: 1;
+      transform: none;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="boot" role="status" aria-live="polite" aria-label="Loading Playlog">
+    <div class="boot-flow" aria-hidden="true"></div>
+    <div class="boot-glass">
+      <div class="boot-mark"><img src="favicon.svg" alt="" /></div>
+      <strong>Playlog</strong>
+      <em>Local game library</em>
+      <div class="boot-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+    </div>
+  </div>
+</body>
+</html>

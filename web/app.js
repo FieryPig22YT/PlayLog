@@ -48,10 +48,15 @@ const ui = {
     liveSyncAt: 0
   },
   theme: "ink",
+  themeHold: "",
+  discordHold: null,
+  privacyHold: null,
   queue: [],
   panes: Object.create(null),
   structFp: "",
-  gameIndex: Object.create(null)
+  gameIndex: Object.create(null),
+  bootStartedAt: 0,
+  bootReady: false
 };
 
 const coverWarm = new Map();
@@ -365,7 +370,9 @@ function applyOnlineBundle(data) {
   if (!data) return;
   if (data.user) ui.online.user = data.user;
   if (data.profile !== undefined) ui.online.profile = data.profile || null;
-  if (data.privacy !== undefined) ui.online.privacy = data.privacy || null;
+  if (data.privacy !== undefined) {
+    ui.online.privacy = Object.assign({}, data.privacy || {}, ui.privacyHold || {});
+  }
   if (data.preferences !== undefined) ui.online.preferences = data.preferences || null;
   if (data.friends !== undefined) ui.online.friends = arr(data.friends);
   if (data.pending !== undefined) ui.online.pending = arr(data.pending);
@@ -799,8 +806,14 @@ function apply(snap, force) {
   ui.snap = snap;
   rebuildGameIndex();
   ui.offline = false;
+  if (ui.discordHold !== null && ui.discordHold !== undefined) {
+    if (!snap.discord) snap.discord = {};
+    if (!!snap.discord.enabled === !!ui.discordHold) ui.discordHold = null;
+    else snap.discord.enabled = !!ui.discordHold;
+  }
   if (ui.themeHold) {
     if (snap.theme === ui.themeHold) ui.themeHold = "";
+    else snap.theme = ui.themeHold;
     paintThemes();
   } else if (snap.theme && snap.theme !== ui.theme) {
     applyTheme(snap.theme);
@@ -828,7 +841,7 @@ async function refresh() {
     if (inflight) return;
     apply(snap);
     setBanner("");
-    finishBoot();
+    markBootReady();
   } catch (_) {
     setBanner("Playlog stopped responding. Keep the Playlog window open.");
   }
@@ -846,6 +859,27 @@ async function mutate(path, opts) {
   } finally {
     inflight -= 1;
   }
+}
+
+function mutateBackground(path, opts) {
+  return mutate(path, opts).catch(() => null);
+}
+
+function privacyValueOn(privacy, key) {
+  if (!privacy) return false;
+  if (key === "showLibrary") return !!privacy[key];
+  return privacy[key] !== false;
+}
+
+function paintPrivacySwitches() {
+  const privacy = Object.assign({}, ui.online.privacy || {}, ui.privacyHold || {});
+  document.querySelectorAll('[data-act="online-privacy"]').forEach((el) => {
+    const key = el.dataset.key;
+    if (!key) return;
+    const on = privacyValueOn(privacy, key);
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-pressed", on ? "true" : "false");
+  });
 }
 
 function toast(message) {
@@ -1514,7 +1548,7 @@ function onlineAuthHtml() {
 function onlineAccountHtml() {
   if (!onlineSignedIn()) return onlineAuthHtml();
   const profile = ui.online.profile || {};
-  const privacy = ui.online.privacy || {};
+  const privacy = Object.assign({}, ui.online.privacy || {}, ui.privacyHold || {});
   const user = ui.online.user || {};
   const sync = ui.online.sync || {};
   const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
@@ -2349,12 +2383,38 @@ function setView(view) {
   // Soft render keeps warm panes (and their loaded cover imgs) across tab switches.
   render(false);
 }
+const BOOT_MIN_MS = 720;
+const BOOT_MAX_MS = 1200;
+
+function markBootReady() {
+  if (ui.bootReady) return;
+  ui.bootReady = true;
+  const elapsed = Date.now() - (ui.bootStartedAt || Date.now());
+  const wait = Math.max(0, BOOT_MIN_MS - elapsed);
+  setTimeout(finishBoot, wait);
+}
+
 function finishBoot() {
   const boot = document.getElementById("boot");
   if (!boot || boot.classList.contains("hide")) return;
   boot.classList.add("hide");
   setTimeout(() => { if (boot.parentNode) boot.remove(); }, 480);
   maybeShowStartupUpdate();
+  scheduleDeferredBootWork();
+}
+
+function scheduleDeferredBootWork() {
+  if (ui.bootDeferred) return;
+  ui.bootDeferred = true;
+  const run = () => {
+    checkUpdate(false, { quiet: false });
+    if (ui.online.token) refreshOnline(false);
+  };
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(run, { timeout: 1800 });
+  } else {
+    setTimeout(run, 280);
+  }
 }
 function closeDrawer() {
   ui.selectedId = null;
@@ -2486,8 +2546,15 @@ async function onClick(event) {
     if (ui.theme === def.id) return;
     applyTheme(def.id);
     ui.themeHold = def.id;
-    try { await mutate("/api/theme", { method: "POST", body: { theme: ui.theme } }); }
-    finally { if (ui.themeHold === def.id) ui.themeHold = ""; }
+    // Local-first: paint now, persist in the background — never wait on the loopback round-trip.
+    mutateBackground("/api/theme", { method: "POST", body: { theme: ui.theme } }).then((snap) => {
+      if (snap && ui.themeHold === def.id) ui.themeHold = "";
+    });
+    if (ui.online.token) {
+      onlineApi("/api/me/preferences", { method: "PATCH", body: { theme: def.id } }).then((data) => {
+        if (data && data.preferences) ui.online.preferences = data.preferences;
+      }).catch(() => {});
+    }
     return;
   }
   if (act === "board") {
@@ -2635,15 +2702,27 @@ async function onClick(event) {
   if (act === "online-privacy") {
     const key = target.dataset.key;
     if (!key || !ui.online.privacy) return;
-    const next = !ui.online.privacy[key];
-    try {
-      const data = await onlineApi("/api/me/privacy", { method: "PATCH", body: { [key]: next } });
+    const prevOn = privacyValueOn(ui.online.privacy, key);
+    const next = !prevOn;
+    ui.online.privacy = Object.assign({}, ui.online.privacy, { [key]: next });
+    ui.privacyHold = Object.assign({}, ui.privacyHold || {}, { [key]: next });
+    paintPrivacySwitches();
+    onlineApi("/api/me/privacy", { method: "PATCH", body: { [key]: next } }).then((data) => {
       ui.online.privacy = data.privacy || Object.assign({}, ui.online.privacy, { [key]: next });
-      render(true);
-      toast("Privacy updated");
-    } catch (error) {
+      if (ui.privacyHold) {
+        delete ui.privacyHold[key];
+        if (!Object.keys(ui.privacyHold).length) ui.privacyHold = null;
+      }
+      paintPrivacySwitches();
+    }).catch((error) => {
+      ui.online.privacy = Object.assign({}, ui.online.privacy, { [key]: prevOn });
+      if (ui.privacyHold) {
+        delete ui.privacyHold[key];
+        if (!Object.keys(ui.privacyHold).length) ui.privacyHold = null;
+      }
+      paintPrivacySwitches();
       toast(error.message || "Could not update privacy");
-    }
+    });
     return;
   }
   if (act === "online-sync") {
@@ -2834,10 +2913,23 @@ async function onClick(event) {
     return;
   }
   if (act === "discord-toggle") {
-    const discord = (ui.snap && ui.snap.discord) || {};
-    const enabled = !discord.enabled;
-    const snap = await mutate("/api/discord", { method: "POST", body: { enabled } });
-    if (snap) toast(enabled ? "Discord presence on" : "Discord presence off");
+    if (!ui.snap) return;
+    const discord = ui.snap.discord || (ui.snap.discord = {});
+    const prev = !!discord.enabled;
+    const enabled = !prev;
+    discord.enabled = enabled;
+    ui.discordHold = enabled;
+    patchLive();
+    mutateBackground("/api/discord", { method: "POST", body: { enabled } }).then((snap) => {
+      if (!snap) {
+        if (ui.snap && ui.snap.discord) ui.snap.discord.enabled = prev;
+        ui.discordHold = null;
+        patchLive();
+        return;
+      }
+      if (ui.discordHold === enabled) ui.discordHold = null;
+      toast(enabled ? "Discord presence on" : "Discord presence off");
+    });
     return;
   }
   if (act === "restart-client") {
@@ -3264,9 +3356,10 @@ loadUi();
 ui.updateDismissed = false;
 ui.updateChecked = false;
 ui.updateChecking = false;
+ui.bootStartedAt = Date.now();
+ui.bootReady = false;
+// Essential local paint first; Online + update check wait until after the splash.
 refresh();
-checkUpdate();
-if (ui.online.token) refreshOnline(true);
-setTimeout(finishBoot, 2200);
+setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(function () { checkUpdate(false, { quiet: true }); }, 10000);
