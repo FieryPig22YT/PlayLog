@@ -28,12 +28,45 @@ function Complete-PlaylogWarmup {
     $script:NeedsWarmup = $false
     try { Repair-Library } catch {}
     try {
+        # Index/import must not wait on Epic OAuth / library API — that runs after first paint.
+        $script:EpicPlaytimeNetworkAllowed = $false
         Build-Index
         Link-InstalledGames
         Import-AccountGames | Out-Null
     } catch {}
-    # Resolve covers for anything still missing after auto-import (non-Steam titles, failed downloads).
-    try { Fill-MissingCovers | Out-Null } catch {}
+    finally {
+        $script:EpicPlaytimeNetworkAllowed = $true
+    }
+    # Cover fan-out and Epic API sync are stepped in the server loop so polls stay responsive.
+    $script:NeedsCoverFill = $true
+    $script:NeedsEpicSync = $true
+}
+
+function Step-PlaylogBackgroundWork {
+    # One small slice per call so /api/snapshot polls are never starved.
+    if ($script:NeedsWarmup -and $script:ServedSnapshot) {
+        try { Complete-PlaylogWarmup } catch {}
+        return
+    }
+    if ($script:NeedsEpicSync) {
+        $script:NeedsEpicSync = $false
+        try {
+            $script:EpicPlaytimeNetworkAllowed = $true
+            Sync-LauncherPlaytime | Out-Null
+            $script:NextPlaytimeSync = (Get-Date).AddMinutes(30)
+        } catch {}
+        return
+    }
+    if ($script:NeedsCoverFill) {
+        try {
+            $result = Fill-MissingCovers -Limit 2 -BudgetMs 1200 -Quick
+            $remaining = 0
+            try { $remaining = [int]$result.remaining } catch { $remaining = 0 }
+            if ($remaining -le 0) { $script:NeedsCoverFill = $false }
+        } catch {
+            $script:NeedsCoverFill = $false
+        }
+    }
 }
 
 if ($args -contains '-server') {

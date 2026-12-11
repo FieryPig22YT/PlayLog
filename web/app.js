@@ -87,6 +87,16 @@ const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 12000;
 const LIBRARY_AUTOSYNC_PERIOD_MS = 5 * 60 * 1000;
 const LIBRARY_AUTOSYNC_RETRY_MS = 45000;
 
+const ONLINE_BOARD_KINDS = [
+  ["hours", "Most hours"],
+  ["top_game", "Most played game"],
+  ["today", "Most played today"],
+  ["week", "Most played this week"],
+  ["achievements", "Most achievements"],
+  ["library", "Biggest library"],
+  ["sessions", "Most sessions"]
+];
+
 let libraryAutosyncTimer = 0;
 let libraryAutosyncPeriodTimer = 0;
 
@@ -467,9 +477,58 @@ function paintOnlineIfVisible(force) {
 function onlineTabParts(tab) {
   const core = ["profile", "privacy", "preferences", "sync", "live"];
   if (tab === "friends") return core.concat(["friends", "ofFriends"]);
-  if (tab === "ranks") return core.concat(["leaderboard", "leaderboards"]);
+  // Ranks: one board per request — never load all 7 snapshot boards on first paint.
+  if (tab === "ranks") return core.concat(["leaderboard"]);
   if (tab === "feed") return core.concat(["feed"]);
   return core;
+}
+
+function mergeOnlineLeaderboard(kind, rows) {
+  const key = kind || ui.onlineBoard || "hours";
+  const list = arr(rows);
+  if (!ui.online.leaderboards || typeof ui.online.leaderboards !== "object") {
+    ui.online.leaderboards = {};
+  }
+  ui.online.leaderboards[key] = list;
+  if (key === (ui.onlineBoard || "hours") || key === "hours") {
+    ui.online.leaderboard = list;
+  }
+}
+
+function ranksBoardLoaded(kind) {
+  const boards = ui.online.leaderboards || {};
+  return Object.prototype.hasOwnProperty.call(boards, kind) && Array.isArray(boards[kind]);
+}
+
+function scheduleRanksPrefetch() {
+  if (!ui.online.token || ui.view !== "online" || ui.onlineTab !== "ranks") return;
+  const missing = ONLINE_BOARD_KINDS
+    .map(([id]) => id)
+    .filter((id) => !ranksBoardLoaded(id) && id !== (ui.onlineBoard || "hours"));
+  if (!missing.length) return;
+  const next = missing[0];
+  setTimeout(() => {
+    if (!ui.online.token || ui.view !== "online" || ui.onlineTab !== "ranks") return;
+    if (ranksBoardLoaded(next)) {
+      scheduleRanksPrefetch();
+      return;
+    }
+    onlineApi(
+      "/api/online/bundle?parts=leaderboard&scope=" + encodeURIComponent(ui.onlineScope || "global") +
+      "&kind=" + encodeURIComponent(next) +
+      "&limit=50"
+    ).then((extra) => {
+      if (!extra) return;
+      const kind = extra.kind || next;
+      mergeOnlineLeaderboard(kind, extra.leaderboard);
+      cacheOnlineState();
+      scheduleRanksPrefetch();
+    }).catch(() => {
+      // Mark empty so we do not hammer a failing board.
+      mergeOnlineLeaderboard(next, []);
+      scheduleRanksPrefetch();
+    });
+  }, 750);
 }
 
 function applyOnlineBundle(data) {
@@ -483,9 +542,11 @@ function applyOnlineBundle(data) {
   if (data.friends !== undefined) ui.online.friends = arr(data.friends);
   if (data.pending !== undefined) ui.online.pending = arr(data.pending);
   if (data.ofFriends !== undefined) ui.online.ofFriends = arr(data.ofFriends);
-  if (data.leaderboard !== undefined) ui.online.leaderboard = arr(data.leaderboard);
   if (data.leaderboards !== undefined && data.leaderboards && typeof data.leaderboards === "object") {
-    ui.online.leaderboards = data.leaderboards;
+    ui.online.leaderboards = Object.assign({}, ui.online.leaderboards || {}, data.leaderboards);
+  }
+  if (data.leaderboard !== undefined) {
+    mergeOnlineLeaderboard(data.kind || ui.onlineBoard || "hours", data.leaderboard);
   }
   if (data.feed !== undefined) ui.online.feed = arr(data.feed);
   if (data.live !== undefined) ui.online.live = arr(data.live);
@@ -624,7 +685,6 @@ async function refreshOnline(force, opts) {
     const query = "/api/online/bundle?parts=" + encodeURIComponent(parts.join(",")) +
       "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
       "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
-      "&kinds=" + encodeURIComponent("hours,top_game,today,week,achievements,library,sessions") +
       "&limit=50";
     const data = await onlineApi(query);
     applyOnlineBundle(data);
@@ -643,6 +703,8 @@ async function refreshOnline(force, opts) {
         }).catch(() => {});
       }, 0);
     }
+    // Soft-prefetch other rank boards one at a time after the visible board paints.
+    if (tab === "ranks") scheduleRanksPrefetch();
     syncLiveActivity(true);
     ensureLibraryAutosyncLoop();
     scheduleLibraryAutosync("online-ready");
@@ -2147,16 +2209,6 @@ function onlineFriendsHtml() {
   </div>`;
 }
 
-const ONLINE_BOARD_KINDS = [
-  ["hours", "Most hours"],
-  ["top_game", "Most played game"],
-  ["today", "Most played today"],
-  ["week", "Most played this week"],
-  ["achievements", "Most achievements"],
-  ["library", "Biggest library"],
-  ["sessions", "Most sessions"]
-];
-
 function onlineBoardRows(kind) {
   const boards = ui.online.leaderboards || {};
   if (boards[kind] && Array.isArray(boards[kind])) return boards[kind];
@@ -3142,6 +3194,8 @@ async function onClick(event) {
   if (act === "online-scope") {
     ui.onlineScope = target.dataset.scope === "friends" ? "friends" : "global";
     saveUi();
+    ui.online.leaderboards = {};
+    ui.online.leaderboard = [];
     if (ui.online.tabLoadedAt) ui.online.tabLoadedAt.ranks = 0;
     refreshOnline(true, { tab: "ranks" });
     render(false);
@@ -3152,14 +3206,14 @@ async function onClick(event) {
     const allowed = ONLINE_BOARD_KINDS.some(([id]) => id === next) ? next : "hours";
     ui.onlineBoard = allowed;
     saveUi();
-    const rows = onlineBoardRows(allowed);
-    if (rows.length) {
+    if (ranksBoardLoaded(allowed)) {
       render(true);
       return;
     }
     if (ui.online.tabLoadedAt) ui.online.tabLoadedAt.ranks = 0;
-    refreshOnline(true, { tab: "ranks" });
-    render(false);
+    refreshOnline(false, { tab: "ranks", revalidate: true, soft: true, background: true });
+    // Still show the empty board chrome immediately; soft fetch fills rows without a busy wipe.
+    render(true);
     return;
   }
   if (act === "online-auth-mode") {

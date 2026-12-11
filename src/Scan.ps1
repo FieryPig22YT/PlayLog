@@ -520,6 +520,9 @@ function Add-SteamGames {
 $script:EpicOAuthBasic = 'MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y='
 $script:EpicPlaytimeCache = $null
 $script:EpicPlaytimeCacheAt = [datetime]::MinValue
+# Boot/index sets this false so first paint is not blocked on Epic OAuth + library API.
+$script:EpicPlaytimeNetworkAllowed = $true
+$script:EpicPlaytimeCacheMinutes = 30
 
 function Get-FortnitePlaytimeMinutes {
     $paths = @(
@@ -606,8 +609,16 @@ function Add-EpicPlaytimeKey {
 }
 
 function Get-EpicApiPlaytimeMinutes {
-    if ($script:EpicPlaytimeCache -and ((Get-Date) - $script:EpicPlaytimeCacheAt).TotalMinutes -lt 5) {
+    $ttl = 30
+    try { if ($script:EpicPlaytimeCacheMinutes) { $ttl = [int]$script:EpicPlaytimeCacheMinutes } } catch { $ttl = 30 }
+    if ($ttl -lt 5) { $ttl = 5 }
+    if ($script:EpicPlaytimeCache -and ((Get-Date) - $script:EpicPlaytimeCacheAt).TotalMinutes -lt $ttl) {
         return $script:EpicPlaytimeCache
+    }
+    # During boot index, skip network and keep whatever we already cached (often empty).
+    if ($script:EpicPlaytimeNetworkAllowed -eq $false) {
+        if ($script:EpicPlaytimeCache) { return $script:EpicPlaytimeCache }
+        return @{}
     }
     $map = @{}
     $session = Get-EpicOAuthSession
@@ -622,7 +633,7 @@ function Get-EpicApiPlaytimeMinutes {
             Authorization = 'Bearer ' + [string]$session.access_token
             'User-Agent' = 'EpicGamesLauncher/16.0.0'
         }
-        $list = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 20
+        $list = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 12
         foreach ($entry in @($list)) {
             if (-not $entry) { continue }
             $artifact = [string]$entry.artifactId
@@ -662,12 +673,22 @@ function Get-EpicApiPlaytimeMinutes {
 
 function Get-EpicPlaytimeMap {
     $map = @{}
-    try {
-        $api = Get-EpicApiPlaytimeMinutes
-        foreach ($key in @($api.Keys)) {
-            try { Add-EpicPlaytimeKey $map ([string]$key) ([int]$api[$key].minutes) } catch {}
-        }
-    } catch {}
+    $allowNetwork = $true
+    try { $allowNetwork = [bool]($script:EpicPlaytimeNetworkAllowed -ne $false) } catch { $allowNetwork = $true }
+    if ($allowNetwork) {
+        try {
+            $api = Get-EpicApiPlaytimeMinutes
+            foreach ($key in @($api.Keys)) {
+                try { Add-EpicPlaytimeKey $map ([string]$key) ([int]$api[$key].minutes) } catch {}
+            }
+        } catch {}
+    } elseif ($script:EpicPlaytimeCache) {
+        try {
+            foreach ($key in @($script:EpicPlaytimeCache.Keys)) {
+                try { Add-EpicPlaytimeKey $map ([string]$key) ([int]$script:EpicPlaytimeCache[$key].minutes) } catch {}
+            }
+        } catch {}
+    }
 
     # Local Fortnite SecondsPlayed is a useful floor when the launcher token is missing/stale.
     $fnMinutes = 0

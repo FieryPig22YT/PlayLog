@@ -399,6 +399,22 @@ function Set-GameField {
     }
 }
 
+function Test-CachedPathExists {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    if (-not $script:PathExistsCache -or -not $script:PathExistsCacheAt -or ((Get-Date) - $script:PathExistsCacheAt).TotalSeconds -gt 90) {
+        $script:PathExistsCache = @{}
+        $script:PathExistsCacheAt = Get-Date
+    }
+    if ($script:PathExistsCache.ContainsKey($Path)) {
+        return [bool]$script:PathExistsCache[$Path]
+    }
+    $exists = $false
+    try { $exists = Test-Path -LiteralPath $Path } catch { $exists = $false }
+    $script:PathExistsCache[$Path] = $exists
+    return $exists
+}
+
 function Format-Game {
     param($Game)
     $exe = ''
@@ -414,7 +430,7 @@ function Format-Game {
     if ($cover.StartsWith('/covers/')) {
         $coverPath = ($cover -split '\?', 2)[0]
         $coverFile = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName($coverPath))
-        if (Test-Path -LiteralPath $coverFile) {
+        if (Test-CachedPathExists $coverFile) {
             try {
                 $stamp = (Get-Item -LiteralPath $coverFile).LastWriteTimeUtc.Ticks
                 $cover = $coverPath + '?v=' + $stamp
@@ -429,6 +445,8 @@ function Format-Game {
     if ($Game.lastPlayed) { $last = [string]$Game.lastPlayed }
     $added = $null
     if ($Game.addedAt) { $added = [string]$Game.addedAt }
+    $exeOk = [bool]($exe -and (Test-CachedPathExists $exe))
+    $installOk = [bool]($install -and (Test-CachedPathExists $install))
     [ordered]@{
         id = [string]$Game.id
         name = [string]$Game.name
@@ -450,9 +468,9 @@ function Format-Game {
         lastPlayed = $last
         addedAt = $added
         goalHours = $goal
-        exeExists = [bool]($exe -and (Test-Path -LiteralPath $exe))
-        installExists = [bool]($install -and (Test-Path -LiteralPath $install))
-        installed = [bool](($exe -and (Test-Path -LiteralPath $exe)) -or ($install -and (Test-Path -LiteralPath $install)) -or ([string]$Game.platform -eq 'manual') -or -not $Game.platform)
+        exeExists = $exeOk
+        installExists = $installOk
+        installed = [bool]($exeOk -or $installOk -or ([string]$Game.platform -eq 'manual') -or -not $Game.platform)
     }
 }
 

@@ -34,11 +34,8 @@ function Start-PlaylogServer {
             }
             $handled = $true
         }
-        # Heavy launcher index/import after first snapshot so boot is not blocked.
-        # Run even after a request — do not wait for an idle gap (polling used to starve this).
-        if ($script:NeedsWarmup -and $script:ServedSnapshot) {
-            try { Complete-PlaylogWarmup } catch {}
-        }
+        # Heavy launcher work after first snapshot — one slice at a time so polls stay snappy.
+        try { Step-PlaylogBackgroundWork } catch {}
         Update-TrackingIfDue
         if (-not $handled -and -not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
     }
@@ -323,7 +320,9 @@ function Invoke-Route {
         # Match launcher totals before any local session can start on the new games.
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         if ($added -gt 0) {
-            try { Fill-MissingCovers | Out-Null } catch {}
+            # Budget a few quick covers now; finish the rest in background slices.
+            try { Fill-MissingCovers -Limit 4 -BudgetMs 2000 -Quick | Out-Null } catch {}
+            $script:NeedsCoverFill = $true
         }
         Save-Store
         Send-Snapshot $Stream 200 @{ added = $added; skipped = $skipped }
@@ -413,7 +412,10 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
-        $result = Fill-MissingCovers
+        $result = Fill-MissingCovers -Limit 12 -BudgetMs 8000
+        try {
+            if ($result -and [int]$result.remaining -gt 0) { $script:NeedsCoverFill = $true }
+        } catch {}
         Send-Snapshot $Stream 200 $result
         return
     }

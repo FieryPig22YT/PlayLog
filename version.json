@@ -1,8 +1,9 @@
 {
-  "version": "1.4.11",
+  "version": "1.4.12",
   "notes": [
-    "Epic hours: import playtime from the Epic Games Launcher account (RememberMe → library playtime API) for all Epic titles, with Fortnite SecondsPlayed as a local floor",
-    "Online Ranks: most hours, most played game, most played today, most played this week, most achievements, biggest library, and most sessions (global or friends)",
-    "Cover fallbacks: if Steam art is missing, try Epic and GOG store art, then Wikipedia/web thumbnails before giving up"
+    "Faster boot: launcher index no longer waits on Epic OAuth; Epic hours and cover fills run in small background slices after first paint",
+    "Online Ranks loads the visible board first and soft-prefetches the rest one at a time (no more fetching all 7 boards up front)",
+    "Cover lookups use shorter timeouts, stop on the first hit, skip Wikipedia during quick fill, and remember misses for 12 hours",
+    "Snapshot path checks and Epic playtime responses are cached so quiet polls stay cheap"
   ]
 }

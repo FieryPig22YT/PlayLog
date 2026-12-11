@@ -267,28 +267,114 @@ async function loadTopGameBoard(
   );
 }
 
-async function loadSnapshotMetricBoard(
+type SyncMetricRow = {
+  userId: string;
+  librarySnapshot: LibraryCloudSnapshot | null;
+  gameCount: number | null;
+  sessionCount: number | null;
+};
+
+async function loadSyncMetricRows(
   selfId: string,
   userFilter: string[] | null,
-  limit: number,
-  metric: "today" | "week" | "achievements" | "library" | "sessions",
+  needSnapshot: boolean,
 ) {
-  const base = db
+  if (needSnapshot) {
+    const base = db
+      .select({
+        userId: syncState.userId,
+        librarySnapshot: syncState.librarySnapshot,
+        gameCount: syncState.gameCount,
+        sessionCount: syncState.sessionCount,
+      })
+      .from(syncState)
+      .leftJoin(privacySettings, eq(privacySettings.userId, syncState.userId))
+      .$dynamic();
+    return (
+      userFilter
+        ? await base.where(
+            and(inArray(syncState.userId, userFilter), privacyOkSync(selfId)),
+          )
+        : await base.where(privacyOkSync(selfId))
+    ) as SyncMetricRow[];
+  }
+
+  // library / sessions boards only need the counters — skip huge snapshot JSON.
+  const lean = db
     .select({
       userId: syncState.userId,
-      librarySnapshot: syncState.librarySnapshot,
       gameCount: syncState.gameCount,
       sessionCount: syncState.sessionCount,
     })
     .from(syncState)
     .leftJoin(privacySettings, eq(privacySettings.userId, syncState.userId))
     .$dynamic();
-
   const rows = userFilter
-    ? await base.where(
+    ? await lean.where(
         and(inArray(syncState.userId, userFilter), privacyOkSync(selfId)),
       )
-    : await base.where(privacyOkSync(selfId));
+    : await lean.where(privacyOkSync(selfId));
+  return rows.map((row) => ({
+    userId: row.userId,
+    librarySnapshot: null as LibraryCloudSnapshot | null,
+    gameCount: row.gameCount,
+    sessionCount: row.sessionCount,
+  }));
+}
+
+function scoreSyncMetric(
+  row: SyncMetricRow,
+  metric: "today" | "week" | "achievements" | "library" | "sessions",
+  since: Date | null,
+) {
+  const snapshot = row.librarySnapshot;
+  let value = 0;
+  let label = "";
+  let detail = "";
+  let totalSeconds: number | undefined;
+  let gameCount: number | undefined;
+
+  if (metric === "today" || metric === "week") {
+    value = sessionSecondsInRange(snapshot, since!);
+    totalSeconds = value;
+    label = formatHoursLabel(value);
+    detail = metric === "today" ? "Played today" : "Played this week";
+  } else if (metric === "achievements") {
+    value = achievementCount(snapshot);
+    label = String(value);
+    detail = value === 1 ? "achievement" : "achievements";
+  } else if (metric === "library") {
+    value = Number(row.gameCount) || snapshot?.games?.length || 0;
+    gameCount = value;
+    label = String(value);
+    detail = value === 1 ? "game" : "games";
+  } else {
+    value = Number(row.sessionCount) || snapshot?.sessions?.length || 0;
+    label = String(value);
+    detail = value === 1 ? "session" : "sessions";
+  }
+
+  return {
+    userId: row.userId,
+    value,
+    label,
+    detail,
+    totalSeconds,
+    gameCount,
+  };
+}
+
+async function loadSnapshotMetricBoard(
+  selfId: string,
+  userFilter: string[] | null,
+  limit: number,
+  metric: "today" | "week" | "achievements" | "library" | "sessions",
+  cachedRows?: SyncMetricRow[] | null,
+) {
+  const needSnapshot =
+    metric === "today" || metric === "week" || metric === "achievements";
+  const rows =
+    cachedRows || (await loadSyncMetricRows(selfId, userFilter, needSnapshot));
 
   const since =
     metric === "today"
@@ -298,43 +384,7 @@ async function loadSnapshotMetricBoard(
         : null;
 
   const scored = rows
-    .map((row) => {
-      const snapshot = row.librarySnapshot;
-      let value = 0;
-      let label = "";
-      let detail = "";
-      let totalSeconds: number | undefined;
-      let gameCount: number | undefined;
-
-      if (metric === "today" || metric === "week") {
-        value = sessionSecondsInRange(snapshot, since!);
-        totalSeconds = value;
-        label = formatHoursLabel(value);
-        detail = metric === "today" ? "Played today" : "Played this week";
-      } else if (metric === "achievements") {
-        value = achievementCount(snapshot);
-        label = String(value);
-        detail = value === 1 ? "achievement" : "achievements";
-      } else if (metric === "library") {
-        value = Number(row.gameCount) || snapshot?.games?.length || 0;
-        gameCount = value;
-        label = String(value);
-        detail = value === 1 ? "game" : "games";
-      } else {
-        value = Number(row.sessionCount) || snapshot?.sessions?.length || 0;
-        label = String(value);
-        detail = value === 1 ? "session" : "sessions";
-      }
-
-      return {
-        userId: row.userId,
-        value,
-        label,
-        detail,
-        totalSeconds,
-        gameCount,
-      };
-    })
+    .map((row) => scoreSyncMetric(row, metric, since))
     .filter((row) => row.value > 0)
     .sort((a, b) => b.value - a.value)
     .slice(0, limit);
@@ -348,12 +398,17 @@ export async function loadLeaderboard(
     kind?: string | null;
     scope?: string | null;
     limit?: number;
+    userFilter?: string[] | null;
+    syncRows?: SyncMetricRow[] | null;
   } = {},
 ) {
   const kind = asKind(options.kind);
   const scope = options.scope === "friends" ? "friends" : "global";
   const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 100);
-  const userFilter = await resolveUserFilter(selfId, scope);
+  const userFilter =
+    options.userFilter !== undefined
+      ? options.userFilter
+      : await resolveUserFilter(selfId, scope);
   if (userFilter && userFilter.length === 0) {
     return { kind, scope, leaderboard: [] as LeaderboardRow[] };
   }
@@ -369,6 +424,7 @@ export async function loadLeaderboard(
       userFilter,
       limit,
       kind,
+      options.syncRows,
     );
   }
 
@@ -392,10 +448,42 @@ export async function loadLeaderboardBundle(
     .map((kind) => asKind(kind))
     .filter((kind, index, list) => list.indexOf(kind) === index);
 
+  const userFilter = await resolveUserFilter(selfId, scope);
+  if (userFilter && userFilter.length === 0) {
+    const empty: Record<string, LeaderboardRow[]> = {};
+    for (const kind of kinds) empty[kind] = [];
+    return {
+      scope,
+      kinds,
+      boards: empty,
+      leaderboard: [] as LeaderboardRow[],
+    };
+  }
+
+  const needsSnapshot = kinds.some(
+    (kind) => kind === "today" || kind === "week" || kind === "achievements",
+  );
+  const needsLean = kinds.some(
+    (kind) => kind === "library" || kind === "sessions",
+  );
+  let syncRows: SyncMetricRow[] | null = null;
+  if (needsSnapshot) {
+    syncRows = await loadSyncMetricRows(selfId, userFilter, true);
+  } else if (needsLean) {
+    syncRows = await loadSyncMetricRows(selfId, userFilter, false);
+  }
+
   const boards: Record<string, LeaderboardRow[]> = {};
   await Promise.all(
     kinds.map(async (kind) => {
-      const result = await loadLeaderboard(selfId, { kind, scope, limit });
+      const result = await loadLeaderboard(selfId, {
+        kind,
+        scope,
+        limit,
+        userFilter,
+        syncRows:
+          kind === "hours" || kind === "top_game" ? null : syncRows,
+      });
       boards[kind] = result.leaderboard;
     }),
   );

@@ -279,7 +279,8 @@ function Update-TrackingIfDue {
     if ((Get-Date) -lt $script:NextPoll) { return }
     $script:NextPoll = (Get-Date).AddSeconds(5)
     if (-not $script:NextPlaytimeSync -or (Get-Date) -ge $script:NextPlaytimeSync) {
-        $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
+        # Steam local cache is cheap; Epic network is cached ~30m inside Get-EpicApiPlaytimeMinutes.
+        $script:NextPlaytimeSync = (Get-Date).AddMinutes(15)
         try { Sync-LauncherPlaytime | Out-Null } catch {}
     }
     try { Update-Tracking } catch {
