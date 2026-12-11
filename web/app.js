@@ -45,7 +45,17 @@ const ui = {
     loadedAt: 0,
     tabLoadedAt: Object.create(null),
     liveSyncedKey: "",
-    liveSyncAt: 0
+    liveSyncAt: 0,
+    libraryCloudFp: "",
+    librarySyncedFp: "",
+    libraryDirty: false,
+    libraryAutosyncInFlight: false,
+    libraryAutosyncPaused: false,
+    libraryAutosyncConflict: false,
+    libraryConflictToasted: false,
+    libraryAutosyncStatus: "",
+    libraryAutosyncError: "",
+    libraryPushRevision: null
   },
   theme: "ink",
   themeHold: "",
@@ -64,6 +74,12 @@ const COVER_WARM_LIMIT = 240;
 const ONLINE_CACHE_MS = 60000;
 const ONLINE_TAB_CACHE_MS = 45000;
 const LIVE_SYNC_MS = 30000;
+const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 12000;
+const LIBRARY_AUTOSYNC_PERIOD_MS = 5 * 60 * 1000;
+const LIBRARY_AUTOSYNC_RETRY_MS = 45000;
+
+let libraryAutosyncTimer = 0;
+let libraryAutosyncPeriodTimer = 0;
 
 const THEMES = [
   { id: "ink", name: "Flow" },
@@ -272,6 +288,18 @@ function clearOnlineSession() {
   ui.online.tabLoadedAt = Object.create(null);
   ui.online.liveSyncedKey = "";
   ui.online.liveSyncAt = 0;
+  ui.online.libraryCloudFp = "";
+  ui.online.librarySyncedFp = "";
+  ui.online.libraryDirty = false;
+  ui.online.libraryAutosyncInFlight = false;
+  ui.online.libraryAutosyncPaused = false;
+  ui.online.libraryAutosyncConflict = false;
+  ui.online.libraryConflictToasted = false;
+  ui.online.libraryAutosyncStatus = "";
+  ui.online.libraryAutosyncError = "";
+  ui.online.libraryPushRevision = null;
+  clearTimeout(libraryAutosyncTimer);
+  libraryAutosyncTimer = 0;
 }
 
 function onlineSignedIn() {
@@ -380,7 +408,16 @@ function applyOnlineBundle(data) {
   if (data.leaderboard !== undefined) ui.online.leaderboard = arr(data.leaderboard);
   if (data.feed !== undefined) ui.online.feed = arr(data.feed);
   if (data.live !== undefined) ui.online.live = arr(data.live);
-  if (data.sync !== undefined) ui.online.sync = data.sync || null;
+  if (data.sync !== undefined) {
+    ui.online.sync = data.sync || null;
+    if (
+      ui.online.libraryPushRevision == null &&
+      data.sync &&
+      data.sync.libraryRevision != null
+    ) {
+      ui.online.libraryPushRevision = String(data.sync.libraryRevision);
+    }
+  }
 }
 
 function liveElapsedLabel(live) {
@@ -497,6 +534,8 @@ async function refreshOnline(force, opts) {
       }).catch(() => {});
     }
     syncLiveActivity(true);
+    ensureLibraryAutosyncLoop();
+    scheduleLibraryAutosync("online-ready");
     return true;
   } catch (error) {
     ui.onlineError = error.message || "Online unavailable";
@@ -668,11 +707,170 @@ async function syncPlaytimeOnline() {
   return data;
 }
 
-async function pushLibraryOnline(force) {
+function quickHash(text) {
+  let hash = 2166136261;
+  const str = String(text || "");
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/** Change detector for cloud library autosync (includes hours/notes/board; buckets live seconds). */
+function cloudLibraryFingerprint(snap) {
+  if (!snap) return "";
+  const trackers = snap.trackers || {};
+  const gamePart = arr(snap.games).map((game) => [
+    game.id,
+    game.name,
+    game.platform || "",
+    game.appId || "",
+    game.status || "",
+    game.favorite ? 1 : 0,
+    game.pinned ? 1 : 0,
+    game.hidden ? 1 : 0,
+    game.rating || 0,
+    Math.floor((Number(game.playtimeSeconds) || 0) / 30),
+    game.lastPlayed || "",
+    game.goalHours == null ? "" : game.goalHours,
+    arr(game.tags).join(","),
+    quickHash(game.notes || ""),
+    sanitizeCoverForCloud(game)
+  ].join("~")).join("|");
+  const sessionPart = arr(snap.sessions).map((session) => [
+    session.id,
+    session.gameId,
+    session.endedAt || "open",
+    Math.floor((Number(session.seconds) || 0) / (session.endedAt ? 60 : 30)),
+    session.source || ""
+  ].join(":")).join(",");
+  const boardPart = ["goals", "missions", "achievements", "records", "counters", "dismissed"].map((key) =>
+    quickHash(JSON.stringify(arr(trackers[key])))
+  ).join(".");
+  return [snap.theme || "", gamePart, sessionPart, boardPart].join("§");
+}
+
+function libraryAutosyncEnabled() {
+  if (!ui.online.token || !ui.online.user) return false;
+  const prefs = ui.online.preferences;
+  if (prefs && prefs.syncEnabled === false) return false;
+  return true;
+}
+
+function libraryAutosyncStatusLabel() {
+  if (!onlineSignedIn()) return "";
+  if (ui.online.preferences && ui.online.preferences.syncEnabled === false) return "Autosync off";
+  if (ui.online.libraryAutosyncConflict) return "Conflict — pull or force push";
+  if (ui.online.libraryAutosyncInFlight || ui.online.libraryAutosyncStatus === "syncing") return "Autosyncing…";
+  if (ui.online.libraryAutosyncStatus === "error") {
+    return ui.online.libraryAutosyncError || "Autosync failed";
+  }
+  if (ui.online.libraryDirty) return "Pending autosync";
+  if (ui.online.lastSyncAt || (ui.online.sync && ui.online.sync.lastSyncedAt)) return "Autosync on";
+  return "Autosync ready";
+}
+
+function ensureLibraryAutosyncLoop() {
+  if (libraryAutosyncPeriodTimer) return;
+  libraryAutosyncPeriodTimer = setInterval(() => {
+    if (!libraryAutosyncEnabled()) return;
+    scheduleLibraryAutosync("period");
+  }, LIBRARY_AUTOSYNC_PERIOD_MS);
+}
+
+function scheduleLibraryAutosync(reason) {
+  if (!libraryAutosyncEnabled()) return;
+  if (ui.online.libraryAutosyncPaused) return;
+  // Stay quiet on conflicts until the user pulls or force-pushes (keeps revision LWW explicit).
+  if (ui.online.libraryAutosyncConflict && reason !== "prefs-on") return;
+  ui.online.libraryDirty = true;
+  clearTimeout(libraryAutosyncTimer);
+  const delay = reason === "period" || reason === "online-ready" || reason === "retry" || reason === "prefs-on"
+    ? (reason === "retry" ? LIBRARY_AUTOSYNC_RETRY_MS : 400)
+    : LIBRARY_AUTOSYNC_DEBOUNCE_MS;
+  libraryAutosyncTimer = setTimeout(() => {
+    runLibraryAutosync(reason || "change");
+  }, delay);
+}
+
+async function runLibraryAutosync(reason) {
+  if (!libraryAutosyncEnabled()) return null;
+  if (ui.online.libraryAutosyncPaused) return null;
+  if (ui.online.libraryAutosyncConflict) return null;
+  if (ui.online.libraryAutosyncInFlight || ui.onlineBusy) {
+    scheduleLibraryAutosync("retry");
+    return null;
+  }
+  const fp = cloudLibraryFingerprint(ui.snap);
+  if (fp && fp === ui.online.librarySyncedFp) {
+    ui.online.libraryDirty = false;
+    return null;
+  }
+
+  ui.online.libraryAutosyncInFlight = true;
+  ui.online.libraryAutosyncStatus = "syncing";
+  paintOnlineIfVisible(false);
+  try {
+    const data = await pushLibraryOnline(false, { quiet: true });
+    ui.online.librarySyncedFp = fp || cloudLibraryFingerprint(ui.snap);
+    ui.online.libraryCloudFp = ui.online.librarySyncedFp;
+    ui.online.libraryDirty = false;
+    ui.online.libraryAutosyncConflict = false;
+    ui.online.libraryConflictToasted = false;
+    ui.online.libraryAutosyncStatus = "ok";
+    ui.online.libraryAutosyncError = "";
+    paintOnlineIfVisible(false);
+    return data;
+  } catch (error) {
+    if (error && error.conflict) {
+      ui.online.libraryAutosyncConflict = true;
+      ui.online.libraryAutosyncStatus = "conflict";
+      ui.online.libraryAutosyncError = "Cloud changed on another device — pull or force push";
+      if (!ui.online.libraryConflictToasted) {
+        ui.online.libraryConflictToasted = true;
+        toast("Cloud library conflict — open Online to pull or force push");
+      }
+    } else {
+      ui.online.libraryAutosyncStatus = "error";
+      ui.online.libraryAutosyncError = (error && error.message) || "Autosync failed";
+      scheduleLibraryAutosync("retry");
+    }
+    paintOnlineIfVisible(false);
+    return null;
+  } finally {
+    ui.online.libraryAutosyncInFlight = false;
+  }
+}
+
+function markLibrarySyncedLocally(syncMeta) {
+  const fp = cloudLibraryFingerprint(ui.snap);
+  ui.online.librarySyncedFp = fp;
+  ui.online.libraryCloudFp = fp;
+  ui.online.libraryDirty = false;
+  ui.online.libraryAutosyncConflict = false;
+  ui.online.libraryConflictToasted = false;
+  ui.online.libraryAutosyncStatus = "ok";
+  ui.online.libraryAutosyncError = "";
+  if (syncMeta && syncMeta.libraryRevision != null) {
+    ui.online.libraryPushRevision = String(syncMeta.libraryRevision);
+  }
+}
+
+function libraryBaseRevision() {
+  if (ui.online.libraryPushRevision != null && ui.online.libraryPushRevision !== "") {
+    return String(ui.online.libraryPushRevision);
+  }
+  if (ui.online.sync && ui.online.sync.libraryRevision != null) {
+    return String(ui.online.sync.libraryRevision);
+  }
+  return "0";
+}
+
+async function pushLibraryOnline(force, opts) {
+  const quiet = !!(opts && opts.quiet);
   const library = await buildLibraryCloudPayload();
-  const baseRevision = ui.online.sync && ui.online.sync.libraryRevision != null
-    ? String(ui.online.sync.libraryRevision)
-    : "0";
+  const baseRevision = libraryBaseRevision();
   try {
     const data = await onlineApi("/api/me/library", {
       method: "PUT",
@@ -686,10 +884,14 @@ async function pushLibraryOnline(force) {
     });
     if (data && data.sync) ui.online.sync = data.sync;
     ui.online.lastSyncAt = new Date().toISOString();
-    await refreshOnline(true);
+    markLibrarySyncedLocally(data && data.sync);
+    if (!quiet) await refreshOnline(true);
+    else paintOnlineIfVisible(false);
     return data;
   } catch (error) {
     if (error && error.status === 409 && error.data) {
+      // Keep display meta from the server, but do not advance libraryPushRevision —
+      // otherwise the next non-force PUT would silently overwrite after a conflict.
       if (error.data.sync) ui.online.sync = error.data.sync;
       error.conflict = true;
     }
@@ -710,19 +912,25 @@ async function pullLibraryOnline() {
     sessions: arr(library.sessions),
     settings: library.settings || {}
   };
-  const snap = await api("/api/restore", { method: "POST", body });
-  apply(snap, true);
-  ui.online.lastSyncAt = new Date().toISOString();
-  await refreshOnline(true);
-  return {
-    sync: data.sync,
-    restore: {
-      added: snap && snap.added != null ? snap.added : 0,
-      updated: snap && snap.updated != null ? snap.updated : 0,
-      sessionsAdded: snap && snap.sessionsAdded != null ? snap.sessionsAdded : 0
-    },
-    snap
-  };
+  ui.online.libraryAutosyncPaused = true;
+  try {
+    const snap = await api("/api/restore", { method: "POST", body });
+    apply(snap, true);
+    ui.online.lastSyncAt = new Date().toISOString();
+    markLibrarySyncedLocally(data.sync);
+    await refreshOnline(true);
+    return {
+      sync: data.sync,
+      restore: {
+        added: snap && snap.added != null ? snap.added : 0,
+        updated: snap && snap.updated != null ? snap.updated : 0,
+        sessionsAdded: snap && snap.sessionsAdded != null ? snap.sessionsAdded : 0
+      },
+      snap
+    };
+  } finally {
+    ui.online.libraryAutosyncPaused = false;
+  }
 }
 
 function themeStats() {
@@ -803,6 +1011,8 @@ function apply(snap, force) {
   snap.sessions = arr(snap.sessions);
   const nextFp = structureFingerprint(snap);
   const sameStructure = !force && nextFp && nextFp === ui.structFp;
+  const cloudFp = cloudLibraryFingerprint(snap);
+  const cloudChanged = !!(cloudFp && cloudFp !== ui.online.libraryCloudFp);
   ui.snap = snap;
   rebuildGameIndex();
   ui.offline = false;
@@ -820,11 +1030,13 @@ function apply(snap, force) {
   } else if (!sameStructure) {
     paintThemes();
   }
+  if (cloudChanged) ui.online.libraryCloudFp = cloudFp;
   if (sameStructure) {
     // Live clocks / week totals only — skip full HTML rebuilds on quiet polls.
     patchLive();
     syncDrawer(false);
     syncLiveActivity(false);
+    if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("hours");
     return;
   }
   ui.structFp = nextFp;
@@ -832,6 +1044,7 @@ function apply(snap, force) {
   warmLibraryCovers();
   render(!!force);
   syncLiveActivity(false);
+  if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("change");
 }
 
 async function refresh() {
@@ -1142,6 +1355,11 @@ function viewKey(viewName) {
       o.lookedUp && o.lookedUp.profile && o.lookedUp.profile.username || "",
       o.lastSyncAt || "",
       o.sync && o.sync.libraryRevision || "",
+      o.preferences && o.preferences.syncEnabled === false ? 0 : 1,
+      o.libraryAutosyncStatus || "",
+      o.libraryAutosyncConflict ? 1 : 0,
+      o.libraryDirty ? 1 : 0,
+      o.libraryAutosyncInFlight ? 1 : 0,
       privacy.showPlaytime ? 1 : 0,
       privacy.showLibrary ? 1 : 0,
       privacy.showActivity ? 1 : 0,
@@ -1584,8 +1802,9 @@ function onlineAccountHtml() {
     </section>
     <section class="panel">
       <h2>Cloud library sync</h2>
-      <p>Push a compact copy of your library (games, hours, sessions, tags, notes, favorites, board items, theme). Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Conflicts use revision last-write-wins (pull first, or force push).</p>
-      <p class="meta">${esc((sync.gameCount != null ? sync.gameCount : "—") + " cloud games")} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"}</p>
+      <p>While signed in, Playlog autosyncs a compact library snapshot (games, hours, sessions, tags, notes, favorites, board items, theme) in the background. Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Conflicts keep revision last-write-wins (pull first, or force push).</p>
+      <button type="button" class="switch${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? " on" : ""}" data-act="online-sync-enabled" aria-pressed="${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? "true" : "false"}"><span>Autosync library to Online</span></button>
+      <p class="meta">${esc((sync.gameCount != null ? sync.gameCount : "—") + " cloud games")} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"} · ${esc(libraryAutosyncStatusLabel())}</p>
       <div class="actions">
         <button type="button" class="primary" data-act="online-library-push" ${ui.onlineBusy ? "disabled" : ""}>Push library</button>
         <button type="button" class="ghost" data-act="online-library-pull" ${ui.onlineBusy ? "disabled" : ""}>Pull library</button>
@@ -2722,6 +2941,33 @@ async function onClick(event) {
       }
       paintPrivacySwitches();
       toast(error.message || "Could not update privacy");
+    });
+    return;
+  }
+  if (act === "online-sync-enabled") {
+    const prefs = ui.online.preferences || {};
+    const prevOn = prefs.syncEnabled !== false;
+    const next = !prevOn;
+    ui.online.preferences = Object.assign({}, prefs, { syncEnabled: next });
+    target.classList.toggle("on", next);
+    target.setAttribute("aria-pressed", next ? "true" : "false");
+    paintOnlineIfVisible(false);
+    onlineApi("/api/me/preferences", { method: "PATCH", body: { syncEnabled: next } }).then((data) => {
+      ui.online.preferences = data.preferences || Object.assign({}, ui.online.preferences, { syncEnabled: next });
+      if (next) {
+        ensureLibraryAutosyncLoop();
+        scheduleLibraryAutosync("prefs-on");
+      } else {
+        clearTimeout(libraryAutosyncTimer);
+        libraryAutosyncTimer = 0;
+        ui.online.libraryDirty = false;
+        ui.online.libraryAutosyncStatus = "";
+      }
+      paintOnlineIfVisible(false);
+    }).catch((error) => {
+      ui.online.preferences = Object.assign({}, ui.online.preferences || {}, { syncEnabled: prevOn });
+      paintOnlineIfVisible(true);
+      toast(error.message || "Could not update autosync");
     });
     return;
   }
