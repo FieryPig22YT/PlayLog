@@ -1,8 +1,8 @@
 {
-  "version": "1.4.15",
+  "version": "1.4.16",
   "notes": [
-    "Fix in-app update badge: async GitHub lookup no longer loses its result when PowerShell enumerates a Hashtable into DictionaryEntry rows",
-    "Force update check falls back to a sync releases/raw probe if the background lookup is stuck or empty",
-    "Update UI keeps the ! badge when a cached newer release is already known mid-check, and coerces PowerShell True/False quirks"
+    "Faster Online API: bound global snapshot leaderboards, lean sync meta (no library JSON), short board/friend caches, live heartbeat write throttle, skip presence on live routes",
+    "Desktop Online UI: lean tab bundle parts, stop of-friends spam, prefetch only cheap rank boards, debounced local cache, AbortController, longer soft caches",
+    "Library autosync paints Account only and runs less often so Friends/Ranks/Feed stay responsive"
   ]
 }

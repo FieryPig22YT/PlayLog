@@ -30,6 +30,13 @@ export function json(
   return NextResponse.json(data, { ...init, headers });
 }
 
+/** Short private CDN/browser hint for authenticated Online GETs. */
+export function privateCacheHeaders(seconds = 15): HeadersInit {
+  return {
+    "Cache-Control": `private, max-age=${seconds}, stale-while-revalidate=${Math.max(seconds * 3, 45)}`,
+  };
+}
+
 export function error(
   message: string,
   status = 400,

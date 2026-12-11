@@ -20,7 +20,7 @@ const putSchema = z.object({
   library: z.unknown(),
 });
 
-const UPSERT_CHUNK = 80;
+const UPSERT_CHUNK = 120;
 
 async function loadSync(userId: string) {
   return db.query.syncState.findFirst({
@@ -209,23 +209,37 @@ export async function PUT(request: Request) {
     );
   }
 
-  await db.insert(activityEvents).values({
-    id: newId("act_"),
-    userId: session.user.id,
-    type: "library_sync",
-    payload: {
-      gameCount: snapshot.games.length,
-      sessionCount: snapshot.sessions.length,
-      revision,
-      playtimeUpserted,
-    },
-  });
+  // Fire-and-forget activity row — do not block the push response on it.
+  void db
+    .insert(activityEvents)
+    .values({
+      id: newId("act_"),
+      userId: session.user.id,
+      type: "library_sync",
+      payload: {
+        gameCount: snapshot.games.length,
+        sessionCount: snapshot.sessions.length,
+        revision,
+        playtimeUpserted,
+      },
+    })
+    .catch(() => {});
 
-  const next = await loadSync(session.user.id);
+  const now = new Date();
   return json(
     {
       ok: true,
-      sync: next ? syncMetaFromState(next) : null,
+      sync: syncMetaFromState({
+        libraryRevision: revision,
+        lastSyncedAt: now,
+        deviceLabel,
+        contentHash,
+        gameCount: snapshot.games.length,
+        sessionCount: snapshot.sessions.length,
+        schemaVersion: 1,
+        hasLibrary: snapshot.games.length > 0,
+        updatedAt: now,
+      }),
       playtimeUpserted,
     },
     {},

@@ -7,6 +7,8 @@ import { activityEvents, liveActivity, privacySettings } from "./schema";
 export const LIVE_STALE_MS = 3 * 60 * 1000;
 /** Only emit one feed event per gameKey within this window. */
 const START_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
+/** Skip rewriting the same live row when a recent heartbeat already landed. */
+const LIVE_WRITE_THROTTLE_MS = 45_000;
 
 export type LivePayload = {
   gameKey: string;
@@ -85,6 +87,25 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
 
   const sameGame = existing && existing.gameKey === input.gameKey;
   const startedAt = sameGame && existing ? existing.startedAt : input.startedAt;
+  const sessionSeconds = Math.max(0, Math.floor(input.sessionSeconds || 0));
+  const now = Date.now();
+
+  // Same game + recent write: skip the UPDATE (desktop ticks clocks from startedAt).
+  if (
+    sameGame &&
+    existing &&
+    isLiveFresh(existing.updatedAt, now) &&
+    now - existing.updatedAt.getTime() < LIVE_WRITE_THROTTLE_MS
+  ) {
+    return publicLiveFields({
+      ...existing,
+      gameName: input.gameName || existing.gameName,
+      steamAppId: input.steamAppId ?? existing.steamAppId,
+      coverUrl: input.coverUrl ?? existing.coverUrl,
+      sessionSeconds,
+    });
+  }
+
   const values = {
     userId,
     gameKey: input.gameKey,
@@ -92,7 +113,7 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
     steamAppId: input.steamAppId ?? null,
     coverUrl: input.coverUrl ?? null,
     startedAt,
-    sessionSeconds: Math.max(0, Math.floor(input.sessionSeconds || 0)),
+    sessionSeconds,
     updatedAt: new Date(),
   };
 
@@ -130,11 +151,15 @@ async function maybeEmitStartedPlaying(
   if (privacy && privacy.showActivity === false) return;
 
   const recent = await db
-    .select()
+    .select({
+      type: activityEvents.type,
+      payload: activityEvents.payload,
+      createdAt: activityEvents.createdAt,
+    })
     .from(activityEvents)
     .where(eq(activityEvents.userId, userId))
     .orderBy(desc(activityEvents.createdAt))
-    .limit(12);
+    .limit(8);
 
   const cutoff = Date.now() - START_EVENT_COOLDOWN_MS;
   const duplicate = recent.some((event) => {

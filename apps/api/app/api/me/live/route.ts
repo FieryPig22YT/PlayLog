@@ -32,14 +32,15 @@ function sanitizeCover(url?: string | null) {
 }
 
 export async function GET(request: Request) {
-  const session = await requireSession(request);
+  const session = await requireSession(request, { skipPresence: true });
   if (!session) return error("Unauthorized", 401, request);
   const live = await getLiveForUser(session.user.id);
   return json({ live }, {}, request);
 }
 
 export async function PUT(request: Request) {
-  const session = await requireSession(request);
+  // Heartbeats are frequent — skip last-seen IP/geo writes on this path.
+  const session = await requireSession(request, { skipPresence: true });
   if (!session) return error("Unauthorized", 401, request);
 
   let body: unknown;
@@ -72,7 +73,7 @@ export async function PUT(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const session = await requireSession(request);
+  const session = await requireSession(request, { skipPresence: true });
   if (!session) return error("Unauthorized", 401, request);
   await clearLive(session.user.id);
   return json({ live: null }, {}, request);
