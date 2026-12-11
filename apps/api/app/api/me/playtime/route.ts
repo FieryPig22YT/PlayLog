@@ -19,7 +19,7 @@ const syncSchema = z.object({
 });
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const games = await db
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const body = syncSchema.safeParse(await request.json());

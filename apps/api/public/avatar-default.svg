@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Default PlayLog avatar">
+  <rect width="128" height="128" rx="32" fill="#17190F"/>
+  <circle cx="64" cy="48" r="22" fill="#DFF25A"/>
+  <path d="M28 108c4-24 18-36 36-36s32 12 36 36" fill="#DFF25A"/>
+  <circle cx="64" cy="48" r="10" fill="#17190F" opacity="0.18"/>
+</svg>

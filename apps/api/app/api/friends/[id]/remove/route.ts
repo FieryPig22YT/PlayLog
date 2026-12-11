@@ -7,7 +7,7 @@ import { requireSession } from "@/lib/session";
 type Params = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, { params }: Params) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const { id } = await params;

@@ -158,12 +158,17 @@ async function api(path, opts = {}) {
 
 async function onlineApi(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
+  if (opts.body !== undefined && !isForm && !opts.rawBody) headers["Content-Type"] = "application/json";
   if (ui.online.token) headers.Authorization = "Bearer " + ui.online.token;
   const res = await fetch(ONLINE_API + path, {
     method: opts.method || "GET",
     headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+    body: opts.body === undefined
+      ? undefined
+      : isForm || opts.rawBody
+        ? opts.body
+        : JSON.stringify(opts.body)
   });
   const text = await res.text();
   let data = null;
@@ -198,12 +203,55 @@ function onlineSignedIn() {
   return !!(ui.online.token && ui.online.user);
 }
 
-function onlineAvatar(user, size) {
-  const name = (user && (user.displayName || user.username || user.name)) || "?";
-  const letter = esc((name || "?").trim().charAt(0).toUpperCase() || "?");
+const DEFAULT_ONLINE_AVATAR = "/avatar-default.svg";
+
+function onlineAvatarUrl(user) {
   const url = user && user.avatarUrl;
-  const img = url ? `<img alt="" src="${esc(url)}" onerror="this.remove()" />` : "";
-  return `<div class="cover${size === "tiny" ? " tiny" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${img}</div>`;
+  return url || DEFAULT_ONLINE_AVATAR;
+}
+
+function onlineAvatar(user, size) {
+  const name = (user && (user.displayName || user.username || user.name)) || "Player";
+  const url = onlineAvatarUrl(user);
+  return `<div class="cover online-avatar${size === "tiny" ? " tiny" : ""}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
+}
+
+function onlineLastSeenLabel(profile) {
+  if (!profile) return "";
+  const parts = [profile.lastSeenCity, profile.lastSeenCountry].filter(Boolean);
+  if (!parts.length && !profile.lastSeenAt) return "";
+  const where = parts.length ? parts.join(", ") : "approximate location unknown";
+  const when = profile.lastSeenAt ? " · " + formatWhen(profile.lastSeenAt) : "";
+  return where + when;
+}
+
+function fileToAvatarDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type || "")) {
+      reject(new Error("Choose an image file"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image"));
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const scale = Math.max(size / img.width, size / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.86));
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function gameKeyFor(game) {
@@ -1065,10 +1113,16 @@ function onlineAccountHtml() {
   const sync = ui.online.sync || {};
   const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
   const last = ui.online.lastSyncAt || sync.lastSyncedAt;
+  const lastSeen = onlineLastSeenLabel(profile);
   return `<div class="online-grid">
     <section class="panel">
-      <div class="online-head">${onlineAvatar(profile, "tiny")}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p></div></div>
+      <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">Last seen ${esc(lastSeen)}</p>` : ""}</div></div>
       ${err}
+      <div class="online-avatar-actions">
+        <input id="online-avatar-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+        <button type="button" class="ghost" data-act="online-avatar-pick" ${ui.onlineBusy ? "disabled" : ""}>Change photo</button>
+        <button type="button" class="ghost" data-act="online-avatar-reset" ${ui.onlineBusy || !profile.avatarUrl ? "disabled" : ""}>Use default</button>
+      </div>
       <label class="field"><span>Username</span><input id="online-username" value="${esc(profile.username || "")}" /></label>
       <label class="field"><span>Display name</span><input id="online-display" value="${esc(profile.displayName || "")}" /></label>
       <label class="field"><span>Bio</span><textarea id="online-bio" rows="3">${esc(profile.bio || "")}</textarea></label>
@@ -1080,12 +1134,13 @@ function onlineAccountHtml() {
     </section>
     <section class="panel">
       <h2>Privacy</h2>
-      <p>Control what friends and leaderboards can see.</p>
+      <p>Control what friends and leaderboards can see. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards.</p>
       ${privacyToggle("showPlaytime", "Show playtime on profile", privacy.showPlaytime !== false)}
       ${privacyToggle("showLibrary", "Show library to friends", !!privacy.showLibrary)}
       ${privacyToggle("showActivity", "Show activity in feed", privacy.showActivity !== false)}
       ${privacyToggle("showOnLeaderboards", "Appear on leaderboards", privacy.showOnLeaderboards !== false)}
       ${privacyToggle("allowFriendRequests", "Allow friend requests", privacy.allowFriendRequests !== false)}
+      ${profile.lastSeenIp ? `<p class="meta">Stored last-seen IP (private): ${esc(profile.lastSeenIp)}</p>` : ""}
     </section>
     <section class="panel">
       <h2>Sync playtime</h2>
@@ -2043,6 +2098,52 @@ async function onClick(event) {
       await refreshOnline(true);
     } catch (error) {
       ui.onlineError = error.message || "Could not save profile";
+      toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-avatar-pick") {
+    const input = document.getElementById("online-avatar-file");
+    if (!input) return;
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      ui.onlineBusy = true;
+      ui.onlineError = "";
+      render(true);
+      try {
+        const dataUrl = await fileToAvatarDataUrl(file);
+        const data = await onlineApi("/api/me/avatar", {
+          method: "POST",
+          body: { dataUrl }
+        });
+        ui.online.profile = data.profile || ui.online.profile;
+        toast("Photo updated");
+      } catch (error) {
+        ui.onlineError = error.message || "Could not update photo";
+        toast(ui.onlineError);
+      } finally {
+        ui.onlineBusy = false;
+        render(true);
+      }
+    };
+    input.click();
+    return;
+  }
+  if (act === "online-avatar-reset") {
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      const data = await onlineApi("/api/me/avatar", { method: "DELETE" });
+      ui.online.profile = data.profile || Object.assign({}, ui.online.profile, { avatarUrl: null });
+      toast("Using default avatar");
+    } catch (error) {
+      ui.onlineError = error.message || "Could not reset photo";
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;

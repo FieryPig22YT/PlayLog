@@ -6,7 +6,7 @@ import { friendships } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const rows = await db

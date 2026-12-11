@@ -3,7 +3,7 @@ import { error, json, options } from "@/lib/http";
 import { requireSession } from "@/lib/session";
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const direct = await listAcceptedFriendIds(session.user.id);

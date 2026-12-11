@@ -80,7 +80,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.3.2</span>
+        <span id="app-version" class="app-version">1.3.3</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -128,14 +128,13 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.3.2</h2>
+  <h2 id="changes-version">1.3.3</h2>
   <ul id="changes-notes">
-    <li>Add Online view for PlayLog Online accounts with bearer sessions</li>
-    <li>Sign in / sign up, edit profile, and privacy toggles from the desktop UI</li>
-    <li>Friends requests, accept/remove, and of-friends suggestions</li>
-    <li>Global and friends playtime leaderboards plus the light activity feed</li>
-    <li>Sync aggregate playtime to the online API without leaving local tracking</li>
-    <li>Poll for updates every 10 seconds so the badge appears without restarting</li>
+    <li>Store last-seen IP and coarse city/country on profiles (private to the account owner)</li>
+    <li>Keep unique usernames on profiles; document what Online stores and who can see it</li>
+    <li>Let players change their Online profile photo, with a humanoid default avatar when blank</li>
+    <li>Add POST/DELETE /api/me/avatar (Vercel Blob when configured, otherwise compact inline images)</li>
+    <li>Show last-seen city/country on the Online Account tab without exposing IP publicly</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

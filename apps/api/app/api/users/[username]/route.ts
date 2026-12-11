@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { listAcceptedFriendIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
+import { publicProfileFields } from "@/lib/presence";
 import {
   playtimeAggregates,
   privacySettings,
@@ -12,7 +13,7 @@ import { requireSession } from "@/lib/session";
 type Params = { params: Promise<{ username: string }> };
 
 export async function GET(request: Request, { params }: Params) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const { username } = await params;
@@ -63,13 +64,7 @@ export async function GET(request: Request, { params }: Params) {
 
   return json(
     {
-      profile: {
-        userId: profile.userId,
-        username: profile.username,
-        displayName: profile.displayName,
-        bio: profile.bio,
-        avatarUrl: profile.avatarUrl,
-      },
+      profile: publicProfileFields(profile),
       relation: isSelf ? "self" : isFriend ? "friend" : "other",
       playtime,
     },

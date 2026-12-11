@@ -93,6 +93,13 @@ export const profiles = pgTable(
     displayName: text("display_name").notNull(),
     bio: text("bio").default("").notNull(),
     avatarUrl: text("avatar_url"),
+    /** Last client IP seen on authenticated requests (account security; not public). */
+    lastSeenIp: text("last_seen_ip"),
+    /** Coarse city from Vercel geo / request headers — not GPS. */
+    lastSeenCity: text("last_seen_city"),
+    /** ISO 3166-1 alpha-2 country from Vercel geo — not GPS. */
+    lastSeenCountry: text("last_seen_country"),
+    lastSeenAt: timestamp("last_seen_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

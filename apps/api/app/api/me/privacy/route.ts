@@ -14,7 +14,7 @@ const patchSchema = z.object({
 });
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
   const privacy = await db.query.privacySettings.findFirst({
     where: eq(privacySettings.userId, session.user.id),
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
   const body = patchSchema.safeParse(await request.json());
   if (!body.success) return error("Invalid body", 400, request, body.error.flatten());

@@ -16,7 +16,7 @@ const bodySchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const body = bodySchema.safeParse(await request.json());

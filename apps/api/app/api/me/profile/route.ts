@@ -2,8 +2,19 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { error, json, options, slugifyUsername } from "@/lib/http";
+import { ownerProfileFields } from "@/lib/presence";
 import { profiles } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
+
+const avatarUrlSchema = z
+  .string()
+  .max(400_000)
+  .refine(
+    (value) =>
+      value.startsWith("data:image/") ||
+      /^https?:\/\//i.test(value),
+    "avatarUrl must be an http(s) or data:image URL",
+  );
 
 const patchSchema = z.object({
   username: z
@@ -14,21 +25,28 @@ const patchSchema = z.object({
     .optional(),
   displayName: z.string().min(1).max(64).optional(),
   bio: z.string().max(280).optional(),
-  avatarUrl: z.string().url().nullable().optional(),
+  avatarUrl: avatarUrlSchema.nullable().optional(),
 });
 
 export async function GET(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const profile = await db.query.profiles.findFirst({
     where: eq(profiles.userId, session.user.id),
   });
-  return json({ profile, user: session.user }, {}, request);
+  return json(
+    {
+      profile: profile ? ownerProfileFields(profile) : null,
+      user: session.user,
+    },
+    {},
+    request,
+  );
 }
 
 export async function PATCH(request: Request) {
-  const session = await requireSession();
+  const session = await requireSession(request);
   if (!session) return error("Unauthorized", 401, request);
 
   const body = patchSchema.safeParse(await request.json());
@@ -61,7 +79,11 @@ export async function PATCH(request: Request) {
   const profile = await db.query.profiles.findFirst({
     where: eq(profiles.userId, session.user.id),
   });
-  return json({ profile }, {}, request);
+  return json(
+    { profile: profile ? ownerProfileFields(profile) : null },
+    {},
+    request,
+  );
 }
 
 export async function OPTIONS(request: Request) {
