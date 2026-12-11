@@ -1,6 +1,8 @@
 {
-  "version": "1.1.8",
+  "version": "1.1.9",
   "notes": [
-    "Search for missing covers adds the first Steam image to every game without one"
+    "Library and sidebar use a stronger game-library look",
+    "Clearer Playlog branding on boot and in the nav",
+    "Cards, covers, and live sessions feel a bit more polished"
   ]
 }
