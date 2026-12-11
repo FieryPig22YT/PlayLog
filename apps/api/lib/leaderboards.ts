@@ -274,13 +274,77 @@ type SyncMetricRow = {
   sessionCount: number | null;
 };
 
+/** Global today/week/achievements must not deserialize every library JSON. */
+const GLOBAL_SNAPSHOT_CANDIDATE_LIMIT = 120;
+
+const boardCache = new Map<
+  string,
+  { at: number; rows: LeaderboardRow[] }
+>();
+const BOARD_CACHE_MS = 20_000;
+
+function boardCacheKey(
+  selfId: string,
+  kind: string,
+  scope: string,
+  limit: number,
+  userFilter: string[] | null,
+) {
+  const filterKey = userFilter ? userFilter.slice().sort().join(",") : "*";
+  return `${selfId}|${kind}|${scope}|${limit}|${filterKey}`;
+}
+
+function readBoardCache(key: string) {
+  const hit = boardCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > BOARD_CACHE_MS) {
+    boardCache.delete(key);
+    return null;
+  }
+  return hit.rows;
+}
+
+function writeBoardCache(key: string, rows: LeaderboardRow[]) {
+  boardCache.set(key, { at: Date.now(), rows });
+  if (boardCache.size > 64) {
+    const oldest = boardCache.keys().next().value;
+    if (oldest) boardCache.delete(oldest);
+  }
+}
+
 async function loadSyncMetricRows(
   selfId: string,
   userFilter: string[] | null,
   needSnapshot: boolean,
 ) {
   if (needSnapshot) {
-    const base = db
+    // Friends scope is small; global must bound how many huge JSON blobs we pull.
+    let ids = userFilter;
+    if (!ids) {
+      const candidates = await db
+        .select({ userId: syncState.userId })
+        .from(syncState)
+        .leftJoin(
+          privacySettings,
+          eq(privacySettings.userId, syncState.userId),
+        )
+        .where(
+          and(
+            privacyOkSync(selfId),
+            sql`${syncState.librarySnapshot} is not null`,
+          ),
+        )
+        .orderBy(
+          desc(sql`coalesce(${syncState.gameCount}, 0)`),
+          desc(syncState.lastSyncedAt),
+        )
+        .limit(GLOBAL_SNAPSHOT_CANDIDATE_LIMIT);
+      ids = candidates.map((row) => row.userId);
+      if (!ids.includes(selfId)) ids = [...ids, selfId];
+    }
+    if (ids.length === 0) return [] as SyncMetricRow[];
+
+    const rows = await db
       .select({
         userId: syncState.userId,
         librarySnapshot: syncState.librarySnapshot,
@@ -289,14 +353,8 @@ async function loadSyncMetricRows(
       })
       .from(syncState)
       .leftJoin(privacySettings, eq(privacySettings.userId, syncState.userId))
-      .$dynamic();
-    return (
-      userFilter
-        ? await base.where(
-            and(inArray(syncState.userId, userFilter), privacyOkSync(selfId)),
-          )
-        : await base.where(privacyOkSync(selfId))
-    ) as SyncMetricRow[];
+      .where(and(inArray(syncState.userId, ids), privacyOkSync(selfId)));
+    return rows as SyncMetricRow[];
   }
 
   // library / sessions boards only need the counters — skip huge snapshot JSON.
@@ -313,7 +371,10 @@ async function loadSyncMetricRows(
     ? await lean.where(
         and(inArray(syncState.userId, userFilter), privacyOkSync(selfId)),
       )
-    : await lean.where(privacyOkSync(selfId));
+    : await lean
+        .where(privacyOkSync(selfId))
+        .orderBy(desc(sql`coalesce(${syncState.gameCount}, 0)`))
+        .limit(Math.max(GLOBAL_SNAPSHOT_CANDIDATE_LIMIT, 200));
   return rows.map((row) => ({
     userId: row.userId,
     librarySnapshot: null as LibraryCloudSnapshot | null,
@@ -413,6 +474,13 @@ export async function loadLeaderboard(
     return { kind, scope, leaderboard: [] as LeaderboardRow[] };
   }
 
+  const cacheKey = boardCacheKey(selfId, kind, scope, limit, userFilter);
+  // Shared syncRows path (multi-board) skips cache so one load still fills many boards.
+  if (!options.syncRows) {
+    const cached = readBoardCache(cacheKey);
+    if (cached) return { kind, scope, leaderboard: cached };
+  }
+
   let leaderboard: LeaderboardRow[] = [];
   if (kind === "hours") {
     leaderboard = await loadHoursBoard(selfId, userFilter, limit);
@@ -428,6 +496,7 @@ export async function loadLeaderboard(
     );
   }
 
+  if (!options.syncRows) writeBoardCache(cacheKey, leaderboard);
   return { kind, scope, leaderboard };
 }
 

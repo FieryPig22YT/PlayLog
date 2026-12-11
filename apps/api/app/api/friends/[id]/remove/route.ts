@@ -1,5 +1,6 @@
 import { and, eq, or } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { invalidateAcceptedFriendIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
 import { friendships } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
@@ -23,6 +24,8 @@ export async function POST(request: Request, { params }: Params) {
   if (!friendship) return error("Friendship not found", 404, request);
 
   await db.delete(friendships).where(eq(friendships.id, id));
+  invalidateAcceptedFriendIds(friendship.requesterId);
+  invalidateAcceptedFriendIds(friendship.addresseeId);
   return json({ ok: true, removed: id }, {}, request);
 }
 

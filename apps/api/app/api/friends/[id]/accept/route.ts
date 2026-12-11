@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { invalidateAcceptedFriendIds } from "@/lib/friends";
 import { error, json, newId, options } from "@/lib/http";
 import { activityEvents, friendships } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
@@ -24,6 +25,9 @@ export async function POST(request: Request, { params }: Params) {
     .update(friendships)
     .set({ status: "accepted" })
     .where(eq(friendships.id, id));
+
+  invalidateAcceptedFriendIds(session.user.id);
+  invalidateAcceptedFriendIds(friendship.requesterId);
 
   await db.insert(activityEvents).values({
     id: newId("act_"),

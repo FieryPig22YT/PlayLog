@@ -82,14 +82,20 @@ const coverWarm = new Map();
 const COVER_WARM_LIMIT = 240;
 const SNAP_CACHE_KEY = "playlog-snap-cache";
 const ONLINE_STATE_KEY = "playlog-online-cache";
-const ONLINE_CACHE_MS = 90000;
-const ONLINE_TAB_CACHE_MS = 60000;
-const ONLINE_STALE_MS = 20000;
-const LIVE_SYNC_MS = 30000;
+const ONLINE_CACHE_MS = 150000;
+const ONLINE_TAB_CACHE_MS = 100000;
+const ONLINE_STALE_MS = 35000;
+const LIVE_SYNC_MS = 45000;
+const ONLINE_OF_FRIENDS_CACHE_MS = 5 * 60 * 1000;
+/** Cheap boards only — never soft-prefetch snapshot-heavy today/week/achievements. */
+const ONLINE_PREFETCH_KINDS = ["hours", "top_game", "library", "sessions"];
 let onlineRefreshQueued = null;
-const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 12000;
-const LIBRARY_AUTOSYNC_PERIOD_MS = 5 * 60 * 1000;
-const LIBRARY_AUTOSYNC_RETRY_MS = 45000;
+let onlineFetchAbort = null;
+let onlineCacheTimer = 0;
+let onlineOfFriendsAt = 0;
+const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 18000;
+const LIBRARY_AUTOSYNC_PERIOD_MS = 8 * 60 * 1000;
+const LIBRARY_AUTOSYNC_RETRY_MS = 60000;
 
 const ONLINE_BOARD_KINDS = [
   ["hours", "Most hours"],
@@ -272,6 +278,7 @@ async function onlineApi(path, opts = {}) {
   const res = await fetch(ONLINE_API + path, {
     method: opts.method || "GET",
     headers,
+    signal: opts.signal,
     body: opts.body === undefined
       ? undefined
       : isForm || opts.rawBody
@@ -324,6 +331,12 @@ function clearOnlineSession() {
   ui.online.libraryAutosyncStatus = "";
   ui.online.libraryAutosyncError = "";
   ui.online.libraryPushRevision = null;
+  onlineOfFriendsAt = 0;
+  if (onlineFetchAbort) {
+    try { onlineFetchAbort.abort(); } catch (_) {}
+    onlineFetchAbort = null;
+  }
+  clearTimeout(onlineCacheTimer);
   clearTimeout(libraryAutosyncTimer);
   libraryAutosyncTimer = 0;
 }
@@ -346,7 +359,7 @@ function onlineAvatar(user, size) {
   return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
 }
 
-function cacheOnlineState() {
+function writeOnlineCacheNow() {
   if (!ui.online.token || !ui.online.user) return;
   try {
     localStorage.setItem(ONLINE_STATE_KEY, JSON.stringify({
@@ -370,6 +383,11 @@ function cacheOnlineState() {
   } catch (_) {
     try { localStorage.removeItem(ONLINE_STATE_KEY); } catch (__) {}
   }
+}
+
+function cacheOnlineState() {
+  clearTimeout(onlineCacheTimer);
+  onlineCacheTimer = setTimeout(writeOnlineCacheNow, 900);
 }
 
 function loadCachedOnlineState() {
@@ -478,13 +496,26 @@ function paintOnlineIfVisible(force) {
   if (ui.view === "online" && !editingText("#view")) render(!!force);
 }
 
-function onlineTabParts(tab) {
-  const core = ["profile", "privacy", "preferences", "sync", "live"];
-  if (tab === "friends") return core.concat(["friends", "ofFriends"]);
+function onlineAccountWarm() {
+  return !!(ui.online.user && ui.online.profile && ui.online.privacy && ui.online.preferences);
+}
+
+function onlineTabParts(tab, opts) {
+  const lean = !!(opts && opts.lean) && onlineAccountWarm() && !(opts && opts.force);
+  // Account core only when cold / Account tab / forced refresh.
+  const core = lean
+    ? (tab === "account" ? ["sync"] : [])
+    : ["profile", "privacy", "preferences", "sync"];
+  if (tab === "friends") {
+    const parts = core.concat(["friends", "live"]);
+    const ofFriendsStale = !onlineOfFriendsAt || (Date.now() - onlineOfFriendsAt > ONLINE_OF_FRIENDS_CACHE_MS);
+    if (ofFriendsStale || !arr(ui.online.ofFriends).length) parts.push("ofFriends");
+    return parts;
+  }
   // Ranks: one board per request — never load all 7 snapshot boards on first paint.
   if (tab === "ranks") return core.concat(["leaderboard"]);
-  if (tab === "feed") return core.concat(["feed"]);
-  return core;
+  if (tab === "feed") return core.concat(["feed", "live"]);
+  return core.length ? core : ["sync"];
 }
 
 function mergeOnlineLeaderboard(kind, rows) {
@@ -506,8 +537,8 @@ function ranksBoardLoaded(kind) {
 
 function scheduleRanksPrefetch() {
   if (!ui.online.token || ui.view !== "online" || ui.onlineTab !== "ranks") return;
-  const missing = ONLINE_BOARD_KINDS
-    .map(([id]) => id)
+  // Only soft-prefetch lean boards; snapshot boards (today/week/achievements) load on click.
+  const missing = ONLINE_PREFETCH_KINDS
     .filter((id) => !ranksBoardLoaded(id) && id !== (ui.onlineBoard || "hours"));
   if (!missing.length) return;
   const next = missing[0];
@@ -532,7 +563,7 @@ function scheduleRanksPrefetch() {
       mergeOnlineLeaderboard(next, []);
       scheduleRanksPrefetch();
     });
-  }, 750);
+  }, 1400);
 }
 
 function applyOnlineBundle(data) {
@@ -645,6 +676,7 @@ async function refreshOnline(force, opts) {
   if (force) {
     ui.online.tabLoadedAt = Object.create(null);
     ui.online.loadedAt = 0;
+    onlineOfFriendsAt = 0;
   }
   const tabAt = (ui.online.tabLoadedAt && ui.online.tabLoadedAt[tab]) || 0;
   const age = tabAt ? Date.now() - tabAt : Infinity;
@@ -684,34 +716,35 @@ async function refreshOnline(force, opts) {
     paintOnlineIfVisible(false);
   }
   ui.onlineError = "";
+  if (onlineFetchAbort) {
+    try { onlineFetchAbort.abort(); } catch (_) {}
+  }
+  onlineFetchAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const signal = onlineFetchAbort && onlineFetchAbort.signal;
   try {
-    const parts = onlineTabParts(tab);
+    const parts = onlineTabParts(tab, { lean: !force && soft, force });
+    if (!parts.length) {
+      ui.onlineBusy = false;
+      return true;
+    }
     const query = "/api/online/bundle?parts=" + encodeURIComponent(parts.join(",")) +
       "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
       "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
       "&limit=50";
-    const data = await onlineApi(query);
+    const data = await onlineApi(query, { signal });
     applyOnlineBundle(data);
+    if (parts.indexOf("ofFriends") >= 0) onlineOfFriendsAt = Date.now();
     ui.online.loadedAt = Date.now();
     if (!ui.online.tabLoadedAt) ui.online.tabLoadedAt = Object.create(null);
     ui.online.tabLoadedAt[tab] = Date.now();
     ui.onlineBusy = false;
     paintOnlineIfVisible(false);
 
-    // Defer of-friends unless Friends tab already asked for it.
-    if (tab !== "friends" && parts.indexOf("ofFriends") < 0) {
-      setTimeout(() => {
-        onlineApi("/api/online/bundle?parts=ofFriends").then((extra) => {
-          applyOnlineBundle(extra);
-          paintOnlineIfVisible(false);
-        }).catch(() => {});
-      }, 0);
-    }
-    // Soft-prefetch other rank boards one at a time after the visible board paints.
+    // Soft-prefetch lean rank boards only after the visible board paints.
     if (tab === "ranks") scheduleRanksPrefetch();
-    syncLiveActivity(true);
+    syncLiveActivity(!!force);
     ensureLibraryAutosyncLoop();
-    scheduleLibraryAutosync("online-ready");
+    if (tab === "account" || force) scheduleLibraryAutosync("online-ready");
     if (onlineRefreshQueued) {
       const next = onlineRefreshQueued;
       onlineRefreshQueued = null;
@@ -726,6 +759,9 @@ async function refreshOnline(force, opts) {
     }
     return true;
   } catch (error) {
+    if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
+      return false;
+    }
     ui.onlineError = error.message || "Online unavailable";
     paintOnlineIfVisible(false);
     return false;
@@ -1001,7 +1037,7 @@ async function runLibraryAutosync(reason) {
 
   ui.online.libraryAutosyncInFlight = true;
   ui.online.libraryAutosyncStatus = "syncing";
-  paintOnlineIfVisible(false);
+  if (ui.view === "online" && ui.onlineTab === "account") paintOnlineIfVisible(false);
   try {
     const data = await pushLibraryOnline(false, { quiet: true });
     ui.online.librarySyncedFp = fp || cloudLibraryFingerprint(ui.snap);
@@ -1011,7 +1047,7 @@ async function runLibraryAutosync(reason) {
     ui.online.libraryConflictToasted = false;
     ui.online.libraryAutosyncStatus = "ok";
     ui.online.libraryAutosyncError = "";
-    paintOnlineIfVisible(false);
+    if (ui.view === "online" && ui.onlineTab === "account") paintOnlineIfVisible(false);
     return data;
   } catch (error) {
     if (error && error.conflict) {
@@ -1027,7 +1063,7 @@ async function runLibraryAutosync(reason) {
       ui.online.libraryAutosyncError = (error && error.message) || "Autosync failed";
       scheduleLibraryAutosync("retry");
     }
-    paintOnlineIfVisible(false);
+    if (ui.view === "online" && ui.onlineTab === "account") paintOnlineIfVisible(false);
     return null;
   } finally {
     ui.online.libraryAutosyncInFlight = false;
@@ -1615,10 +1651,11 @@ function viewKey(viewName) {
       o.lastSyncAt || "",
       o.sync && o.sync.libraryRevision || "",
       o.preferences && o.preferences.syncEnabled === false ? 0 : 1,
-      o.libraryAutosyncStatus || "",
+      // Autosync status only affects Account chrome — keep other Online tabs stable.
+      ui.onlineTab === "account" ? (o.libraryAutosyncStatus || "") : "",
       o.libraryAutosyncConflict ? 1 : 0,
-      o.libraryDirty ? 1 : 0,
-      o.libraryAutosyncInFlight ? 1 : 0,
+      ui.onlineTab === "account" && o.libraryDirty ? 1 : 0,
+      ui.onlineTab === "account" && o.libraryAutosyncInFlight ? 1 : 0,
       privacy.showPlaytime ? 1 : 0,
       privacy.showLibrary ? 1 : 0,
       privacy.showActivity ? 1 : 0,

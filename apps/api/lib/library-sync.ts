@@ -200,21 +200,27 @@ export function syncMetaFromState(state: {
   lastSyncedAt: Date | null;
   deviceLabel: string | null;
   contentHash: string | null;
-  gameCount: number;
-  sessionCount: number;
-  schemaVersion: number;
+  gameCount: number | null;
+  sessionCount: number | null;
+  schemaVersion: number | null;
   librarySnapshot?: LibraryCloudSnapshot | null;
-  updatedAt?: Date;
+  /** When set, skip reading the (possibly omitted) snapshot blob. */
+  hasLibrary?: boolean;
+  updatedAt?: Date | null;
 }) {
+  const hasLibrary =
+    typeof state.hasLibrary === "boolean"
+      ? state.hasLibrary
+      : !!(state.librarySnapshot && Array.isArray(state.librarySnapshot.games));
   return {
     libraryRevision: state.libraryRevision,
     lastSyncedAt: state.lastSyncedAt,
     deviceLabel: state.deviceLabel,
     contentHash: state.contentHash,
-    gameCount: state.gameCount,
-    sessionCount: state.sessionCount,
-    schemaVersion: state.schemaVersion,
-    hasLibrary: !!(state.librarySnapshot && Array.isArray(state.librarySnapshot.games)),
+    gameCount: state.gameCount ?? 0,
+    sessionCount: state.sessionCount ?? 0,
+    schemaVersion: state.schemaVersion ?? 1,
+    hasLibrary,
     updatedAt: state.updatedAt ?? null,
   };
 }

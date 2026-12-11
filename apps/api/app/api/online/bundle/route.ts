@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { desc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   listAcceptedFriendIds,
@@ -6,7 +6,7 @@ import {
   privacyByUserIds,
   profilesByUserIds,
 } from "@/lib/friends";
-import { error, json, options } from "@/lib/http";
+import { error, json, options, privateCacheHeaders } from "@/lib/http";
 import { loadLeaderboard, loadLeaderboardBundle } from "@/lib/leaderboards";
 import { syncMetaFromState } from "@/lib/library-sync";
 import { liveByUserIds } from "@/lib/live";
@@ -106,11 +106,12 @@ async function loadFriendsBundle(userId: string) {
   return {
     friends: enriched.filter((f) => f.status === "accepted"),
     pending: enriched.filter((f) => f.status === "pending"),
+    acceptedIds,
   };
 }
 
-async function loadFeed(userId: string) {
-  const friends = await listAcceptedFriendIds(userId);
+async function loadFeed(userId: string, friendIds?: string[]) {
+  const friends = friendIds || (await listAcceptedFriendIds(userId));
   const userIds = [...friends, userId];
   if (userIds.length === 0) return [];
 
@@ -119,7 +120,7 @@ async function loadFeed(userId: string) {
     .from(activityEvents)
     .where(inArray(activityEvents.userId, userIds))
     .orderBy(desc(activityEvents.createdAt))
-    .limit(50);
+    .limit(40);
 
   const actorIds = Array.from(new Set(events.map((event) => event.userId)));
   const [profileMap, privacyMap] = await Promise.all([
@@ -152,8 +153,8 @@ async function loadFeed(userId: string) {
   return feed;
 }
 
-async function loadLiveStrip(userId: string) {
-  const friends = await listAcceptedFriendIds(userId);
+async function loadLiveStrip(userId: string, friendIds?: string[]) {
+  const friends = friendIds || (await listAcceptedFriendIds(userId));
   const userIds = [...friends, userId];
   const [liveMap, profileMap, privacyMap] = await Promise.all([
     liveByUserIds(userIds),
@@ -202,12 +203,25 @@ export async function GET(request: Request) {
 
   const out: Record<string, unknown> = {};
   const tasks: Array<Promise<void>> = [];
+  const selfId = session.user.id;
+
+  // Share one friendship lookup across friends / feed / live when several are asked.
+  let sharedFriendIds: string[] | null = null;
+  const needFriendIds =
+    parts.has("friends") || parts.has("feed") || parts.has("live");
+  if (needFriendIds && !parts.has("friends")) {
+    tasks.push(
+      (async () => {
+        sharedFriendIds = await listAcceptedFriendIds(selfId);
+      })(),
+    );
+  }
 
   if (parts.has("profile")) {
     tasks.push(
       (async () => {
         const profile = await db.query.profiles.findFirst({
-          where: eq(profiles.userId, session.user.id),
+          where: eq(profiles.userId, selfId),
         });
         out.user = session.user;
         out.profile = profile ? ownerProfileFields(profile) : null;
@@ -221,7 +235,7 @@ export async function GET(request: Request) {
         out.privacy =
           (
             await db.query.privacySettings.findFirst({
-              where: eq(privacySettings.userId, session.user.id),
+              where: eq(privacySettings.userId, selfId),
             })
           ) || null;
       })(),
@@ -234,7 +248,7 @@ export async function GET(request: Request) {
         out.preferences =
           (
             await db.query.preferences.findFirst({
-              where: eq(preferences.userId, session.user.id),
+              where: eq(preferences.userId, selfId),
             })
           ) || null;
       })(),
@@ -244,10 +258,28 @@ export async function GET(request: Request) {
   if (parts.has("sync")) {
     tasks.push(
       (async () => {
-        const sync = await db.query.syncState.findFirst({
-          where: eq(syncState.userId, session.user.id),
-        });
-        out.sync = sync ? syncMetaFromState(sync) : null;
+        // Lean select — never pull library_snapshot JSON just for Account meta.
+        const sync = await db
+          .select({
+            libraryRevision: syncState.libraryRevision,
+            lastSyncedAt: syncState.lastSyncedAt,
+            deviceLabel: syncState.deviceLabel,
+            contentHash: syncState.contentHash,
+            gameCount: syncState.gameCount,
+            sessionCount: syncState.sessionCount,
+            schemaVersion: syncState.schemaVersion,
+            updatedAt: syncState.updatedAt,
+          })
+          .from(syncState)
+          .where(eq(syncState.userId, selfId))
+          .limit(1);
+        const row = sync[0];
+        out.sync = row
+          ? syncMetaFromState({
+              ...row,
+              hasLibrary: !!(row.contentHash || (row.gameCount || 0) > 0),
+            })
+          : null;
       })(),
     );
   }
@@ -255,9 +287,10 @@ export async function GET(request: Request) {
   if (parts.has("friends")) {
     tasks.push(
       (async () => {
-        const friends = await loadFriendsBundle(session.user.id);
+        const friends = await loadFriendsBundle(selfId);
         out.friends = friends.friends;
         out.pending = friends.pending;
+        sharedFriendIds = friends.acceptedIds;
       })(),
     );
   }
@@ -265,7 +298,7 @@ export async function GET(request: Request) {
   if (parts.has("ofFriends")) {
     tasks.push(
       (async () => {
-        out.ofFriends = await ofFriendsSuggestions(session.user.id, 50);
+        out.ofFriends = await ofFriendsSuggestions(selfId, 40);
       })(),
     );
   }
@@ -279,7 +312,7 @@ export async function GET(request: Request) {
           const kinds = rawKinds
             ? rawKinds.split(",").map((part) => part.trim()).filter(Boolean)
             : undefined;
-          const bundle = await loadLeaderboardBundle(session.user.id, {
+          const bundle = await loadLeaderboardBundle(selfId, {
             scope,
             limit,
             kinds,
@@ -290,7 +323,7 @@ export async function GET(request: Request) {
           out.scope = scope;
           out.kind = kind;
         } else {
-          const board = await loadLeaderboard(session.user.id, {
+          const board = await loadLeaderboard(selfId, {
             kind,
             scope,
             limit,
@@ -303,24 +336,27 @@ export async function GET(request: Request) {
     );
   }
 
-  if (parts.has("feed")) {
-    tasks.push(
-      (async () => {
-        out.feed = await loadFeed(session.user.id);
-      })(),
-    );
-  }
-
-  if (parts.has("live")) {
-    tasks.push(
-      (async () => {
-        out.live = await loadLiveStrip(session.user.id);
-      })(),
-    );
-  }
-
   await Promise.all(tasks);
-  return json(out, {}, request);
+
+  // Feed/live after friend ids resolve so they reuse the shared list.
+  const late: Array<Promise<void>> = [];
+  if (parts.has("feed")) {
+    late.push(
+      (async () => {
+        out.feed = await loadFeed(selfId, sharedFriendIds || undefined);
+      })(),
+    );
+  }
+  if (parts.has("live")) {
+    late.push(
+      (async () => {
+        out.live = await loadLiveStrip(selfId, sharedFriendIds || undefined);
+      })(),
+    );
+  }
+  if (late.length) await Promise.all(late);
+
+  return json(out, { headers: privateCacheHeaders(12) }, request);
 }
 
 export async function OPTIONS(request: Request) {

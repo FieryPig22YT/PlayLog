@@ -2,7 +2,16 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "./db";
 import { friendships, privacySettings, profiles } from "./schema";
 
+/** Warm-instance cache so bundle friends/live/feed share one friendship query. */
+const friendIdCache = new Map<string, { at: number; ids: string[] }>();
+const FRIEND_ID_CACHE_MS = 15_000;
+
 export async function listAcceptedFriendIds(userId: string) {
+  const cached = friendIdCache.get(userId);
+  if (cached && Date.now() - cached.at < FRIEND_ID_CACHE_MS) {
+    return cached.ids.slice();
+  }
+
   const rows = await db
     .select({
       requesterId: friendships.requesterId,
@@ -19,9 +28,15 @@ export async function listAcceptedFriendIds(userId: string) {
       ),
     );
 
-  return rows.map((row) =>
+  const ids = rows.map((row) =>
     row.requesterId === userId ? row.addresseeId : row.requesterId,
   );
+  friendIdCache.set(userId, { at: Date.now(), ids });
+  return ids.slice();
+}
+
+export function invalidateAcceptedFriendIds(userId: string) {
+  friendIdCache.delete(userId);
 }
 
 /** Accepted friendships that touch any of the given user ids (one round-trip). */
@@ -64,11 +79,26 @@ export async function profileByUserId(userId: string) {
   });
 }
 
+/** Lean public profile fields — skips private last-seen IP/geo columns. */
+export type PublicProfileRow = {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  bio: string;
+};
+
 export async function profilesByUserIds(userIds: string[]) {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
-  if (unique.length === 0) return new Map<string, typeof profiles.$inferSelect>();
+  if (unique.length === 0) return new Map<string, PublicProfileRow>();
   const rows = await db
-    .select()
+    .select({
+      userId: profiles.userId,
+      username: profiles.username,
+      displayName: profiles.displayName,
+      avatarUrl: profiles.avatarUrl,
+      bio: profiles.bio,
+    })
     .from(profiles)
     .where(inArray(profiles.userId, unique));
   return new Map(rows.map((row) => [row.userId, row]));
