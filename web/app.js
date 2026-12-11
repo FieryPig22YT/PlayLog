@@ -588,7 +588,7 @@ function cardHtml(game) {
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
   return `<article class="card${live ? " is-live" : ""}" data-game="${esc(game.id)}">
     <button type="button" class="card" data-act="open" data-id="${esc(game.id)}">
-      ${coverHtml(game.name, game.cover)}
+      <div class="cover-frame">${coverHtml(game.name, game.cover)}</div>
       <div class="card-body">
         <h3>${esc(game.name)}</h3>
         <div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.pinned ? `<span>Pinned</span>` : ""}${notInstalled(game) ? `<span>Not installed</span>` : ""}</div>
@@ -603,7 +603,7 @@ function cardHtml(game) {
 }
 function miniHtml(game) {
   return `<button type="button" class="mini" data-act="open" data-id="${esc(game.id)}">
-    ${coverHtml(game.name, game.cover)}
+    <div class="cover-frame">${coverHtml(game.name, game.cover)}</div>
     <div class="mini-body"><h3>${esc(game.name)}</h3><div class="meta">${esc(formatHours(game.playtimeSeconds))} · ${esc(formatWhen(game.lastPlayed))}</div></div>
   </button>`;
 }
@@ -1195,10 +1195,10 @@ function boardHtml() {
 function updateChrome() {
   const titles = {
     library: ["Library", "Your games"],
-    board: ["Board", "Records and goals"],
-    activity: ["Activity", "What you've played"],
-    add: ["Add", "Add a game"],
-    settings: ["Settings", "Discord and covers"]
+    board: ["Board", "Records & goals"],
+    activity: ["Activity", "Recent sessions"],
+    add: ["Add", "Grow the library"],
+    settings: ["Settings", "Presence & covers"]
   };
   document.getElementById("kicker").textContent = titles[ui.view][0];
   document.getElementById("title").textContent = titles[ui.view][1];
