@@ -87,6 +87,8 @@ function sanitizeGame(raw: Record<string, unknown>) {
     exeNames: asTags(raw.exeNames).slice(0, 16),
     launchUrl: asString(raw.launchUrl, 512),
     cover: sanitizeCover(raw.cover, platform, appId),
+    hasCover: asBool(raw.hasCover),
+    coverSkip: asBool(raw.coverSkip),
     status: asString(raw.status, 32) || "backlog",
     rating: asInt(raw.rating, 0, 5),
     notes,

@@ -890,6 +890,8 @@ function sanitizeGameForCloud(game) {
     exeNames: arr(game.exeNames).map((name) => String(name).slice(0, 48)).filter(Boolean).slice(0, 16),
     launchUrl: String(game.launchUrl || "").slice(0, 512),
     cover: sanitizeCoverForCloud(game),
+    hasCover: !!game.hasCover,
+    coverSkip: !!game.coverSkip,
     status: String(game.status || "backlog").slice(0, 32),
     rating: Math.max(0, Math.min(5, Math.floor(Number(game.rating) || 0))),
     notes: String(game.notes == null ? "" : game.notes).slice(0, 8000),
@@ -2233,7 +2235,7 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Open a game to search for a different cover if the saved one is wrong.</p>
+      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Titles with no match are left blank instead of searched again.</p>
       <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
     <section class="panel">

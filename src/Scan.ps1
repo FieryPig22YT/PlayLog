@@ -1657,6 +1657,8 @@ function New-GameFromCandidate {
         installDir = [string]$candidate.installDir
         launchUrl = [string]$candidate.launchUrl
         cover = $cover
+        hasCover = [bool]($cover -and (([string]$cover).StartsWith('/covers/') -or ([string]$cover).StartsWith('https://')))
+        coverSkip = $false
         status = $Status
         rating = 0
         notes = ''
@@ -1739,6 +1741,9 @@ function Repair-Library {
         }
         $game.tags = @(Convert-StringArray $game.tags)
         $game.exeNames = @(Convert-StringArray $game.exeNames)
+        try {
+            if (Sync-GameCoverFlags $game) { $changed = $true }
+        } catch {}
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
             $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true

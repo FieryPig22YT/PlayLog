@@ -550,6 +550,8 @@ function Format-Game {
         installDir = $install
         launchUrl = $(if ($Game.launchUrl) { [string]$Game.launchUrl } else { '' })
         cover = $cover
+        hasCover = [bool]($(try { $Game.hasCover } catch { $false }))
+        coverSkip = [bool]($(try { $Game.coverSkip } catch { $false }))
         status = $(if ($Game.status) { [string]$Game.status } else { 'backlog' })
         rating = $(if ($Game.rating) { [int]$Game.rating } else { 0 })
         notes = $(if ($null -ne $Game.notes) { [string]$Game.notes } else { '' })
@@ -1076,12 +1078,22 @@ function Merge-LocalGameFields {
             Set-NoteProperty $Keeper $name $extra
         }
     }
-    foreach ($flag in @('favorite', 'pinned', 'hidden')) {
+    foreach ($flag in @('favorite', 'pinned', 'hidden', 'hasCover')) {
         $left = $false
         $right = $false
         try { if ($Keeper.$flag) { $left = [bool]$Keeper.$flag } } catch { $left = $false }
         try { if ($Donor.$flag) { $right = [bool]$Donor.$flag } } catch { $right = $false }
         if ($left -or $right) { Set-NoteProperty $Keeper $flag $true }
+    }
+    $keeperSkip = $false
+    $donorSkip = $false
+    try { if ($Keeper.coverSkip) { $keeperSkip = [bool]$Keeper.coverSkip } } catch { $keeperSkip = $false }
+    try { if ($Donor.coverSkip) { $donorSkip = [bool]$Donor.coverSkip } } catch { $donorSkip = $false }
+    if (-not $Keeper.cover -and -not $Keeper.hasCover -and ($keeperSkip -or $donorSkip)) {
+        Set-NoteProperty $Keeper 'coverSkip' $true
+        Set-NoteProperty $Keeper 'hasCover' $false
+    } elseif ($Keeper.hasCover) {
+        Set-NoteProperty $Keeper 'coverSkip' $false
     }
     $leftLast = $null
     $rightLast = $null

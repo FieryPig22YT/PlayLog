@@ -495,11 +495,13 @@ function Invoke-Route {
         $result = Fill-MissingCovers -Limit 12 -BudgetMs 8000
         try {
             $left = 0
-            if ($result -and $null -ne $result.unresolved) { $left = [int]$result.unresolved }
-            elseif ($result) { $left = [int]$result.remaining }
+            if ($result) { $left = [int]$result.remaining }
             if ($left -gt 0) {
                 $script:NeedsCoverFill = $true
                 $script:CoverFillFullPass = $true
+            } else {
+                $script:NeedsCoverFill = $false
+                $script:CoverFillFullPass = $false
             }
         } catch {}
         Send-Snapshot $Stream 200 $result
@@ -633,7 +635,10 @@ function Invoke-Route {
         $source = ''
         if ($Request.Body -and $Request.Body.path) { $source = [string]$Request.Body.path }
         if (-not $source) { $source = Show-PickDialog 'file' 'Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif' 'Select cover art' }
-        if ($source) { $game.cover = Import-LocalCover $source $id }
+        if ($source) {
+            $game.cover = Import-LocalCover $source $id
+            if ($game.cover) { Mark-GameHasCover $game }
+        }
         Save-Store
         Send-Snapshot $Stream
         return
@@ -684,7 +689,14 @@ function Update-GameFields {
             'appId' { $game.appId = [string]$prop.Value }
             'exePath' { $game.exePath = [string]$prop.Value }
             'installDir' { $game.installDir = [string]$prop.Value }
-            'cover' { $game.cover = [string]$prop.Value }
+            'cover' {
+                $game.cover = [string]$prop.Value
+                if ($game.cover) { Mark-GameHasCover $game }
+                else {
+                    Set-GameCoverFlag $game 'hasCover' $false
+                    Set-GameCoverFlag $game 'coverSkip' $false
+                }
+            }
             'goalHours' {
                 if ($null -eq $prop.Value -or [string]$prop.Value -eq '') { $game.goalHours = $null }
                 else { $game.goalHours = [double]$prop.Value }
@@ -767,6 +779,12 @@ function Merge-CloudGameFields {
             Set-NoteProperty $Local 'cover' $remoteCover
         }
     }
+    foreach ($flag in @('hasCover', 'coverSkip')) {
+        if ($Remote.PSObject.Properties[$flag]) {
+            Set-NoteProperty $Local $flag ([bool]$Remote.$flag)
+        }
+    }
+    try { [void](Sync-GameCoverFlags $Local) } catch {}
     if (-not $Local.exePath) { Set-NoteProperty $Local 'exePath' '' }
     if (-not $Local.installDir) { Set-NoteProperty $Local 'installDir' '' }
 }

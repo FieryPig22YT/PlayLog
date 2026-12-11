@@ -96,18 +96,16 @@ function Step-PlaylogBackgroundWork {
                 $result = Fill-MissingCovers -Limit 1 -BudgetMs 2500
             }
             $remaining = 0
-            $unresolved = 0
             try { $remaining = [int]$result.remaining } catch { $remaining = 0 }
-            try { $unresolved = [int]$result.unresolved } catch { $unresolved = $remaining }
-            if ($unresolved -le 0) {
-                $script:NeedsCoverFill = $false
-                $script:CoverFillFullPass = $false
-            } elseif ($quick -and $remaining -le 0) {
-                # Cheap Steam/Epic/GOG/alias pass finished; Wikipedia/Commons still needed.
-                $script:CoverFillFullPass = $true
-            } elseif (-not $quick -and $remaining -le 0) {
-                $script:NeedsCoverFill = $false
-                $script:CoverFillFullPass = $false
+            # remaining is titles still eligible for search. Skipped/unmatched games do not keep the queue alive.
+            if ($remaining -le 0) {
+                if ($quick) {
+                    # Cheap Steam/Epic/GOG/alias pass finished; Wikipedia/Commons still needed once.
+                    $script:CoverFillFullPass = $true
+                } else {
+                    $script:NeedsCoverFill = $false
+                    $script:CoverFillFullPass = $false
+                }
             }
         } catch {
             if (-not $script:CoverFillFullPass) { $script:CoverFillFullPass = $true }
