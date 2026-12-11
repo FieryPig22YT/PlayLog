@@ -1,8 +1,8 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "notes": [
-    "Opening Playlog while a game is already running seeds the live session clock from the Windows process start time, so elapsed shows the real session (for example ~2h) instead of 0",
-    "Lifetime hours still follow the launcher baseline plus only the time Playlog itself tracks after attach — the process-uptime seed is for the active session clock, not a double-count",
-    "Session Activity keeps the full process-based length; Steam overlap folding only trims Playlog-credited time"
+    "Playlog.exe shows the Playlog mark again in Explorer and shortcuts — the ApplicationIcon from playlog.ico is embedded in the WinForms build",
+    "Added PlaylogApp.csproj (ApplicationIcon), AssemblyInfo, and Build-Playlog.ps1 so future rebuilds keep the icon",
+    "File and product version metadata on the desktop host now report 1.4.5"
   ]
 }
