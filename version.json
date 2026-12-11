@@ -1,9 +1,8 @@
 {
-  "version": "1.4.7",
+  "version": "1.4.8",
   "notes": [
-    "Faster UI refreshes: Online paints from a local cache, soft-revalidates in the background, and skips busy spinners when data is already on screen",
-    "Friend add/accept/remove updates the list immediately (optimistic) while the server catches up",
-    "Online live clocks tick in place without rebuilding the whole Friends/Feed view",
-    "Bigger Friends cards: large avatars, Playing/Offline status, synced playtime hours, and a prominent live-game block with cover art"
+    "Discord Rich Presence elapsed time now matches the in-app session clock",
+    "Presence timestamps.start uses the open auto session startedAt (including mid-session process CreationDate seeding)",
+    "If the session start is corrected after attach, Discord presence is refreshed so the timer stays in sync"
   ]
 }

@@ -130,6 +130,34 @@ function Send-DiscordActivity {
     try { Read-DiscordFrame $script:DiscordPipe | Out-Null } catch {}
 }
 
+function Get-DiscordSessionStartUnix {
+    param([string]$GameId)
+    if (-not $GameId) { return [int64]0 }
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -ne $GameId) { continue }
+        if ([string]$session.source -ne 'auto') { continue }
+        if ($session.endedAt) { continue }
+        if (-not $session.startedAt) { break }
+        try {
+            $parsed = [DateTimeOffset]::Parse(
+                [string]$session.startedAt,
+                [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind
+            )
+            return [int64]$parsed.ToUnixTimeSeconds()
+        } catch {
+            try {
+                $dt = [datetime]$session.startedAt
+                if ($dt.Kind -eq [System.DateTimeKind]::Unspecified) {
+                    $dt = [datetime]::SpecifyKind($dt, [System.DateTimeKind]::Local)
+                }
+                return [int64]([DateTimeOffset]$dt.ToUniversalTime()).ToUnixTimeSeconds()
+            } catch { break }
+        }
+    }
+    return [int64]0
+}
+
 function Sync-DiscordPresence {
     $config = Get-DiscordConfig
     if (-not $config.enabled -or $config.clientId -notmatch '^\d{15,22}$') {
@@ -154,12 +182,22 @@ function Sync-DiscordPresence {
     $gameId = ''
     if ($game) { $gameId = [string]$game.id }
 
+    # Prefer the open auto session start (process-seeded mid-session) so Discord elapsed matches the in-app live clock.
+    $sessionStart = Get-DiscordSessionStartUnix $gameId
     if (-not $gameId) {
         $script:DiscordOpenedGameId = ''
         $script:DiscordOpenedAt = 0
-    } elseif ([string]$script:DiscordOpenedGameId -ne $gameId) {
-        $script:DiscordOpenedGameId = $gameId
-        $script:DiscordOpenedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    } else {
+        if ($sessionStart -le 0) {
+            $sessionStart = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        }
+        if ([string]$script:DiscordOpenedGameId -ne $gameId) {
+            $script:DiscordOpenedGameId = $gameId
+            $script:DiscordOpenedAt = $sessionStart
+        } elseif ([int64]$script:DiscordOpenedAt -ne [int64]$sessionStart) {
+            $script:DiscordOpenedAt = $sessionStart
+            $script:DiscordShownId = ''
+        }
     }
 
     if ($gameId -eq $script:DiscordShownId -and $script:DiscordConnected) { return }
