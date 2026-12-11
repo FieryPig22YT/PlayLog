@@ -1,8 +1,8 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "notes": [
-    "Playtime order fixed: on detect/session start, launcher (Steam) totals are matched first as the baseline, then Playlog’s own timer accumulates on top",
-    "First Steam import no longer wipes local session time against the full launcher total; only later launcher growth folds ended overlap",
-    "Adding games seeds launcher hours immediately, and live open sessions are protected from mid-play catch-up folds"
+    "Faster open: tracker port comes up on a quick store load, launcher index/import waits until after the first snapshot, and the host starts the tracker while WebView2 boots",
+    "First paint uses a cached local library snapshot so the UI appears before the live API answers; Online sync stays deferred until after the splash",
+    "Polished exit animation when quitting from the tray — glass lockup farewell, then the host fades out"
   ]
 }

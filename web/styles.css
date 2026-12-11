@@ -511,6 +511,101 @@ img { max-width: 100%; }
 @keyframes boot-out {
   to { opacity: 0; visibility: hidden; transform: scale(1.02); }
 }
+.exit {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  background:
+    radial-gradient(520px 320px at 42% 40%, color-mix(in srgb, var(--glow) 80%, transparent), transparent 62%),
+    radial-gradient(480px 300px at 62% 48%, color-mix(in srgb, var(--glow-2) 70%, transparent), transparent 64%),
+    var(--bg);
+}
+.exit.show {
+  pointer-events: auto;
+  animation: exit-veil 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.exit-flow {
+  position: absolute;
+  inset: -20%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 30% 40%, color-mix(in srgb, var(--lime) 28%, transparent), transparent 42%),
+    radial-gradient(circle at 70% 55%, color-mix(in srgb, var(--pink) 22%, transparent), transparent 46%);
+  filter: blur(28px);
+  opacity: 0.85;
+  animation: boot-flow 7s ease-in-out infinite alternate;
+}
+.exit-glass {
+  position: relative;
+  z-index: 1;
+  padding: 34px 40px 30px;
+  border-radius: 28px;
+  text-align: center;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transform: translateY(14px) scale(0.96);
+  opacity: 0;
+}
+.exit.show .exit-glass {
+  animation: exit-lockup 0.5s 0.04s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.exit-lockup {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.exit-mark {
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--lime) 16%, transparent);
+}
+.exit-mark img { width: 34px; height: 34px; }
+.exit-lockup strong {
+  font-family: var(--display);
+  font-size: 34px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.exit-lockup em {
+  font-style: normal;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 12px;
+}
+body.exiting #shell,
+body.exiting #nowbar,
+body.exiting #drawer,
+body.exiting #backdrop,
+body.exiting #toast,
+body.exiting #update,
+body.exiting #changes {
+  animation: exit-shell 0.42s ease forwards;
+  pointer-events: none;
+}
+@keyframes exit-veil {
+  from { opacity: 0; visibility: hidden; }
+  to { opacity: 1; visibility: visible; }
+}
+@keyframes exit-lockup {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes exit-shell {
+  to { opacity: 0; transform: scale(0.985) translateY(8px); filter: blur(2px); }
+}
 @keyframes rise {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: none; }
@@ -1699,6 +1794,27 @@ body.has-now #toast { bottom: 84px; }
     opacity: 0.75;
     transform: none;
     box-shadow: none;
+  }
+  .exit,
+  .exit.show,
+  .exit-flow,
+  .exit-glass,
+  body.exiting #shell,
+  body.exiting #nowbar,
+  body.exiting #drawer,
+  body.exiting #backdrop,
+  body.exiting #toast,
+  body.exiting #update,
+  body.exiting #changes {
+    animation: none !important;
+  }
+  .exit.show {
+    opacity: 1;
+    visibility: visible;
+  }
+  .exit.show .exit-glass {
+    opacity: 1;
+    transform: none;
   }
 }
 

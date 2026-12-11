@@ -33,6 +33,10 @@ function Start-PlaylogServer {
             }
             continue
         }
+        # Heavy launcher index/import after first snapshot so boot is not blocked.
+        if ($script:NeedsWarmup -and $script:ServedSnapshot) {
+            try { Complete-PlaylogWarmup } catch {}
+        }
         Update-TrackingIfDue
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
     }
@@ -158,6 +162,7 @@ function Send-Json {
 
 function Send-Snapshot {
     param($Stream, [int]$Status = 200, $Extra)
+    $script:ServedSnapshot = $true
     if ($Extra) {
         $snap = Get-SnapshotObject
         foreach ($key in @($Extra.Keys)) { $snap[$key] = $Extra[$key] }

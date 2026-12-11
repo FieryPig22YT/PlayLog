@@ -67,11 +67,14 @@ const ui = {
   gameIndex: Object.create(null),
   bootStartedAt: 0,
   bootReady: false,
+  bootDeferred: false,
+  exiting: false,
   liveAnchorAt: 0
 };
 
 const coverWarm = new Map();
 const COVER_WARM_LIMIT = 240;
+const SNAP_CACHE_KEY = "playlog-snap-cache";
 const ONLINE_CACHE_MS = 60000;
 const ONLINE_TAB_CACHE_MS = 45000;
 const LIVE_SYNC_MS = 30000;
@@ -1006,6 +1009,25 @@ function applyTheme(name) {
 }
 applyTheme(localStorage.getItem("playlog-theme") || "ink");
 
+function cacheSnapshot(snap) {
+  if (!snap || !snap.games) return;
+  try {
+    localStorage.setItem(SNAP_CACHE_KEY, JSON.stringify({ at: Date.now(), snap }));
+  } catch (_) {
+    try { localStorage.removeItem(SNAP_CACHE_KEY); } catch (__) {}
+  }
+}
+
+function loadCachedSnapshot() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SNAP_CACHE_KEY) || "null");
+    if (!raw || !raw.snap || !Array.isArray(raw.snap.games)) return null;
+    return raw.snap;
+  } catch (_) {
+    return null;
+  }
+}
+
 function apply(snap, force) {
   if (!snap || !snap.games) return;
   snap.games = arr(snap.games).map((game) => ({ ...game, tags: arr(game.tags), exeNames: arr(game.exeNames) }));
@@ -1058,6 +1080,7 @@ function apply(snap, force) {
     syncDrawer(false);
     syncLiveActivity(false);
     if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("hours");
+    cacheSnapshot(snap);
     return;
   }
   ui.structFp = nextFp;
@@ -1066,18 +1089,19 @@ function apply(snap, force) {
   render(!!force);
   syncLiveActivity(false);
   if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("change");
+  cacheSnapshot(snap);
 }
 
 async function refresh() {
-  if (inflight) return;
+  if (inflight || ui.exiting) return;
   try {
     const snap = await api("/api/snapshot");
-    if (inflight) return;
+    if (inflight || ui.exiting) return;
     apply(snap);
     setBanner("");
     markBootReady();
   } catch (_) {
-    setBanner("Playlog stopped responding. Keep the Playlog window open.");
+    if (!ui.snap) setBanner("Playlog stopped responding. Keep the Playlog window open.");
   }
 }
 
@@ -2645,8 +2669,9 @@ function setView(view) {
   // Soft render keeps warm panes (and their loaded cover imgs) across tab switches.
   render(false);
 }
-const BOOT_MIN_MS = 720;
-const BOOT_MAX_MS = 1200;
+const BOOT_MIN_MS = 360;
+const BOOT_MAX_MS = 900;
+const EXIT_MS = 520;
 
 function markBootReady() {
   if (ui.bootReady) return;
@@ -2660,7 +2685,7 @@ function finishBoot() {
   const boot = document.getElementById("boot");
   if (!boot || boot.classList.contains("hide")) return;
   boot.classList.add("hide");
-  setTimeout(() => { if (boot.parentNode) boot.remove(); }, 480);
+  setTimeout(() => { if (boot.parentNode) boot.remove(); }, 420);
   maybeShowStartupUpdate();
   scheduleDeferredBootWork();
 }
@@ -2669,15 +2694,50 @@ function scheduleDeferredBootWork() {
   if (ui.bootDeferred) return;
   ui.bootDeferred = true;
   const run = () => {
+    if (ui.exiting) return;
     checkUpdate(false, { quiet: false });
     if (ui.online.token) refreshOnline(false);
   };
   if (typeof requestIdleCallback === "function") {
-    requestIdleCallback(run, { timeout: 1800 });
+    requestIdleCallback(run, { timeout: 2200 });
   } else {
-    setTimeout(run, 280);
+    setTimeout(run, 420);
   }
 }
+
+function ensureExitLayer() {
+  let layer = document.getElementById("exit");
+  if (layer) return layer;
+  layer = document.createElement("div");
+  layer.id = "exit";
+  layer.className = "exit";
+  layer.setAttribute("role", "status");
+  layer.setAttribute("aria-live", "polite");
+  layer.setAttribute("aria-label", "Closing Playlog");
+  layer.innerHTML = [
+    '<div class="exit-flow" aria-hidden="true"></div>',
+    '<div class="exit-glass">',
+    '<div class="exit-lockup">',
+    '<span class="exit-mark"><img src="/favicon.svg" alt="" /></span>',
+    "<strong>Playlog</strong>",
+    "<em>See you next session</em>",
+    "</div></div>"
+  ].join("");
+  document.body.appendChild(layer);
+  return layer;
+}
+
+window.playlogBeginExit = function playlogBeginExit() {
+  if (ui.exiting) return true;
+  ui.exiting = true;
+  document.body.classList.add("exiting");
+  const boot = document.getElementById("boot");
+  if (boot) boot.classList.add("hide");
+  const layer = ensureExitLayer();
+  void layer.offsetWidth;
+  layer.classList.add("show");
+  return true;
+};
 function closeDrawer() {
   ui.selectedId = null;
   ui.confirmId = "";
@@ -3662,6 +3722,12 @@ ui.updateChecked = false;
 ui.updateChecking = false;
 ui.bootStartedAt = Date.now();
 ui.bootReady = false;
+// Instant first paint from the last local snapshot while the live API catches up.
+const cachedSnap = loadCachedSnapshot();
+if (cachedSnap) {
+  apply(cachedSnap, true);
+  markBootReady();
+}
 // Essential local paint first; Online + update check wait until after the splash.
 refresh();
 setTimeout(finishBoot, BOOT_MAX_MS);

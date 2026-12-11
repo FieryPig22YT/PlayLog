@@ -19,7 +19,14 @@ function Initialize-Playlog {
     Initialize-Store (Join-Path $script:Root 'data')
     Close-DanglingSessions
     if ($Quick) { return }
-    Repair-Library
+    Complete-PlaylogWarmup
+}
+
+function Complete-PlaylogWarmup {
+    if ($script:WarmupDone) { return }
+    $script:WarmupDone = $true
+    $script:NeedsWarmup = $false
+    try { Repair-Library } catch {}
     try {
         Build-Index
         Link-InstalledGames
@@ -29,8 +36,11 @@ function Initialize-Playlog {
 
 if ($args -contains '-server') {
     try { $Host.UI.RawUI.WindowTitle = 'Playlog' } catch {}
-    if ($args -contains '-quick') { Initialize-Playlog -Quick }
-    else { Initialize-Playlog }
+    # Always open the port on a quick store load so the UI can first-paint immediately.
+    # Full library repair/index/import runs after the first snapshot (unless -quick).
+    Initialize-Playlog -Quick
+    if ($args -notcontains '-quick') { $script:NeedsWarmup = $true }
+    else { $script:WarmupDone = $true }
     Start-PlaylogServer -Port 48123 -Silent
     exit
 }

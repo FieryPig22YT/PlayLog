@@ -58,6 +58,8 @@ namespace Playlog
         bool shown;
         bool quitting;
         bool appNavigated;
+        bool trackerKickoff;
+        bool exitAnimating;
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -115,6 +117,8 @@ namespace Playlog
         {
             base.OnShown(e);
             if (startHidden && !shown) Hide();
+            // Kick the tracker immediately so PowerShell init overlaps WebView2 setup.
+            KickoffTracker();
             BeginInvoke(new Action(OpenSplashThenApp));
         }
 
@@ -164,10 +168,25 @@ namespace Playlog
             catch { }
         }
 
+        void KickoffTracker()
+        {
+            if (trackerKickoff) return;
+            trackerKickoff = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (!PortOpen()) StartTracker();
+                }
+                catch { }
+            });
+        }
+
         async void OpenSplashThenApp()
         {
             try
             {
+                KickoffTracker();
                 string profile = Path.Combine(root, "data", "webview");
                 Directory.CreateDirectory(profile);
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, profile);
@@ -196,7 +215,7 @@ namespace Playlog
                     try
                     {
                         if (!PortOpen()) StartTracker();
-                        for (int i = 0; i < 80 && !PortOpen(); i++) Thread.Sleep(250);
+                        for (int i = 0; i < 120 && !PortOpen(); i++) Thread.Sleep(100);
                     }
                     catch { }
                     BeginInvoke(new Action(delegate
@@ -213,7 +232,7 @@ namespace Playlog
             try
             {
                 if (!PortOpen()) StartTracker();
-                for (int i = 0; i < 80 && !PortOpen(); i++) Thread.Sleep(250);
+                for (int i = 0; i < 120 && !PortOpen(); i++) Thread.Sleep(100);
                 if (!PortOpen()) throw new Exception("Playlog could not start.");
                 BeginInvoke(new Action(NavigateToApp));
             }
@@ -286,6 +305,7 @@ namespace Playlog
         {
             ProcessStartInfo info = new ProcessStartInfo();
             info.FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            // Default server path now quick-loads then warms up after first snapshot.
             info.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(root, "Start-Playlog.ps1") + "\" -server";
             info.WorkingDirectory = root;
             info.WindowStyle = ProcessWindowStyle.Hidden;
@@ -308,7 +328,37 @@ namespace Playlog
 
         void Quit()
         {
+            if (exitAnimating) return;
             quitting = true;
+            exitAnimating = true;
+            shown = true;
+            try
+            {
+                Show();
+                WindowState = FormWindowState.Normal;
+                Activate();
+            }
+            catch { }
+            bool animated = false;
+            try
+            {
+                if (view != null && view.CoreWebView2 != null && appNavigated)
+                {
+                    view.CoreWebView2.ExecuteScriptAsync("window.playlogBeginExit && window.playlogBeginExit()");
+                    animated = true;
+                }
+            }
+            catch { }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(animated ? 560 : 80);
+                try { BeginInvoke(new Action(FinishQuit)); }
+                catch { FinishQuit(); }
+            });
+        }
+
+        void FinishQuit()
+        {
             try
             {
                 System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/shutdown");
@@ -317,6 +367,7 @@ namespace Playlog
                 request.GetResponse().Close();
             }
             catch { }
+            try { Opacity = 0; } catch { }
             Close();
         }
 
