@@ -24,7 +24,7 @@ const ui = {
 };
 
 const THEMES = [
-  { id: "ink", name: "Ink" },
+  { id: "ink", name: "Flow" },
   { id: "chrome", name: "Chrome" },
   { id: "platinum", name: "Platinum" },
   { id: "midnight", name: "Midnight" },

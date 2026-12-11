@@ -1,8 +1,9 @@
 {
-  "version": "1.1.9",
+  "version": "1.2.0",
   "notes": [
-    "Library and sidebar use a stronger game-library look",
-    "Clearer Playlog branding on boot and in the nav",
-    "Cards, covers, and live sessions feel a bit more polished"
+    "Flowing glass UI with frosted panels and neon cyan/purple accents",
+    "Liquid blob atmosphere behind Library, Board, and Activity",
+    "Softer glow and motion on cards, live sessions, and the now bar",
+    "Display type is less stretched while keeping the modern glass look"
   ]
 }
