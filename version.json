@@ -1,8 +1,8 @@
 {
-  "version": "1.4.18",
+  "version": "1.4.19",
   "notes": [
-    "Settings → Library adds Clear library with a double are-you-sure confirm; empties local games and sessions without touching the Online cloud copy until you push",
-    "Fix duplicates is more reliable: identity keys cover normalized titles, launch URLs, install paths, and exe names, then merge with union-find grouping",
-    "Cleared libraries drop dismissals so the next launcher scan can refill this PC"
+    "Sidebar adds Refresh page next to Restart app for a WebView reload without quitting",
+    "Restart app asks for confirmation before closing and reopening Playlog",
+    "Auto update check polls about every 5 seconds so the ! badge appears sooner after a new GitHub Release"
   ]
 }

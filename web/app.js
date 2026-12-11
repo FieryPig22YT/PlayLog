@@ -3778,7 +3778,13 @@ async function onClick(event) {
     });
     return;
   }
+  if (act === "refresh-page") {
+    toast("Refreshing page");
+    location.reload();
+    return;
+  }
   if (act === "restart-client") {
+    if (!window.confirm("Restart Playlog?\n\nThe app will close briefly and reopen. Open games keep tracking after restart.")) return;
     toast("Restarting Playlog");
     try { await api("/api/restart", { method: "POST", body: {} }); }
     catch (error) { toast(error.message); }
@@ -4230,7 +4236,11 @@ function applyUpdateInfo(info, force, quiet) {
       maybeShowStartupUpdate();
     }
   } else {
-    paintUpdateBadge(false);
+    // Keep a known ! badge if this payload is inconclusive (no definitive ok=false-update).
+    const known = ui.pendingUpdate && coerceUpdateAvailable(ui.pendingUpdate);
+    const okFlag = info.ok === true || info.ok === 1 || String(info.ok).toLowerCase() === "true";
+    if (known && !okFlag) paintUpdateBadge(true);
+    else paintUpdateBadge(false);
   }
   return available;
 }
@@ -4310,4 +4320,4 @@ refresh();
 setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(tickLiveClocks, 1000);
-setInterval(function () { checkUpdate(false, { quiet: true }); }, 10000);
+setInterval(function () { checkUpdate(false, { quiet: true }); }, 5000);
