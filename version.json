@@ -1,9 +1,11 @@
 {
   "version": "1.2.0",
   "notes": [
-    "Flowing glass UI with frosted panels and neon cyan/purple accents",
-    "Liquid blob atmosphere behind Library, Board, and Activity",
-    "Softer glow and motion on cards, live sessions, and the now bar",
+    "Flowing glass UI across Library, Board, and Activity",
+    "Frosted panels on the sidebar, cards, toolbar, drawer, and dialogs",
+    "Neon cyan and purple accents with soft glow",
+    "Liquid blob atmosphere behind the main views",
+    "Motion polish on cards, live sessions, and the now bar (respects reduced motion)",
     "Display type is less stretched while keeping the modern glass look"
   ]
 }
