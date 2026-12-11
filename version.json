@@ -1,8 +1,8 @@
 {
-  "version": "1.4.17",
+  "version": "1.4.18",
   "notes": [
-    "Cloud library pull merges by identity (app id, launch URL, path, or name) instead of appending duplicates after a reinstall",
-    "Server library copy wins on pull; local install paths stay on this PC; leftover duplicates are swept automatically",
-    "Settings and Online Account include a Fix duplicates button when automatic merge still leaves matches"
+    "Settings → Library adds Clear library with a double are-you-sure confirm; empties local games and sessions without touching the Online cloud copy until you push",
+    "Fix duplicates is more reliable: identity keys cover normalized titles, launch URLs, install paths, and exe names, then merge with union-find grouping",
+    "Cleared libraries drop dismissals so the next launcher scan can refill this PC"
   ]
 }

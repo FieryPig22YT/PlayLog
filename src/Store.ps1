@@ -683,35 +683,130 @@ function Remove-Tracker {
 function Get-GameNameKey {
     param([string]$Name)
     if (-not $Name) { return '' }
-    return ([regex]::Replace(([string]$Name).ToLowerInvariant(), '[^a-z0-9]+', ''))
+    $text = ([string]$Name).ToLowerInvariant()
+    # Drop common edition / trademark noise so near-identical titles still collide.
+    $text = [regex]::Replace($text, '[®™©]', '')
+    $text = [regex]::Replace($text, '\((?:windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog)\)', '')
+    $text = [regex]::Replace($text, '[^a-z0-9]+', '')
+    return $text
+}
+
+function Get-NormalizedPathKey {
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    $text = ([string]$Path).Trim()
+    if (-not $text) { return '' }
+    $text = $text -replace '/', '\'
+    while ($text.Contains('\\')) { $text = $text.Replace('\\', '\') }
+    return $text.TrimEnd('\').ToLowerInvariant()
+}
+
+function Get-NormalizedLaunchKey {
+    param([string]$LaunchUrl)
+    if (-not $LaunchUrl) { return '' }
+    $text = ([string]$LaunchUrl).Trim()
+    if (-not $text) { return '' }
+    try { $text = [uri]::UnescapeDataString($text) } catch {}
+    $hash = $text.IndexOf('#')
+    if ($hash -ge 0) { $text = $text.Substring(0, $hash) }
+    $query = $text.IndexOf('?')
+    if ($query -ge 0) { $text = $text.Substring(0, $query) }
+    $text = $text.TrimEnd('/').ToLowerInvariant()
+    if ($text -match '^steam://rungameid/(\d+)') {
+        return ('steam-app:' + $Matches[1])
+    }
+    if ($text -match '^com\.epicgames\.launcher://apps/(.+)$') {
+        $decoded = $Matches[1]
+        if ($decoded -match ':') {
+            $parts = $decoded.Split(':', 3)
+            if ($parts.Count -ge 3 -and $parts[2]) { return ('epic-app:' + $parts[2].ToLowerInvariant()) }
+            if ($parts.Count -ge 2 -and $parts[1]) { return ('epic-id:' + $parts[1].ToLowerInvariant()) }
+        }
+        return ('epic-launch:' + $decoded.ToLowerInvariant())
+    }
+    return ('launch:' + $text)
+}
+
+function Add-GameIdentityKey {
+    param($Keys, [string]$Value)
+    if (-not $Keys -or -not $Value) { return }
+    if (-not $Keys.Contains($Value)) { [void]$Keys.Add($Value) }
+}
+
+function Get-GameIdentityKeys {
+    param($Game)
+    $keys = New-Object System.Collections.Generic.List[string]
+    if (-not $Game) { return $keys }
+
+    $platform = ''
+    try { if ($Game.platform) { $platform = ([string]$Game.platform).Trim().ToLowerInvariant() } } catch { $platform = '' }
+    $appId = ''
+    try { if ($Game.appId) { $appId = ([string]$Game.appId).Trim() } } catch { $appId = '' }
+    if ($appId) {
+        $appKey = $appId.ToLowerInvariant()
+        if ($platform) { Add-GameIdentityKey $keys ('plat-app:' + $platform + ':' + $appKey) }
+        # Same store id without platform still collides (manual vs steam/epic imports).
+        if ($platform -eq 'steam' -or $appKey -match '^\d+$') {
+            Add-GameIdentityKey $keys ('steam-app:' + $appKey)
+        } elseif ($platform -eq 'epic' -or $appKey.Contains('-') -or $appKey.Length -ge 16) {
+            Add-GameIdentityKey $keys ('epic-app:' + $appKey)
+        } else {
+            Add-GameIdentityKey $keys ('app:' + $appKey)
+        }
+    }
+
+    $launch = ''
+    try { if ($Game.launchUrl) { $launch = [string]$Game.launchUrl } } catch { $launch = '' }
+    $launchKey = Get-NormalizedLaunchKey $launch
+    if ($launchKey) { Add-GameIdentityKey $keys $launchKey }
+
+    $exePath = ''
+    try { if ($Game.exePath) { $exePath = [string]$Game.exePath } } catch { $exePath = '' }
+    $pathKey = Get-NormalizedPathKey $exePath
+    if ($pathKey) { Add-GameIdentityKey $keys ('exe:' + $pathKey) }
+
+    $installDir = ''
+    try { if ($Game.installDir) { $installDir = [string]$Game.installDir } } catch { $installDir = '' }
+    $dirKey = Get-NormalizedPathKey $installDir
+    if ($dirKey) { Add-GameIdentityKey $keys ('dir:' + $dirKey) }
+
+    foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension(([string]$exeName).Trim()).ToLowerInvariant()
+        if (-not $base) { continue }
+        # Skip generic redistributable / helper process names.
+        if ($base -match '^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)') { continue }
+        Add-GameIdentityKey $keys ('exename:' + $base)
+    }
+
+    $nameKey = Get-GameNameKey ([string]$Game.name)
+    if ($nameKey -and $nameKey.Length -ge 3) {
+        if ($platform) { Add-GameIdentityKey $keys ('plat-name:' + $platform + ':' + $nameKey) }
+        # Cross-platform title match — personal libraries almost never keep two different
+        # games that normalize to the same name key.
+        Add-GameIdentityKey $keys ('name:' + $nameKey)
+    }
+    return $keys
 }
 
 function Test-GamesSameIdentity {
     param($Left, $Right)
     if (-not $Left -or -not $Right) { return $false }
-    $samePlatform = [string]$Left.platform -eq [string]$Right.platform
+    $leftId = ''
+    $rightId = ''
+    try { if ($Left.id) { $leftId = [string]$Left.id } } catch { $leftId = '' }
+    try { if ($Right.id) { $rightId = [string]$Right.id } } catch { $rightId = '' }
+    if ($leftId -and $rightId -and $leftId -eq $rightId) { return $true }
 
-    $leftApp = ''
-    $rightApp = ''
-    try { if ($Left.appId) { $leftApp = ([string]$Left.appId).Trim() } } catch { $leftApp = '' }
-    try { if ($Right.appId) { $rightApp = ([string]$Right.appId).Trim() } } catch { $rightApp = '' }
-    if ($leftApp -and $rightApp -and $samePlatform -and $leftApp -eq $rightApp) { return $true }
-
-    $leftExe = ''
-    $rightExe = ''
-    try { if ($Left.exePath) { $leftExe = [string]$Left.exePath } } catch { $leftExe = '' }
-    try { if ($Right.exePath) { $rightExe = [string]$Right.exePath } } catch { $rightExe = '' }
-    if ($leftExe -and $rightExe -and ($leftExe -ieq $rightExe)) { return $true }
-
-    $leftLaunch = ''
-    $rightLaunch = ''
-    try { if ($Left.launchUrl) { $leftLaunch = ([string]$Left.launchUrl).Trim() } } catch { $leftLaunch = '' }
-    try { if ($Right.launchUrl) { $rightLaunch = ([string]$Right.launchUrl).Trim() } } catch { $rightLaunch = '' }
-    if ($leftLaunch -and $rightLaunch -and ($leftLaunch -ieq $rightLaunch)) { return $true }
-
-    $leftName = Get-GameNameKey ([string]$Left.name)
-    $rightName = Get-GameNameKey ([string]$Right.name)
-    if ($samePlatform -and $leftName -and $leftName -eq $rightName) { return $true }
+    $leftKeys = @(Get-GameIdentityKeys $Left)
+    if ($leftKeys.Count -eq 0) { return $false }
+    $rightSet = @{}
+    foreach ($key in @(Get-GameIdentityKeys $Right)) {
+        if ($key) { $rightSet[$key] = $true }
+    }
+    if ($rightSet.Count -eq 0) { return $false }
+    foreach ($key in $leftKeys) {
+        if ($rightSet.ContainsKey($key)) { return $true }
+    }
     return $false
 }
 
@@ -846,51 +941,119 @@ function Merge-DuplicateGamePair {
     return $true
 }
 
+function Get-DuplicateGroupRoot {
+    param($Parent, [string]$Id)
+    $cur = $Id
+    $hop = 0
+    while ($Parent.ContainsKey($cur) -and $Parent[$cur] -ne $cur -and $hop -lt 64) {
+        $hop++
+        $cur = $Parent[$cur]
+    }
+    return $cur
+}
+
+function Join-DuplicateGroupRoots {
+    param($Parent, [string]$A, [string]$B)
+    $ra = Get-DuplicateGroupRoot $Parent $A
+    $rb = Get-DuplicateGroupRoot $Parent $B
+    if ($ra -eq $rb) { return }
+    $Parent[$rb] = $ra
+}
+
+function Get-LibraryDuplicateGroups {
+    # Union-find over identity keys so A~B and B~C collapse even when A does not
+    # share a direct key with C until fields are merged.
+    $games = @($script:Store.games | Where-Object { $_ -and $_.id })
+    if ($games.Count -lt 2) { return @() }
+
+    $parent = @{}
+    foreach ($game in $games) {
+        $gid = [string]$game.id
+        if (-not $parent.ContainsKey($gid)) { $parent[$gid] = $gid }
+    }
+
+    $keyOwners = @{}
+    foreach ($game in $games) {
+        $gid = [string]$game.id
+        foreach ($key in @(Get-GameIdentityKeys $game)) {
+            if (-not $key) { continue }
+            if ($keyOwners.ContainsKey($key)) {
+                Join-DuplicateGroupRoots $parent $keyOwners[$key] $gid
+            } else {
+                $keyOwners[$key] = $gid
+            }
+        }
+    }
+
+    $groups = @{}
+    foreach ($game in $games) {
+        $gid = [string]$game.id
+        $root = Get-DuplicateGroupRoot $parent $gid
+        if (-not $groups.ContainsKey($root)) {
+            $groups[$root] = New-Object System.Collections.Generic.List[object]
+        }
+        $groups[$root].Add($game)
+    }
+
+    $result = New-Object System.Collections.Generic.List[object]
+    foreach ($root in @($groups.Keys)) {
+        $bucket = @($groups[$root])
+        if ($bucket.Count -gt 1) { [void]$result.Add(,$bucket) }
+    }
+    # Unary comma keeps a single group from being unwrapped by return/pipeline.
+    if ($result.Count -eq 0) { return @() }
+    return ,$result.ToArray()
+}
+
 function Repair-LibraryDuplicates {
     param([string]$PreferId)
     $removed = 0
     $mergedPairs = 0
     $guard = 0
-    while ($guard -lt 200) {
+    while ($guard -lt 500) {
         $guard++
-        $games = @($script:Store.games)
-        $pair = $null
-        for ($i = 0; $i -lt $games.Count; $i++) {
-            $left = $games[$i]
-            if (-not $left) { continue }
-            for ($j = $i + 1; $j -lt $games.Count; $j++) {
-                $right = $games[$j]
-                if (-not $right) { continue }
-                if (-not (Test-GamesSameIdentity $left $right)) { continue }
-                $keeper = $left
-                $loser = $right
-                $leftId = [string]$left.id
-                $rightId = [string]$right.id
-                if ($PreferId) {
-                    if ($rightId -eq $PreferId -and $leftId -ne $PreferId) {
-                        $keeper = $right
-                        $loser = $left
-                    }
-                } else {
-                    $leftScore = Get-GameDuplicateScore $left
-                    $rightScore = Get-GameDuplicateScore $right
-                    if ($rightScore -gt $leftScore) {
-                        $keeper = $right
-                        $loser = $left
+        $groups = @(Get-LibraryDuplicateGroups)
+        if ($groups.Count -eq 0) { break }
+
+        $progress = $false
+        foreach ($group in $groups) {
+            $members = @($group | Where-Object { $_ -and $_.id })
+            if ($members.Count -lt 2) { continue }
+
+            $keeper = $null
+            if ($PreferId) {
+                foreach ($game in $members) {
+                    if ([string]$game.id -eq $PreferId) { $keeper = $game; break }
+                }
+            }
+            if (-not $keeper) {
+                $keeper = $members[0]
+                $best = Get-GameDuplicateScore $keeper
+                for ($i = 1; $i -lt $members.Count; $i++) {
+                    $score = Get-GameDuplicateScore $members[$i]
+                    if ($score -gt $best) {
+                        $best = $score
+                        $keeper = $members[$i]
                     }
                 }
-                $pair = @{ Keeper = $keeper; Loser = $loser }
-                break
             }
-            if ($pair) { break }
+
+            $keepId = [string]$keeper.id
+            foreach ($loser in $members) {
+                $loseId = [string]$loser.id
+                if (-not $loseId -or $loseId -eq $keepId) { continue }
+                # Re-resolve keeper each time in case the object was replaced.
+                $liveKeeper = Find-Game $keepId
+                $liveLoser = Find-Game $loseId
+                if (-not $liveKeeper -or -not $liveLoser) { continue }
+                if (Merge-DuplicateGamePair $liveKeeper $liveLoser) {
+                    $mergedPairs++
+                    $removed++
+                    $progress = $true
+                }
+            }
         }
-        if (-not $pair) { break }
-        if (Merge-DuplicateGamePair $pair.Keeper $pair.Loser) {
-            $mergedPairs++
-            $removed++
-        } else {
-            break
-        }
+        if (-not $progress) { break }
     }
     return @{
         merged = $mergedPairs
@@ -900,27 +1063,36 @@ function Repair-LibraryDuplicates {
 }
 
 function Measure-LibraryDuplicateCount {
-    $games = @($script:Store.games)
-    $claimed = @{}
     $extras = 0
-    for ($i = 0; $i -lt $games.Count; $i++) {
-        $left = $games[$i]
-        if (-not $left) { continue }
-        $leftId = [string]$left.id
-        if (-not $leftId -or $claimed.ContainsKey($leftId)) { continue }
-        $claimed[$leftId] = $true
-        for ($j = $i + 1; $j -lt $games.Count; $j++) {
-            $right = $games[$j]
-            if (-not $right) { continue }
-            $rightId = [string]$right.id
-            if (-not $rightId -or $claimed.ContainsKey($rightId)) { continue }
-            if (Test-GamesSameIdentity $left $right) {
-                $claimed[$rightId] = $true
-                $extras++
-            }
-        }
+    foreach ($group in @(Get-LibraryDuplicateGroups)) {
+        $count = @($group).Count
+        if ($count -gt 1) { $extras += ($count - 1) }
     }
     return $extras
+}
+
+function Clear-Library {
+    $gameCount = @($script:Store.games).Count
+    $sessionCount = @($script:Store.sessions).Count
+    if ($script:Store.games -is [System.Collections.ArrayList]) {
+        $script:Store.games.Clear()
+    } else {
+        Set-NoteProperty $script:Store 'games' (New-Object System.Collections.ArrayList)
+    }
+    if ($script:Store.sessions -is [System.Collections.ArrayList]) {
+        $script:Store.sessions.Clear()
+    } else {
+        Set-NoteProperty $script:Store 'sessions' (New-Object System.Collections.ArrayList)
+    }
+    Ensure-TrackerLists
+    # Drop dismissals so the next launcher scan can refill an empty library.
+    Set-NoteProperty $script:Store.settings 'dismissed' (New-Object System.Collections.ArrayList)
+    $script:ActiveGameId = $null
+    $script:GameIndex = $null
+    return @{
+        clearedGames = $gameCount
+        clearedSessions = $sessionCount
+    }
 }
 
 function Add-PlaySession {

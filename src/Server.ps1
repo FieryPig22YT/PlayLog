@@ -539,6 +539,15 @@ function Invoke-Route {
         }
         return
     }
+    if ($method -eq 'POST' -and $path -eq '/api/library/clear') {
+        $result = Clear-Library
+        Save-Store
+        Send-Snapshot $Stream 200 @{
+            clearedGames = [int]$result.clearedGames
+            clearedSessions = [int]$result.clearedSessions
+        }
+        return
+    }
     if ($method -eq 'GET' -and $path -eq '/api/library/duplicates') {
         Send-Json $Stream 200 @{ remaining = [int](Measure-LibraryDuplicateCount) }
         return

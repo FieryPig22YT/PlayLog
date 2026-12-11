@@ -2022,8 +2022,12 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Library</h2>
-      <p>If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, or name.</p>
-      <button type="button" class="ghost" data-act="fix-duplicates">Fix duplicates</button>
+      <p>If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title.</p>
+      <div class="actions">
+        <button type="button" class="ghost" data-act="fix-duplicates">Fix duplicates</button>
+        <button type="button" class="danger" data-act="clear-library">Clear library</button>
+      </div>
+      <p class="meta">Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push.</p>
     </section>
     <section class="panel">
       <h2>Online</h2>
@@ -3547,12 +3551,38 @@ async function onClick(event) {
       const remaining = snap.remaining != null ? snap.remaining : 0;
       if (removed > 0) {
         toast("Merged " + removed + " duplicate game" + (removed === 1 ? "" : "s"));
+      } else if (remaining > 0) {
+        toast("Still " + remaining + " possible duplicate(s) — check names manually");
       } else {
         toast("No duplicates found");
       }
-      if (remaining > 0) {
+      if (removed > 0 && remaining > 0) {
         toast(remaining + " possible duplicate(s) still need a manual check");
       }
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "clear-library") {
+    const ok = window.confirm(
+      "Clear your entire local library?\n\nThis removes every game and play session on this PC. It cannot be undone here. Your Online cloud copy is not deleted unless you push afterward."
+    );
+    if (!ok) return;
+    const sure = window.confirm("Are you sure? This permanently empties the local library.");
+    if (!sure) return;
+    ui.onlineBusy = true;
+    render(true);
+    try {
+      const snap = await mutate("/api/library/clear", { method: "POST", body: {} });
+      if (!snap) return;
+      ui.selectedId = null;
+      ui.confirmId = "";
+      ui.drawerToken = "";
+      const cleared = snap.clearedGames != null ? snap.clearedGames : 0;
+      toast("Cleared " + cleared + " game" + (cleared === 1 ? "" : "s") + " from this PC");
+      syncDrawer(true);
     } finally {
       ui.onlineBusy = false;
       render(true);
