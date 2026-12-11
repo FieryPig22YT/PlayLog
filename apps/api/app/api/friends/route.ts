@@ -1,7 +1,8 @@
 import { eq, or } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { profilesByUserIds } from "@/lib/friends";
+import { privacyByUserIds, profilesByUserIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
+import { liveByUserIds } from "@/lib/live";
 import { friendships } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
 
@@ -22,17 +23,32 @@ export async function GET(request: Request) {
   const otherIds = rows.map((row) =>
     row.requesterId === session.user.id ? row.addresseeId : row.requesterId,
   );
-  const profileMap = await profilesByUserIds(otherIds);
+  const acceptedIds = rows
+    .filter((row) => row.status === "accepted")
+    .map((row) =>
+      row.requesterId === session.user.id ? row.addresseeId : row.requesterId,
+    );
+  const [profileMap, liveMap, privacyMap] = await Promise.all([
+    profilesByUserIds(otherIds),
+    liveByUserIds(acceptedIds),
+    privacyByUserIds(acceptedIds),
+  ]);
 
   const enriched = rows.map((row) => {
     const otherId =
       row.requesterId === session.user.id ? row.addresseeId : row.requesterId;
     const profile = profileMap.get(otherId);
+    const privacy = privacyMap.get(otherId);
+    const canShowLive = !privacy || privacy.showActivity !== false;
     return {
       id: row.id,
       status: row.status,
       direction: row.requesterId === session.user.id ? "outgoing" : "incoming",
       createdAt: row.createdAt,
+      live:
+        row.status === "accepted" && canShowLive
+          ? liveMap.get(otherId) || null
+          : null,
       user: profile
         ? {
             userId: profile.userId,

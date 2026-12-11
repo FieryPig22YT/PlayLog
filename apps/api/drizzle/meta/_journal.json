@@ -29,6 +29,13 @@
       "when": 1797006000000,
       "tag": "0003_library_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797010000000,
+      "tag": "0004_live_activity",
+      "breakpoints": true
     }
   ]
 }

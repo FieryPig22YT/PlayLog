@@ -1,0 +1,160 @@
+import { and, desc, eq, gt, inArray } from "drizzle-orm";
+import { db } from "./db";
+import { newId } from "./http";
+import { activityEvents, liveActivity, privacySettings } from "./schema";
+
+/** Heartbeats older than this are treated as offline. */
+export const LIVE_STALE_MS = 3 * 60 * 1000;
+/** Only emit one feed event per gameKey within this window. */
+const START_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
+
+export type LivePayload = {
+  gameKey: string;
+  gameName: string;
+  steamAppId?: string | null;
+  coverUrl?: string | null;
+  startedAt: Date;
+  sessionSeconds: number;
+  updatedAt: Date;
+};
+
+export function isLiveFresh(updatedAt: Date | null | undefined, now = Date.now()) {
+  if (!updatedAt) return false;
+  return now - updatedAt.getTime() < LIVE_STALE_MS;
+}
+
+export function publicLiveFields(row: typeof liveActivity.$inferSelect): LivePayload {
+  return {
+    gameKey: row.gameKey,
+    gameName: row.gameName,
+    steamAppId: row.steamAppId,
+    coverUrl: row.coverUrl,
+    startedAt: row.startedAt,
+    sessionSeconds: row.sessionSeconds,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export async function getLiveForUser(userId: string) {
+  const row = await db.query.liveActivity.findFirst({
+    where: eq(liveActivity.userId, userId),
+  });
+  if (!row || !isLiveFresh(row.updatedAt)) return null;
+  return publicLiveFields(row);
+}
+
+export async function liveByUserIds(userIds: string[]) {
+  const unique = Array.from(new Set(userIds.filter(Boolean)));
+  const map = new Map<string, LivePayload>();
+  if (unique.length === 0) return map;
+
+  const cutoff = new Date(Date.now() - LIVE_STALE_MS);
+  const rows = await db
+    .select()
+    .from(liveActivity)
+    .where(
+      and(
+        inArray(liveActivity.userId, unique),
+        gt(liveActivity.updatedAt, cutoff),
+      ),
+    );
+
+  for (const row of rows) {
+    map.set(row.userId, publicLiveFields(row));
+  }
+  return map;
+}
+
+export async function clearLive(userId: string) {
+  await db.delete(liveActivity).where(eq(liveActivity.userId, userId));
+}
+
+export type UpsertLiveInput = {
+  gameKey: string;
+  gameName: string;
+  steamAppId?: string | null;
+  coverUrl?: string | null;
+  startedAt: Date;
+  sessionSeconds: number;
+};
+
+export async function upsertLive(userId: string, input: UpsertLiveInput) {
+  const existing = await db.query.liveActivity.findFirst({
+    where: eq(liveActivity.userId, userId),
+  });
+
+  const sameGame = existing && existing.gameKey === input.gameKey;
+  const startedAt = sameGame && existing ? existing.startedAt : input.startedAt;
+  const values = {
+    userId,
+    gameKey: input.gameKey,
+    gameName: input.gameName,
+    steamAppId: input.steamAppId ?? null,
+    coverUrl: input.coverUrl ?? null,
+    startedAt,
+    sessionSeconds: Math.max(0, Math.floor(input.sessionSeconds || 0)),
+    updatedAt: new Date(),
+  };
+
+  if (existing) {
+    await db
+      .update(liveActivity)
+      .set(values)
+      .where(eq(liveActivity.userId, userId));
+  } else {
+    await db.insert(liveActivity).values(values);
+  }
+
+  const switched = !sameGame;
+  if (switched) {
+    await maybeEmitStartedPlaying(userId, values);
+  }
+
+  return publicLiveFields({ ...values, userId });
+}
+
+async function maybeEmitStartedPlaying(
+  userId: string,
+  live: {
+    gameKey: string;
+    gameName: string;
+    steamAppId: string | null;
+    coverUrl: string | null;
+    startedAt: Date;
+    sessionSeconds: number;
+  },
+) {
+  const privacy = await db.query.privacySettings.findFirst({
+    where: eq(privacySettings.userId, userId),
+  });
+  if (privacy && privacy.showActivity === false) return;
+
+  const recent = await db
+    .select()
+    .from(activityEvents)
+    .where(eq(activityEvents.userId, userId))
+    .orderBy(desc(activityEvents.createdAt))
+    .limit(12);
+
+  const cutoff = Date.now() - START_EVENT_COOLDOWN_MS;
+  const duplicate = recent.some((event) => {
+    if (event.type !== "now_playing") return false;
+    if (event.createdAt.getTime() < cutoff) return false;
+    const payload = event.payload || {};
+    return payload.gameKey === live.gameKey;
+  });
+  if (duplicate) return;
+
+  await db.insert(activityEvents).values({
+    id: newId("act_"),
+    userId,
+    type: "now_playing",
+    payload: {
+      gameKey: live.gameKey,
+      gameName: live.gameName,
+      steamAppId: live.steamAppId,
+      coverUrl: live.coverUrl,
+      startedAt: live.startedAt.toISOString(),
+    },
+  });
+}

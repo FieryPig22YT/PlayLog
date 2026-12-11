@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { listAcceptedFriendIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
+import { getLiveForUser } from "@/lib/live";
 import { publicProfileFields } from "@/lib/presence";
 import {
   playtimeAggregates,
@@ -62,11 +63,19 @@ export async function GET(request: Request, { params }: Params) {
     };
   }
 
+  let live = null;
+  const canSeeActivity =
+    isSelf || (privacy?.showActivity ?? true);
+  if (canSeeActivity) {
+    live = await getLiveForUser(profile.userId);
+  }
+
   return json(
     {
       profile: publicProfileFields(profile),
       relation: isSelf ? "self" : isFriend ? "friend" : "other",
       playtime,
+      live,
     },
     {},
     request,

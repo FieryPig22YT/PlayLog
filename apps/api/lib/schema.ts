@@ -209,6 +209,27 @@ export const activityEvents = pgTable(
   ],
 );
 
+/** Current now-playing row per user (desktop heartbeats; stale rows ignored). */
+export const liveActivity = pgTable(
+  "live_activity",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    gameKey: text("game_key").notNull(),
+    gameName: text("game_name").notNull(),
+    steamAppId: text("steam_app_id"),
+    coverUrl: text("cover_url"),
+    startedAt: timestamp("started_at").notNull(),
+    sessionSeconds: integer("session_seconds").default(0).notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (t) => [index("live_activity_updated_at_idx").on(t.updatedAt)],
+);
+
 /** Compact owner-only library snapshot for cross-device restore (no install paths / Discord secrets). */
 export type LibraryCloudSnapshot = {
   version: number;

@@ -1751,3 +1751,9 @@ body.has-now #toast { bottom: 84px; }
 }
 .online .panel .switch { width: 100%; margin: 0 0 10px; }
 .online-board { display: flex; flex-direction: column; gap: 14px; }
+.online-feed { display: flex; flex-direction: column; gap: 14px; }
+.online-live-panel h2 { margin-bottom: 10px; }
+.online-row.is-live {
+  border-color: color-mix(in srgb, var(--accent, #6ea8fe) 35%, transparent);
+}
+.online-live-line { color: var(--accent, #6ea8fe); }
