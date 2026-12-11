@@ -80,7 +80,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.3.3</span>
+        <span id="app-version" class="app-version">1.3.4</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -128,13 +128,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.3.3</h2>
+  <h2 id="changes-version">1.3.4</h2>
   <ul id="changes-notes">
-    <li>Store last-seen IP and coarse city/country on profiles (private to the account owner)</li>
-    <li>Keep unique usernames on profiles; document what Online stores and who can see it</li>
-    <li>Let players change their Online profile photo, with a humanoid default avatar when blank</li>
-    <li>Add POST/DELETE /api/me/avatar (Vercel Blob when configured, otherwise compact inline images)</li>
-    <li>Show last-seen city/country on the Online Account tab without exposing IP publicly</li>
+    <li>Keep game covers warm when switching Library, Board, and Activity</li>
+    <li>Prefetch cover images into memory and reuse tab panes to avoid refetch flicker</li>
+    <li>Cache local /covers/ files in the WebView with mtime cache-busting when art changes</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

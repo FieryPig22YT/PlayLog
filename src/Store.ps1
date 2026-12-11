@@ -287,6 +287,20 @@ function Format-Game {
     }
     $cover = ''
     if ($Game.cover) { $cover = [string]$Game.cover }
+    if ($cover.StartsWith('/covers/')) {
+        $coverPath = ($cover -split '\?', 2)[0]
+        $coverFile = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName($coverPath))
+        if (Test-Path -LiteralPath $coverFile) {
+            try {
+                $stamp = (Get-Item -LiteralPath $coverFile).LastWriteTimeUtc.Ticks
+                $cover = $coverPath + '?v=' + $stamp
+            } catch {
+                $cover = $coverPath
+            }
+        } else {
+            $cover = $coverPath
+        }
+    }
     $last = $null
     if ($Game.lastPlayed) { $last = [string]$Game.lastPlayed }
     $added = $null

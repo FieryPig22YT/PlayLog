@@ -131,7 +131,7 @@ function Parse-Query {
 }
 
 function Send-Bytes {
-    param($Stream, [int]$Status, [string]$ContentType, [byte[]]$Bytes, [string]$Extra = '')
+    param($Stream, [int]$Status, [string]$ContentType, [byte[]]$Bytes, [string]$CacheControl = 'no-cache', [string]$Extra = '')
     $text = @{
         200 = 'OK'
         400 = 'Bad Request'
@@ -140,7 +140,8 @@ function Send-Bytes {
         500 = 'Internal Server Error'
     }[[int]$Status]
     if (-not $text) { $text = 'OK' }
-    $head = "HTTP/1.1 $Status $text`r`nContent-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`nConnection: close`r`nCache-Control: no-cache`r`n$Extra`r`n"
+    if (-not $CacheControl) { $CacheControl = 'no-cache' }
+    $head = "HTTP/1.1 $Status $text`r`nContent-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`nConnection: close`r`nCache-Control: $CacheControl`r`n$Extra`r`n"
     $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
     $Stream.Write($headBytes, 0, $headBytes.Length)
     if ($Bytes.Length -gt 0) { $Stream.Write($Bytes, 0, $Bytes.Length) }
@@ -180,13 +181,20 @@ function Send-Snapshot {
 }
 
 function Send-File {
-    param($Stream, [string]$Path, [string]$ContentType)
+    param($Stream, [string]$Path, [string]$ContentType, [string]$CacheControl = 'no-cache')
     if (-not (Test-Path -LiteralPath $Path)) {
         Send-Json $Stream 404 @{ error = 'Not found' }
         return
     }
     $bytes = [System.IO.File]::ReadAllBytes($Path)
-    Send-Bytes $Stream 200 $ContentType $bytes
+    $extra = ''
+    if ($CacheControl -and $CacheControl -ne 'no-cache') {
+        try {
+            $item = Get-Item -LiteralPath $Path
+            $extra = "Last-Modified: $($item.LastWriteTimeUtc.ToString('r'))`r`n"
+        } catch {}
+    }
+    Send-Bytes $Stream 200 $ContentType $bytes $CacheControl $extra
 }
 
 function Get-ContentType {
@@ -238,7 +246,8 @@ function Invoke-Route {
             Send-Json $Stream 400 @{ error = 'Bad path' }
             return
         }
-        Send-File $Stream $file (Get-ContentType $file)
+        # Filenames are stable; snapshot URLs add ?v=mtime so replacements bust cache.
+        Send-File $Stream $file (Get-ContentType $file) 'private, max-age=31536000, immutable'
         return
     }
 
@@ -274,7 +283,7 @@ function Invoke-Route {
     if ($method -eq 'GET' -and $path -eq '/api/export') {
         $json = $script:Store | ConvertTo-Json -Depth 12
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        Send-Bytes $Stream 200 'application/json; charset=utf-8' $bytes "Content-Disposition: attachment; filename=`"playlog-backup.json`"`r`n"
+        Send-Bytes $Stream 200 'application/json; charset=utf-8' $bytes 'no-cache' "Content-Disposition: attachment; filename=`"playlog-backup.json`"`r`n"
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/scan') {

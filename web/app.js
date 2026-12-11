@@ -44,8 +44,12 @@ const ui = {
     loadedAt: 0
   },
   theme: "ink",
-  queue: []
+  queue: [],
+  panes: Object.create(null)
 };
+
+const coverWarm = new Map();
+const COVER_WARM_LIMIT = 240;
 
 const THEMES = [
   { id: "ink", name: "Flow" },
@@ -463,6 +467,7 @@ function apply(snap, force) {
     paintThemes();
   }
   noteUnlocks();
+  warmLibraryCovers();
   render(!!force);
 }
 
@@ -597,10 +602,46 @@ function totalSeconds() {
 function openSession(id) {
   return sessions().find((session) => session.gameId === id && session.source === "auto" && !session.endedAt) || null;
 }
+function warmCover(url) {
+  if (!url) return null;
+  if (coverWarm.has(url)) {
+    const held = coverWarm.get(url);
+    coverWarm.delete(url);
+    coverWarm.set(url, held);
+    return held;
+  }
+  while (coverWarm.size >= COVER_WARM_LIMIT) {
+    coverWarm.delete(coverWarm.keys().next().value);
+  }
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+  coverWarm.set(url, img);
+  return img;
+}
+function coverReady(url) {
+  const img = url && coverWarm.get(url);
+  return !!(img && img.complete && img.naturalWidth > 0);
+}
+function warmLibraryCovers() {
+  games().forEach((game) => {
+    if (game && game.cover) warmCover(game.cover);
+  });
+  if (ui.coverHits && arr(ui.coverHits.matches).length) {
+    ui.coverHits.matches.forEach((hit) => {
+      if (hit && hit.image) warmCover(hit.image);
+    });
+  }
+}
 function coverHtml(name, cover, tiny) {
   const letter = esc((name || "?").trim().charAt(0).toUpperCase() || "?");
-  const image = cover ? `<img alt="" src="${esc(cover)}" onerror="this.remove()" />` : "";
-  return `<div class="cover${tiny ? " tiny" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
+  let image = "";
+  if (cover) {
+    warmCover(cover);
+    const ready = coverReady(cover);
+    image = `<img alt="" src="${esc(cover)}" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
+  }
+  return `<div class="cover${tiny ? " tiny" : ""}${cover ? " has-cover" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
 }
 
 function notInstalled(game) {
@@ -684,10 +725,11 @@ function matchesQuery(text) {
   return String(text || "").toLowerCase().indexOf(query) >= 0;
 }
 
-function viewKey() {
-  if (ui.view === "add") return "add";
-  if (ui.view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
-  if (ui.view === "online") {
+function viewKey(viewName) {
+  const view = viewName || ui.view;
+  if (view === "add") return "add";
+  if (view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
+  if (view === "online") {
     const o = ui.online;
     return [
       "online",
@@ -709,7 +751,7 @@ function viewKey() {
       o.loadedAt || 0
     ].join("|");
   }
-  if (ui.view === "board") {
+  if (view === "board") {
     const pack = trackers();
     const blob = ["goals", "missions", "achievements", "records", "counters"].map((key) => (
       pack[key].map((item) => [item.id, item.done ? 1 : 0, item.progress, item.count, item.value, item.target, item.title].join("~")).join(",")
@@ -717,7 +759,7 @@ function viewKey() {
     const linked = games().filter((game) => game.goalHours).map((game) => game.id + ":" + game.goalHours + ":" + Math.floor((game.playtimeSeconds || 0) / 60)).join(",");
     return ["board", ui.board, ui.query, blob, linked, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
   }
-  if (ui.view === "activity") {
+  if (view === "activity") {
     const ids = sessions().map((session) => session.id + ":" + (session.endedAt || "open")).join(",");
     return ["activity", ui.query, ids].join("|");
   }
@@ -1730,20 +1772,66 @@ function editingText(root) {
   const type = (active.getAttribute("type") || "text").toLowerCase();
   return type === "text" || type === "search" || type === "number" || type === "url" || type === "email" || type === "";
 }
+function stashViewPane(host) {
+  if (!host || !ui.builtView || !host.childNodes.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "view-pane";
+  wrap.dataset.view = ui.builtView;
+  wrap.dataset.key = ui.builtKey || "";
+  wrap.dataset.scroll = String(host.scrollTop || 0);
+  while (host.firstChild) wrap.appendChild(host.firstChild);
+  ui.panes[ui.builtView] = wrap;
+}
+function takeViewPane(name, key) {
+  const wrap = ui.panes[name];
+  if (!wrap || wrap.dataset.key !== key) return null;
+  delete ui.panes[name];
+  return wrap;
+}
+function clearViewPanes() {
+  ui.panes = Object.create(null);
+}
 function render(force) {
   updateChrome();
   paintThemes();
-  const view = document.getElementById("view");
-  const key = viewKey();
-  const changed = ui.builtView !== ui.view || (ui.view !== "add" && key !== ui.builtKey);
-  if ((force || !editingText("#view")) && (force || changed)) {
-    const top = view.scrollTop;
-    const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, online: onlineHtml, add: addHtml, settings: settingsHtml };
-    view.innerHTML = (pages[ui.view] || libraryHtml)();
-    if (ui.builtView === ui.view) view.scrollTop = top;
-    ui.builtView = ui.view;
+  warmLibraryCovers();
+  const host = document.getElementById("view");
+  const name = ui.view;
+  const key = viewKey(name);
+  const switched = ui.builtView !== name;
+  const keyChanged = key !== ui.builtKey;
+  const editing = editingText("#view");
+  const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, online: onlineHtml, add: addHtml, settings: settingsHtml };
+
+  if (switched && !force) {
+    stashViewPane(host);
+    const reused = takeViewPane(name, key);
+    if (reused) {
+      while (host.firstChild) host.removeChild(host.firstChild);
+      while (reused.firstChild) host.appendChild(reused.firstChild);
+      host.scrollTop = Number(reused.dataset.scroll || 0);
+      ui.builtView = name;
+      ui.builtKey = key;
+      if (name === "add") {
+        mountScan();
+        mountProcs();
+      }
+      patchLive();
+      syncDrawer(false);
+      return;
+    }
+  }
+
+  if ((force || !editing) && (force || switched || (name !== "add" && keyChanged))) {
+    if (switched) stashViewPane(host);
+    if (force) clearViewPanes();
+    const top = host.scrollTop;
+    host.innerHTML = (pages[name] || libraryHtml)();
+    if (!switched) host.scrollTop = top;
+    ui.builtView = name;
     ui.builtKey = key;
-    if (ui.view === "add") {
+    delete ui.panes[name];
+    if (name === "add") {
       mountScan();
       mountProcs();
     }
@@ -1867,7 +1955,8 @@ function setView(view) {
   }
   if (view === "add") loadProcesses();
   if (view === "online" && ui.online.token) refreshOnline(false);
-  render(true);
+  // Soft render keeps warm panes (and their loaded cover imgs) across tab switches.
+  render(false);
 }
 function finishBoot() {
   const boot = document.getElementById("boot");
@@ -2273,6 +2362,7 @@ async function onClick(event) {
       const data = await api("/api/covers/search?q=" + encodeURIComponent(query));
       if (ui.selectedId !== id) return;
       ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
+      warmLibraryCovers();
       syncDrawer();
     } catch (error) {
       ui.coverHits = { id, matches: [], token: "empty" };
