@@ -1151,6 +1151,9 @@ async function pullLibraryOnline() {
       restore: {
         added: snap && snap.added != null ? snap.added : 0,
         updated: snap && snap.updated != null ? snap.updated : 0,
+        merged: snap && snap.merged != null ? snap.merged : 0,
+        deduped: snap && snap.deduped != null ? snap.deduped : 0,
+        duplicatesRemaining: snap && snap.duplicatesRemaining != null ? snap.duplicatesRemaining : 0,
         sessionsAdded: snap && snap.sessionsAdded != null ? snap.sessionsAdded : 0
       },
       snap
@@ -2018,6 +2021,11 @@ function settingsHtml() {
       <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
     <section class="panel">
+      <h2>Library</h2>
+      <p>If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, or name.</p>
+      <button type="button" class="ghost" data-act="fix-duplicates">Fix duplicates</button>
+    </section>
+    <section class="panel">
       <h2>Online</h2>
       <p>Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC.</p>
       <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? "Open online account" : "Sign in online"}</button>
@@ -2098,12 +2106,13 @@ function onlineAccountHtml() {
     </section>
     <section class="panel">
       <h2>Cloud library sync</h2>
-      <p>While signed in, Playlog autosyncs a compact library snapshot (games, hours, sessions, tags, notes, favorites, board items, theme) in the background. Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Conflicts keep revision last-write-wins (pull first, or force push).</p>
+      <p>While signed in, Playlog autosyncs a compact library snapshot (games, hours, sessions, tags, notes, favorites, board items, theme) in the background. Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Pull merges by identity (cloud wins) so reinstalls do not double the library. Conflicts keep revision last-write-wins (pull first, or force push).</p>
       <button type="button" class="switch${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? " on" : ""}" data-act="online-sync-enabled" aria-pressed="${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? "true" : "false"}"><span>Autosync library to Online</span></button>
       <p class="meta">${esc((sync.gameCount != null ? sync.gameCount : "—") + " cloud games")} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"} · ${esc(libraryAutosyncStatusLabel())}</p>
       <div class="actions">
         <button type="button" class="primary" data-act="online-library-push" ${ui.onlineBusy ? "disabled" : ""}>Push library</button>
         <button type="button" class="ghost" data-act="online-library-pull" ${ui.onlineBusy ? "disabled" : ""}>Pull library</button>
+        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.onlineBusy ? "disabled" : ""}>Fix duplicates</button>
         <button type="button" class="ghost" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>Sync playtime only</button>
       </div>
     </section>
@@ -3508,10 +3517,42 @@ async function onClick(event) {
       const restore = data && data.restore ? data.restore : data;
       const added = restore && restore.added != null ? restore.added : 0;
       const updated = restore && restore.updated != null ? restore.updated : 0;
-      toast("Pulled library (+" + added + " / updated " + updated + ")");
+      const merged = restore && restore.merged != null ? restore.merged : 0;
+      const deduped = restore && restore.deduped != null ? restore.deduped : 0;
+      const remaining = restore && restore.duplicatesRemaining != null ? restore.duplicatesRemaining : 0;
+      let msg = "Pulled library (+" + added + " / updated " + updated;
+      if (merged) msg += " / merged " + merged;
+      if (deduped) msg += " / removed " + deduped + " dupes";
+      msg += ")";
+      toast(msg);
+      if (remaining > 0) {
+        toast("Still " + remaining + " duplicate(s) — use Fix duplicates");
+      }
     } catch (error) {
       ui.onlineError = error.message || "Library pull failed";
       toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "fix-duplicates") {
+    ui.onlineBusy = true;
+    render(true);
+    try {
+      const snap = await mutate("/api/library/dedupe", { method: "POST", body: {} });
+      if (!snap) return;
+      const removed = snap.removed != null ? snap.removed : 0;
+      const remaining = snap.remaining != null ? snap.remaining : 0;
+      if (removed > 0) {
+        toast("Merged " + removed + " duplicate game" + (removed === 1 ? "" : "s"));
+      } else {
+        toast("No duplicates found");
+      }
+      if (remaining > 0) {
+        toast(remaining + " possible duplicate(s) still need a manual check");
+      }
     } finally {
       ui.onlineBusy = false;
       render(true);

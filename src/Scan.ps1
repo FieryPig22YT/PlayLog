@@ -1696,6 +1696,10 @@ function Repair-Library {
             }
         }
     }
+    try {
+        $repair = Repair-LibraryDuplicates
+        if ($repair -and [int]$repair.removed -gt 0) { $changed = $true }
+    } catch {}
     if ($changed) { Save-Store }
 }
 

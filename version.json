@@ -1,8 +1,8 @@
 {
-  "version": "1.4.16",
+  "version": "1.4.17",
   "notes": [
-    "Faster Online API: bound global snapshot leaderboards, lean sync meta (no library JSON), short board/friend caches, live heartbeat write throttle, skip presence on live routes",
-    "Desktop Online UI: lean tab bundle parts, stop of-friends spam, prefetch only cheap rank boards, debounced local cache, AbortController, longer soft caches",
-    "Library autosync paints Account only and runs less often so Friends/Ranks/Feed stay responsive"
+    "Cloud library pull merges by identity (app id, launch URL, path, or name) instead of appending duplicates after a reinstall",
+    "Server library copy wins on pull; local install paths stay on this PC; leftover duplicates are swept automatically",
+    "Settings and Online Account include a Fix duplicates button when automatic merge still leaves matches"
   ]
 }

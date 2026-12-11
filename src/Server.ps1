@@ -529,6 +529,20 @@ function Invoke-Route {
         Send-Snapshot $Stream 200 $result
         return
     }
+    if ($method -eq 'POST' -and $path -eq '/api/library/dedupe') {
+        $result = Repair-LibraryDuplicates
+        Save-Store
+        Send-Snapshot $Stream 200 @{
+            merged = [int]$result.merged
+            removed = [int]$result.removed
+            remaining = [int]$result.remaining
+        }
+        return
+    }
+    if ($method -eq 'GET' -and $path -eq '/api/library/duplicates') {
+        Send-Json $Stream 200 @{ remaining = [int](Measure-LibraryDuplicateCount) }
+        return
+    }
     if ($method -eq 'POST' -and $path -match '^/api/launch/([^/]+)$') {
         Launch-Game ([System.Uri]::UnescapeDataString($Matches[1]))
         Send-Json $Stream 200 @{ ok = $true }
@@ -738,12 +752,14 @@ function Restore-Backup {
 
     $addedGames = 0
     $updatedGames = 0
+    $mergedGames = 0
     $addedSessions = 0
     $updatedSessions = 0
     $knownGames = @{}
     $knownSessions = @{}
     $gameById = @{}
     $sessionById = @{}
+    $claimedLocalIds = @{}
     foreach ($game in @($script:Store.games)) {
         $gid = [string]$game.id
         $knownGames[$gid] = $true
@@ -760,18 +776,48 @@ function Restore-Backup {
         $gid = [string]$game.id
         if ($cloud -and $knownGames.ContainsKey($gid)) {
             Merge-CloudGameFields $gameById[$gid] $game
+            $claimedLocalIds[$gid] = $true
             $updatedGames++
             continue
         }
         if ($knownGames.ContainsKey($gid)) { continue }
-        if (-not $cloud -and (Test-GameInLibrary $game)) { continue }
+
         if ($cloud) {
+            # Same title/app after reinstall often has a new local id — merge into that row
+            # and adopt the cloud id (server is source of truth).
+            $localMatch = Find-GameInLibrary $game $claimedLocalIds
+            if ($localMatch) {
+                $localId = [string]$localMatch.id
+                if ($localId -and $localId -ne $gid) {
+                    if (Remap-GameId $localId $gid) {
+                        if ($knownGames.ContainsKey($localId)) { $knownGames.Remove($localId) }
+                        if ($gameById.ContainsKey($localId)) { $gameById.Remove($localId) }
+                        $knownGames[$gid] = $true
+                        $gameById[$gid] = $localMatch
+                        $mergedGames++
+                    } else {
+                        # Could not adopt cloud id; still merge fields onto the local match.
+                        Merge-CloudGameFields $localMatch $game
+                        $claimedLocalIds[$localId] = $true
+                        $updatedGames++
+                        continue
+                    }
+                }
+                Merge-CloudGameFields $localMatch $game
+                $claimedLocalIds[$gid] = $true
+                $updatedGames++
+                continue
+            }
             Set-NoteProperty $game 'exePath' ''
             Set-NoteProperty $game 'installDir' ''
+        } elseif (Test-GameInLibrary $game) {
+            continue
         }
+
         [void]$script:Store.games.Add($game)
         $knownGames[$gid] = $true
         $gameById[$gid] = $game
+        $claimedLocalIds[$gid] = $true
         $addedGames++
     }
 
@@ -803,12 +849,24 @@ function Restore-Backup {
         Apply-CloudSettings $Body.settings
     }
 
+    $deduped = 0
+    $remainingDupes = 0
+    if ($cloud) {
+        # Always sweep for leftover duplicates after a cloud pull.
+        $repair = Repair-LibraryDuplicates
+        $deduped = [int]$repair.removed
+        $remainingDupes = [int]$repair.remaining
+    }
+
     $ids = @{}
     foreach ($game in @($script:Store.games)) { $ids[[string]$game.id] = $true }
     foreach ($id in @($ids.Keys)) { Update-GameTotals $id }
     return @{
         added = $addedGames
         updated = $updatedGames
+        merged = $mergedGames
+        deduped = $deduped
+        duplicatesRemaining = $remainingDupes
         sessionsAdded = $addedSessions
         sessionsUpdated = $updatedSessions
         mode = $mode

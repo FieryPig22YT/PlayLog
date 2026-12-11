@@ -680,15 +680,247 @@ function Remove-Tracker {
     return $true
 }
 
+function Get-GameNameKey {
+    param([string]$Name)
+    if (-not $Name) { return '' }
+    return ([regex]::Replace(([string]$Name).ToLowerInvariant(), '[^a-z0-9]+', ''))
+}
+
+function Test-GamesSameIdentity {
+    param($Left, $Right)
+    if (-not $Left -or -not $Right) { return $false }
+    $samePlatform = [string]$Left.platform -eq [string]$Right.platform
+
+    $leftApp = ''
+    $rightApp = ''
+    try { if ($Left.appId) { $leftApp = ([string]$Left.appId).Trim() } } catch { $leftApp = '' }
+    try { if ($Right.appId) { $rightApp = ([string]$Right.appId).Trim() } } catch { $rightApp = '' }
+    if ($leftApp -and $rightApp -and $samePlatform -and $leftApp -eq $rightApp) { return $true }
+
+    $leftExe = ''
+    $rightExe = ''
+    try { if ($Left.exePath) { $leftExe = [string]$Left.exePath } } catch { $leftExe = '' }
+    try { if ($Right.exePath) { $rightExe = [string]$Right.exePath } } catch { $rightExe = '' }
+    if ($leftExe -and $rightExe -and ($leftExe -ieq $rightExe)) { return $true }
+
+    $leftLaunch = ''
+    $rightLaunch = ''
+    try { if ($Left.launchUrl) { $leftLaunch = ([string]$Left.launchUrl).Trim() } } catch { $leftLaunch = '' }
+    try { if ($Right.launchUrl) { $rightLaunch = ([string]$Right.launchUrl).Trim() } } catch { $rightLaunch = '' }
+    if ($leftLaunch -and $rightLaunch -and ($leftLaunch -ieq $rightLaunch)) { return $true }
+
+    $leftName = Get-GameNameKey ([string]$Left.name)
+    $rightName = Get-GameNameKey ([string]$Right.name)
+    if ($samePlatform -and $leftName -and $leftName -eq $rightName) { return $true }
+    return $false
+}
+
+function Find-GameInLibrary {
+    param($Candidate, $ExcludeIds)
+    $skip = @{}
+    if ($ExcludeIds) {
+        if ($ExcludeIds -is [hashtable]) {
+            foreach ($key in @($ExcludeIds.Keys)) { $skip[[string]$key] = $true }
+        } else {
+            foreach ($id in @($ExcludeIds)) {
+                if ($id) { $skip[[string]$id] = $true }
+            }
+        }
+    }
+    foreach ($game in @($script:Store.games)) {
+        if (-not $game) { continue }
+        $gid = [string]$game.id
+        if ($gid -and $skip.ContainsKey($gid)) { continue }
+        if (Test-GamesSameIdentity $game $Candidate) { return $game }
+    }
+    return $null
+}
+
 function Test-GameInLibrary {
     param($Candidate)
-    foreach ($game in @($script:Store.games)) {
-        $samePlatform = [string]$game.platform -eq [string]$Candidate.platform
-        if ($Candidate.appId -and $samePlatform -and [string]$game.appId -eq [string]$Candidate.appId) { return $true }
-        if ($Candidate.exePath -and $game.exePath -and ([string]$game.exePath -ieq [string]$Candidate.exePath)) { return $true }
-        if ($samePlatform -and [string]$game.name -eq [string]$Candidate.name) { return $true }
+    return [bool](Find-GameInLibrary $Candidate)
+}
+
+function Remap-GameId {
+    param([string]$FromId, [string]$ToId)
+    if (-not $FromId -or -not $ToId -or $FromId -eq $ToId) { return $false }
+    $game = Find-Game $FromId
+    if (-not $game) { return $false }
+    # Destination id must not already belong to a different game.
+    $existing = Find-Game $ToId
+    if ($existing) { return $false }
+    Set-NoteProperty $game 'id' $ToId
+    $script:GameIndex = $null
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $FromId) {
+            Set-NoteProperty $session 'gameId' $ToId
+        }
     }
-    return $false
+    if ([string]$script:ActiveGameId -eq $FromId) { $script:ActiveGameId = $ToId }
+    return $true
+}
+
+function Merge-LocalGameFields {
+    param($Keeper, $Donor)
+    if (-not $Keeper -or -not $Donor) { return }
+    foreach ($name in @(
+        'name', 'platform', 'appId', 'exeNames', 'launchUrl', 'status', 'rating', 'notes',
+        'tags', 'cover', 'exePath', 'installDir', 'addedAt', 'goalHours'
+    )) {
+        $have = $null
+        $extra = $null
+        try { if ($Keeper.PSObject.Properties[$name]) { $have = $Keeper.$name } } catch { $have = $null }
+        try { if ($Donor.PSObject.Properties[$name]) { $extra = $Donor.$name } } catch { $extra = $null }
+        $haveEmpty = $false
+        if ($null -eq $have) { $haveEmpty = $true }
+        elseif ($have -is [string] -and -not $have) { $haveEmpty = $true }
+        elseif ($have -is [System.Collections.IEnumerable] -and -not ($have -is [string]) -and (@($have).Count -eq 0)) { $haveEmpty = $true }
+        if ($haveEmpty -and $null -ne $extra -and "$extra" -ne '') {
+            Set-NoteProperty $Keeper $name $extra
+        }
+    }
+    foreach ($flag in @('favorite', 'pinned', 'hidden')) {
+        $left = $false
+        $right = $false
+        try { if ($Keeper.$flag) { $left = [bool]$Keeper.$flag } } catch { $left = $false }
+        try { if ($Donor.$flag) { $right = [bool]$Donor.$flag } } catch { $right = $false }
+        if ($left -or $right) { Set-NoteProperty $Keeper $flag $true }
+    }
+    $leftLast = $null
+    $rightLast = $null
+    try { if ($Keeper.lastPlayed) { $leftLast = [datetime]::Parse([string]$Keeper.lastPlayed) } } catch { $leftLast = $null }
+    try { if ($Donor.lastPlayed) { $rightLast = [datetime]::Parse([string]$Donor.lastPlayed) } } catch { $rightLast = $null }
+    if ($rightLast -and (-not $leftLast -or $rightLast -gt $leftLast)) {
+        Set-NoteProperty $Keeper 'lastPlayed' ([string]$Donor.lastPlayed)
+    }
+}
+
+function Get-GameDuplicateScore {
+    param($Game)
+    if (-not $Game) { return 0 }
+    $score = 0
+    try { $score += [int]$Game.playtimeSeconds } catch { $score += 0 }
+    $sessions = 0
+    $gid = [string]$Game.id
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $gid) { $sessions++ }
+    }
+    $score += ($sessions * 10)
+    foreach ($name in @('appId', 'launchUrl', 'exePath', 'cover', 'notes')) {
+        try {
+            if ($Game.$name -and [string]$Game.$name) { $score += 5 }
+        } catch {}
+    }
+    return $score
+}
+
+function Merge-DuplicateGamePair {
+    param($Keeper, $Loser)
+    if (-not $Keeper -or -not $Loser) { return $false }
+    $keepId = [string]$Keeper.id
+    $loseId = [string]$Loser.id
+    if (-not $keepId -or -not $loseId -or $keepId -eq $loseId) { return $false }
+
+    $knownSessionIds = @{}
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $keepId -and $session.id) {
+            $knownSessionIds[[string]$session.id] = $true
+        }
+    }
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -ne $loseId) { continue }
+        $sid = [string]$session.id
+        if ($sid -and $knownSessionIds.ContainsKey($sid)) {
+            [void]$script:Store.sessions.Remove($session)
+            continue
+        }
+        Set-NoteProperty $session 'gameId' $keepId
+        if ($sid) { $knownSessionIds[$sid] = $true }
+    }
+
+    Merge-LocalGameFields $Keeper $Loser
+    [void]$script:Store.games.Remove($Loser)
+    $script:GameIndex = $null
+    if ([string]$script:ActiveGameId -eq $loseId) { $script:ActiveGameId = $keepId }
+    Update-GameTotals $keepId
+    return $true
+}
+
+function Repair-LibraryDuplicates {
+    param([string]$PreferId)
+    $removed = 0
+    $mergedPairs = 0
+    $guard = 0
+    while ($guard -lt 200) {
+        $guard++
+        $games = @($script:Store.games)
+        $pair = $null
+        for ($i = 0; $i -lt $games.Count; $i++) {
+            $left = $games[$i]
+            if (-not $left) { continue }
+            for ($j = $i + 1; $j -lt $games.Count; $j++) {
+                $right = $games[$j]
+                if (-not $right) { continue }
+                if (-not (Test-GamesSameIdentity $left $right)) { continue }
+                $keeper = $left
+                $loser = $right
+                $leftId = [string]$left.id
+                $rightId = [string]$right.id
+                if ($PreferId) {
+                    if ($rightId -eq $PreferId -and $leftId -ne $PreferId) {
+                        $keeper = $right
+                        $loser = $left
+                    }
+                } else {
+                    $leftScore = Get-GameDuplicateScore $left
+                    $rightScore = Get-GameDuplicateScore $right
+                    if ($rightScore -gt $leftScore) {
+                        $keeper = $right
+                        $loser = $left
+                    }
+                }
+                $pair = @{ Keeper = $keeper; Loser = $loser }
+                break
+            }
+            if ($pair) { break }
+        }
+        if (-not $pair) { break }
+        if (Merge-DuplicateGamePair $pair.Keeper $pair.Loser) {
+            $mergedPairs++
+            $removed++
+        } else {
+            break
+        }
+    }
+    return @{
+        merged = $mergedPairs
+        removed = $removed
+        remaining = (Measure-LibraryDuplicateCount)
+    }
+}
+
+function Measure-LibraryDuplicateCount {
+    $games = @($script:Store.games)
+    $claimed = @{}
+    $extras = 0
+    for ($i = 0; $i -lt $games.Count; $i++) {
+        $left = $games[$i]
+        if (-not $left) { continue }
+        $leftId = [string]$left.id
+        if (-not $leftId -or $claimed.ContainsKey($leftId)) { continue }
+        $claimed[$leftId] = $true
+        for ($j = $i + 1; $j -lt $games.Count; $j++) {
+            $right = $games[$j]
+            if (-not $right) { continue }
+            $rightId = [string]$right.id
+            if (-not $rightId -or $claimed.ContainsKey($rightId)) { continue }
+            if (Test-GamesSameIdentity $left $right) {
+                $claimed[$rightId] = $true
+                $extras++
+            }
+        }
+    }
+    return $extras
 }
 
 function Add-PlaySession {
