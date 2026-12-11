@@ -9,6 +9,7 @@ import {
 import { error, json, options } from "@/lib/http";
 import { syncMetaFromState } from "@/lib/library-sync";
 import { liveByUserIds } from "@/lib/live";
+import { playtimeTotalsByUserIds } from "@/lib/playtime-stats";
 import { ownerProfileFields } from "@/lib/presence";
 import {
   activityEvents,
@@ -64,10 +65,11 @@ async function loadFriendsBundle(userId: string) {
     .map((row) =>
       row.requesterId === userId ? row.addresseeId : row.requesterId,
     );
-  const [profileMap, liveMap, privacyMap] = await Promise.all([
+  const [profileMap, liveMap, privacyMap, playtimeMap] = await Promise.all([
     profilesByUserIds(otherIds),
     liveByUserIds(acceptedIds),
     privacyByUserIds(acceptedIds),
+    playtimeTotalsByUserIds(userId, acceptedIds),
   ]);
 
   const enriched = rows.map((row) => {
@@ -80,12 +82,15 @@ async function loadFriendsBundle(userId: string) {
       row.status === "accepted" && canShowLive
         ? liveMap.get(otherId) || null
         : null;
+    const playtime =
+      row.status === "accepted" ? playtimeMap.get(otherId) || null : null;
     return {
       id: row.id,
       status: row.status,
       direction: row.requesterId === userId ? "outgoing" : "incoming",
       createdAt: row.createdAt,
       live,
+      playtime,
       user: profile
         ? {
             userId: profile.userId,

@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.6</span>
+        <span id="app-version" class="app-version">1.4.7</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -131,12 +131,12 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.6</h2>
+  <h2 id="changes-version">1.4.7</h2>
   <ul id="changes-notes">
-    <li>Auto-adds every detected launcher game (Steam installed + owned, Epic, GOG, Riot, Xbox, FiveM, Minecraft) after boot — not only uninstalled Steam / EA / Ubisoft</li>
-    <li>Deferred library warmup always runs after the first snapshot, including after -quick restart, and no longer waits for an idle gap while the UI polls</li>
-    <li>Detects Counter-Strike 2, FiveM, and Source SDK Base 2007 (old FiveM); seeds Fortnite hours from local Epic SecondsPlayed and keeps syncing them</li>
-    <li>Auto-fetches missing covers after import; failed cover downloads keep a usable remote Steam URL instead of wiping art</li>
+    <li>Faster UI refreshes: Online paints from a local cache, soft-revalidates in the background, and skips busy spinners when data is already on screen</li>
+    <li>Friend add/accept/remove updates the list immediately (optimistic) while the server catches up</li>
+    <li>Online live clocks tick in place without rebuilding the whole Friends/Feed view</li>
+    <li>Bigger Friends cards: large avatars, Playing/Offline status, synced playtime hours, and a prominent live-game block with cover art</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

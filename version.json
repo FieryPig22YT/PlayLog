@@ -1,9 +1,9 @@
 {
-  "version": "1.4.6",
+  "version": "1.4.7",
   "notes": [
-    "Auto-adds every detected launcher game (Steam installed + owned, Epic, GOG, Riot, Xbox, FiveM, Minecraft) after boot — not only uninstalled Steam / EA / Ubisoft",
-    "Deferred library warmup always runs after the first snapshot, including after -quick restart, and no longer waits for an idle gap while the UI polls",
-    "Detects Counter-Strike 2, FiveM, and Source SDK Base 2007 (old FiveM); seeds Fortnite hours from local Epic SecondsPlayed and keeps syncing them",
-    "Auto-fetches missing covers after import; failed cover downloads keep a usable remote Steam URL instead of wiping art"
+    "Faster UI refreshes: Online paints from a local cache, soft-revalidates in the background, and skips busy spinners when data is already on screen",
+    "Friend add/accept/remove updates the list immediately (optimistic) while the server catches up",
+    "Online live clocks tick in place without rebuilding the whole Friends/Feed view",
+    "Bigger Friends cards: large avatars, Playing/Offline status, synced playtime hours, and a prominent live-game block with cover art"
   ]
 }

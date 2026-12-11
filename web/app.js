@@ -75,9 +75,12 @@ const ui = {
 const coverWarm = new Map();
 const COVER_WARM_LIMIT = 240;
 const SNAP_CACHE_KEY = "playlog-snap-cache";
-const ONLINE_CACHE_MS = 60000;
-const ONLINE_TAB_CACHE_MS = 45000;
+const ONLINE_STATE_KEY = "playlog-online-cache";
+const ONLINE_CACHE_MS = 90000;
+const ONLINE_TAB_CACHE_MS = 60000;
+const ONLINE_STALE_MS = 20000;
 const LIVE_SYNC_MS = 30000;
+let onlineRefreshQueued = null;
 const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 12000;
 const LIBRARY_AUTOSYNC_PERIOD_MS = 5 * 60 * 1000;
 const LIBRARY_AUTOSYNC_RETRY_MS = 45000;
@@ -298,6 +301,7 @@ function clearOnlineSession() {
   ui.online.libraryAutosyncInFlight = false;
   ui.online.libraryAutosyncPaused = false;
   ui.online.libraryAutosyncConflict = false;
+  try { localStorage.removeItem(ONLINE_STATE_KEY); } catch (_) {}
   ui.online.libraryConflictToasted = false;
   ui.online.libraryAutosyncStatus = "";
   ui.online.libraryAutosyncError = "";
@@ -320,7 +324,69 @@ function onlineAvatarUrl(user) {
 function onlineAvatar(user, size) {
   const name = (user && (user.displayName || user.username || user.name)) || "Player";
   const url = onlineAvatarUrl(user);
-  return `<div class="cover online-avatar${size === "tiny" ? " tiny" : ""}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
+  const sizeClass = size === "lg" ? " lg" : size === "md" ? " md" : size === "tiny" ? " tiny" : "";
+  return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
+}
+
+function cacheOnlineState() {
+  if (!ui.online.token || !ui.online.user) return;
+  try {
+    localStorage.setItem(ONLINE_STATE_KEY, JSON.stringify({
+      at: Date.now(),
+      user: ui.online.user,
+      profile: ui.online.profile,
+      privacy: ui.online.privacy,
+      preferences: ui.online.preferences,
+      friends: ui.online.friends,
+      pending: ui.online.pending,
+      ofFriends: ui.online.ofFriends,
+      leaderboard: ui.online.leaderboard,
+      feed: ui.online.feed,
+      live: ui.online.live,
+      sync: ui.online.sync,
+      lastSyncAt: ui.online.lastSyncAt || "",
+      onlineScope: ui.onlineScope || "global"
+    }));
+  } catch (_) {
+    try { localStorage.removeItem(ONLINE_STATE_KEY); } catch (__) {}
+  }
+}
+
+function loadCachedOnlineState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ONLINE_STATE_KEY) || "null");
+    if (!raw || !raw.user || !raw.at) return null;
+    // Drop stale caches after a day so privacy / friends do not linger forever offline.
+    if (Date.now() - raw.at > 24 * 60 * 60 * 1000) return null;
+    return raw;
+  } catch (_) {
+    return null;
+  }
+}
+
+function hydrateOnlineFromCache() {
+  if (!ui.online.token || ui.online.user) return false;
+  const cached = loadCachedOnlineState();
+  if (!cached) return false;
+  ui.online.user = cached.user || null;
+  ui.online.profile = cached.profile || null;
+  ui.online.privacy = cached.privacy || null;
+  ui.online.preferences = cached.preferences || null;
+  ui.online.friends = arr(cached.friends);
+  ui.online.pending = arr(cached.pending);
+  ui.online.ofFriends = arr(cached.ofFriends);
+  ui.online.leaderboard = arr(cached.leaderboard);
+  ui.online.feed = arr(cached.feed);
+  ui.online.live = arr(cached.live);
+  ui.online.sync = cached.sync || null;
+  ui.online.lastSyncAt = cached.lastSyncAt || "";
+  ui.online.loadedAt = cached.at || 0;
+  if (!ui.online.tabLoadedAt) ui.online.tabLoadedAt = Object.create(null);
+  // Mark tabs warm so first paint is instant; soft refresh will revalidate.
+  ["account", "friends", "ranks", "feed"].forEach((tab) => {
+    ui.online.tabLoadedAt[tab] = cached.at || Date.now();
+  });
+  return true;
 }
 
 function onlineLastSeenLabel(profile) {
@@ -422,6 +488,7 @@ function applyOnlineBundle(data) {
       ui.online.libraryPushRevision = String(data.sync.libraryRevision);
     }
   }
+  cacheOnlineState();
 }
 
 function liveElapsedLabel(live) {
@@ -494,25 +561,49 @@ async function syncLiveActivity(force) {
 
 async function refreshOnline(force, opts) {
   if (!ui.online.token) return false;
-  if (ui.onlineBusy) return false;
+  if (!ui.online.user) hydrateOnlineFromCache();
   const tab = (opts && opts.tab) || ui.onlineTab || "account";
+  const soft = !!(opts && opts.soft);
+  const background = !!(opts && opts.background);
+  const revalidate = !!(opts && opts.revalidate);
   if (force) {
     ui.online.tabLoadedAt = Object.create(null);
     ui.online.loadedAt = 0;
   }
   const tabAt = (ui.online.tabLoadedAt && ui.online.tabLoadedAt[tab]) || 0;
-  if (!force && ui.online.user && tabAt && Date.now() - tabAt < ONLINE_TAB_CACHE_MS) {
+  const age = tabAt ? Date.now() - tabAt : Infinity;
+  const fresh = !!ui.online.user && age < ONLINE_TAB_CACHE_MS;
+  const warm = !!ui.online.user && age < ONLINE_CACHE_MS;
+
+  if (!force && !revalidate && fresh) {
     syncLiveActivity(false);
+    // Stale-while-revalidate once — background fetch bypasses the fresh short-circuit.
+    if (age >= ONLINE_STALE_MS && !ui.onlineBusy && !background) {
+      setTimeout(() => {
+        if (!ui.online.token || ui.onlineBusy) return;
+        refreshOnline(false, { tab, soft: true, background: true, revalidate: true });
+      }, 0);
+    }
     return true;
   }
-  if (!force && ui.online.loadedAt && Date.now() - ui.online.loadedAt < ONLINE_CACHE_MS && ui.online.user && tabAt) {
+  if (!force && !revalidate && warm && tabAt) {
     syncLiveActivity(false);
+    if (!ui.onlineBusy && !background) {
+      setTimeout(() => {
+        if (!ui.online.token || ui.onlineBusy) return;
+        refreshOnline(false, { tab, soft: true, background: true, revalidate: true });
+      }, 0);
+    }
     return true;
   }
 
-  // Soft paint: never set busy until after the first signed-in frame if we already have data.
+  // Soft / optimistic path: keep showing cached Online data; never block with a busy spinner.
   const hadUser = !!ui.online.user;
-  if (!hadUser) {
+  if (ui.onlineBusy) {
+    onlineRefreshQueued = { force: !!force, tab, soft: true, background: true, revalidate: true };
+    return false;
+  }
+  if (!hadUser && !soft && !background) {
     ui.onlineBusy = true;
     paintOnlineIfVisible(false);
   }
@@ -532,14 +623,28 @@ async function refreshOnline(force, opts) {
 
     // Defer of-friends unless Friends tab already asked for it.
     if (tab !== "friends" && parts.indexOf("ofFriends") < 0) {
-      onlineApi("/api/online/bundle?parts=ofFriends").then((extra) => {
-        applyOnlineBundle(extra);
-        paintOnlineIfVisible(false);
-      }).catch(() => {});
+      setTimeout(() => {
+        onlineApi("/api/online/bundle?parts=ofFriends").then((extra) => {
+          applyOnlineBundle(extra);
+          paintOnlineIfVisible(false);
+        }).catch(() => {});
+      }, 0);
     }
     syncLiveActivity(true);
     ensureLibraryAutosyncLoop();
     scheduleLibraryAutosync("online-ready");
+    if (onlineRefreshQueued) {
+      const next = onlineRefreshQueued;
+      onlineRefreshQueued = null;
+      if (next.tab !== tab || next.force || next.revalidate) {
+        setTimeout(() => refreshOnline(!!next.force, {
+          tab: next.tab,
+          soft: true,
+          background: true,
+          revalidate: true
+        }), 0);
+      }
+    }
     return true;
   } catch (error) {
     ui.onlineError = error.message || "Online unavailable";
@@ -1377,11 +1482,17 @@ function viewKey(viewName) {
   if (view === "online") {
     const o = ui.online;
     const privacy = o.privacy || {};
+    // Structure only — live clocks tick via patchOnlineLive, not full rebuilds.
     const liveFp = arr(o.live).map((item) => [
       item.isSelf ? 1 : 0,
       item.user && item.user.username || "",
-      item.gameKey || "",
-      Math.floor((Number(item.sessionSeconds) || 0) / 30)
+      item.gameKey || ""
+    ].join("~")).join(",");
+    const friendsFp = arr(o.friends).map((item) => [
+      item.id || "",
+      item.user && item.user.username || "",
+      item.live && item.live.gameKey || "",
+      item.playtime && item.playtime.totalSeconds || 0
     ].join("~")).join(",");
     return [
       "online",
@@ -1395,6 +1506,7 @@ function viewKey(viewName) {
       o.profile && o.profile.displayName || "",
       o.profile && o.profile.avatarUrl || "",
       o.friends.length,
+      friendsFp,
       o.pending.length,
       o.ofFriends.length,
       o.leaderboard.length,
@@ -1878,27 +1990,81 @@ function onlineLookedUpHtml() {
   const games = play && arr(play.topGames).length
     ? `<div class="stack">${arr(play.topGames).slice(0, 5).map((game) => `<div class="tile online-tile"><strong>${esc(game.gameName)}</strong><span class="meta">${esc(formatHours(game.totalSeconds))}</span></div>`).join("")}</div>`
     : `<p class="muted">Playtime hidden or empty.</p>`;
-  const liveLine = live
-    ? `<p class="meta online-live-line">Playing now: ${esc(live.gameName || "a game")} · ${esc(liveElapsedLabel(live))}</p>`
-    : "";
   return `<div class="online-lookup">
-    <div class="online-head">${onlineAvatar(profile, "tiny")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${liveLine}</div></div>
+    <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineLiveGameHtml(live, false)}</div></div>
     ${profile.bio ? `<p>${esc(profile.bio)}</p>` : ""}
-    ${play ? `<p class="meta">${esc(formatHours(play.totalSeconds))} across ${esc(String(play.gameCount))} games</p>` : ""}
+    ${play ? `<p class="online-friend-stats"><span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span><span class="online-friend-stat">${esc(String(play.gameCount))} games</span></p>` : ""}
     ${games}
     ${data.relation === "other" ? `<div class="actions"><button type="button" class="primary" data-act="online-friend-request" data-username="${esc(profile.username)}">Add friend</button></div>` : ""}
   </div>`;
 }
 
+function onlineClockAttrs(live) {
+  if (!live) return "";
+  const started = live.startedAt ? String(live.startedAt) : "";
+  const seconds = Math.max(0, Math.floor(Number(live.sessionSeconds) || 0));
+  return ` data-online-clock="${esc(started)}" data-online-sec="${esc(String(seconds))}"`;
+}
+
+function onlineLiveGameHtml(live, compact) {
+  if (!live) return "";
+  const cover = live.coverUrl
+    ? `<div class="online-live-cover"><img alt="" src="${esc(live.coverUrl)}" onerror="this.parentNode.style.display='none'" /></div>`
+    : "";
+  const clock = `<span class="online-live-line"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`;
+  if (compact) {
+    return `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${clock}</p>`;
+  }
+  return `<div class="online-live-game">
+    ${cover}
+    <div class="grow">
+      <strong>${esc(live.gameName || "a game")}</strong>
+      <p class="meta">In session · ${clock}</p>
+    </div>
+  </div>`;
+}
+
 function onlinePersonRow(user, actions, live) {
   if (!user) return "";
-  const liveLine = live
-    ? `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${esc(liveElapsedLabel(live))}</p>`
-    : "";
   return `<article class="online-row${live ? " is-live" : ""}">
-    ${onlineAvatar(user, "tiny")}
-    <div class="grow"><strong>${esc(user.displayName || user.username || "Player")}</strong><p class="meta">@${esc(user.username || "")}</p>${liveLine}</div>
+    ${onlineAvatar(user, "md")}
+    <div class="grow"><strong>${esc(user.displayName || user.username || "Player")}</strong><p class="meta">@${esc(user.username || "")}</p>${onlineLiveGameHtml(live, true)}</div>
     <div class="actions">${actions || ""}</div>
+  </article>`;
+}
+
+function onlineFriendCard(item) {
+  const user = item && item.user;
+  if (!user) return "";
+  const live = item.live || null;
+  const play = item.playtime || null;
+  const status = live
+    ? `<span class="online-status is-playing">Playing</span>`
+    : `<span class="online-status">Offline</span>`;
+  const hours = play
+    ? `<span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span>`
+    : "";
+  const games = play && play.gameCount
+    ? `<span class="online-friend-stat">${esc(String(play.gameCount))} games</span>`
+    : "";
+  const stats = hours || games
+    ? `<p class="online-friend-stats">${hours}${games}</p>`
+    : `<p class="meta online-friend-stats">Playtime hidden or not synced yet</p>`;
+  return `<article class="online-friend${live ? " is-live" : ""}">
+    ${onlineAvatar(user, "lg")}
+    <div class="grow">
+      <div class="online-friend-head">
+        <strong>${esc(user.displayName || user.username || "Player")}</strong>
+        ${status}
+      </div>
+      <p class="meta">@${esc(user.username || "")}</p>
+      ${stats}
+      ${onlineLiveGameHtml(live, false)}
+    </div>
+    <div class="actions online-friend-actions">
+      <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username || "")}">Profile</button>
+      <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Remove</button>
+    </div>
   </article>`;
 }
 
@@ -1909,8 +2075,11 @@ function onlineLiveStripHtml() {
     const who = item.user ? (item.user.displayName || item.user.username) : (item.isSelf ? "You" : "Someone");
     const user = item.user || { displayName: who, username: "" };
     return `<article class="online-row is-live">
-      ${onlineAvatar(user, "tiny")}
-      <div class="grow"><strong>${esc(who)}</strong><p class="meta">Playing ${esc(item.gameName || "a game")} · ${esc(liveElapsedLabel(item))}</p></div>
+      ${onlineAvatar(user, "md")}
+      <div class="grow">
+        <strong>${esc(who)}</strong>
+        ${onlineLiveGameHtml(item, false)}
+      </div>
       ${user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username)}">Profile</button>` : ""}
     </article>`;
   }).join("");
@@ -1925,9 +2094,7 @@ function onlineFriendsHtml() {
   const outgoing = pending.filter((item) => item.direction === "outgoing");
   const suggestions = ui.online.ofFriends;
   const friendRows = friends.length
-    ? friends.map((item) => onlinePersonRow(item.user, `
-        <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user && item.user.username || "")}">Profile</button>
-        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Remove</button>`, item.live)).join("")
+    ? friends.map((item) => onlineFriendCard(item)).join("")
     : `<p class="muted">No friends yet. Send a request by username.</p>`;
   const incomingRows = incoming.length
     ? incoming.map((item) => onlinePersonRow(item.user, `
@@ -1943,22 +2110,25 @@ function onlineFriendsHtml() {
         <span class="meta">${esc(String(user.mutualFriendCount || 0))} mutual</span>
         <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
     : `<p class="muted">No suggestions yet.</p>`;
-  return `<div class="online-grid">
+  return `<div class="online-friends-layout">
     ${onlineLiveStripHtml()}
-    <section class="panel">
-      <h2>Add friend</h2>
-      <label class="field"><span>Username</span><input id="online-friend-user" placeholder="username" /></label>
-      <div class="actions"><button type="button" class="primary" data-act="online-friend-request">Send request</button></div>
-    </section>
-    <section class="panel">
+    <section class="panel online-friends-panel">
       <h2>Friends</h2>
-      <div class="stack">${friendRows}</div>
+      <p class="meta online-friends-lead">${friends.length ? friends.length + " friend" + (friends.length === 1 ? "" : "s") : "Add people to see playtime and live games here."}</p>
+      <div class="stack online-friends-stack">${friendRows}</div>
     </section>
-    ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
-    <section class="panel">
-      <h2>People you may know</h2>
-      <div class="stack">${suggestRows}</div>
-    </section>
+    <div class="online-grid">
+      <section class="panel">
+        <h2>Add friend</h2>
+        <label class="field"><span>Username</span><input id="online-friend-user" placeholder="username" /></label>
+        <div class="actions"><button type="button" class="primary" data-act="online-friend-request">Send request</button></div>
+      </section>
+      ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
+      <section class="panel">
+        <h2>People you may know</h2>
+        <div class="stack">${suggestRows}</div>
+      </section>
+    </div>
   </div>`;
 }
 
@@ -1968,7 +2138,7 @@ function onlineRanksHtml() {
   const list = rows.length
     ? rows.map((row) => `<article class="online-row${row.isSelf ? " self" : ""}">
         <span class="online-rank">${esc(String(row.rank))}</span>
-        ${onlineAvatar(row, "tiny")}
+        ${onlineAvatar(row, "md")}
         <div class="grow"><strong>${esc(row.displayName || row.username)}</strong><p class="meta">@${esc(row.username)} · ${esc(String(row.gameCount))} games</p></div>
         <em>${esc(formatHours(row.totalSeconds))}</em>
         <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">Open</button>
@@ -1999,7 +2169,7 @@ function onlineFeedHtml() {
   const feed = ui.online.feed;
   const rows = feed.length
     ? feed.map((item) => `<article class="online-row${item.type === "now_playing" ? " is-live" : ""}">
-        ${onlineAvatar(item.user, "tiny")}
+        ${onlineAvatar(item.user, "md")}
         <div class="grow"><strong>${esc(onlineFeedLabel(item))}</strong><p class="meta">${esc(formatWhen(item.createdAt))}</p></div>
         ${item.user && item.user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user.username)}">Profile</button>` : ""}
       </article>`).join("")
@@ -2554,6 +2724,18 @@ function tickLiveClocks() {
   if (any) patchLive();
 }
 
+function patchOnlineLive() {
+  document.querySelectorAll("[data-online-clock]").forEach((el) => {
+    const started = el.dataset.onlineClock ? new Date(el.dataset.onlineClock).getTime() : 0;
+    let seconds = Math.max(0, Math.floor(Number(el.dataset.onlineSec) || 0));
+    if (started && !Number.isNaN(started)) {
+      const fromStart = Math.floor((Date.now() - started) / 1000);
+      if (fromStart > seconds) seconds = fromStart;
+    }
+    el.textContent = formatClock(seconds);
+  });
+}
+
 function patchLive() {
   document.querySelectorAll("[data-pt]").forEach((el) => {
     const game = gameById(el.dataset.pt);
@@ -2566,6 +2748,7 @@ function patchLive() {
     const active = ui.snap && ui.snap.activeGameId === (game && game.id);
     el.textContent = active && session ? "Live " + formatClock(session.seconds) : "";
   });
+  patchOnlineLive();
   document.querySelectorAll("[data-game]").forEach((el) => {
     el.classList.toggle("is-live", !!(ui.snap && el.dataset.game === ui.snap.activeGameId));
   });
@@ -2949,7 +3132,8 @@ async function onClick(event) {
     return;
   }
   if (act === "online-refresh") {
-    await refreshOnline(true);
+    const had = !!ui.online.user;
+    await refreshOnline(true, { soft: had, tab: ui.onlineTab });
     toast(ui.onlineError || "Online refreshed");
     return;
   }
@@ -3156,33 +3340,83 @@ async function onClick(event) {
       toast("Enter a username");
       return;
     }
-    try {
-      await onlineApi("/api/friends/request", { method: "POST", body: { username } });
-      toast("Friend request sent");
-      await refreshOnline(true);
-    } catch (error) {
-      toast(error.message || "Could not send request");
+    const input = document.getElementById("online-friend-user");
+    if (input) input.value = "";
+    // Optimistic outgoing pending row when we already know the person from suggestions/lookup.
+    const known = arr(ui.online.ofFriends).find((user) => (user.username || "").toLowerCase() === username)
+      || (ui.online.lookedUp && ui.online.lookedUp.profile && (ui.online.lookedUp.profile.username || "").toLowerCase() === username
+        ? ui.online.lookedUp.profile
+        : null);
+    const tempId = "local-" + username;
+    if (known) {
+      ui.online.ofFriends = arr(ui.online.ofFriends).filter((user) => (user.username || "").toLowerCase() !== username);
+      ui.online.pending = arr(ui.online.pending).concat([{
+        id: tempId,
+        status: "pending",
+        direction: "outgoing",
+        user: known
+      }]);
+      cacheOnlineState();
+      paintOnlineIfVisible(true);
     }
+    toast("Friend request sent");
+    onlineApi("/api/friends/request", { method: "POST", body: { username } }).then(() => {
+      refreshOnline(true, { soft: true, background: true, tab: "friends" });
+    }).catch((error) => {
+      if (known) {
+        ui.online.pending = arr(ui.online.pending).filter((item) => item.id !== tempId);
+        paintOnlineIfVisible(true);
+      }
+      toast(error.message || "Could not send request");
+    });
     return;
   }
   if (act === "online-friend-accept") {
-    try {
-      await onlineApi("/api/friends/" + encodeURIComponent(id) + "/accept", { method: "POST", body: {} });
-      toast("Friend added");
-      await refreshOnline(true);
-    } catch (error) {
-      toast(error.message || "Could not accept");
+    const pending = arr(ui.online.pending).find((item) => String(item.id) === String(id));
+    if (pending) {
+      ui.online.pending = arr(ui.online.pending).filter((item) => String(item.id) !== String(id));
+      ui.online.friends = arr(ui.online.friends).concat([{
+        id: pending.id,
+        status: "accepted",
+        direction: pending.direction,
+        user: pending.user,
+        live: null,
+        playtime: null
+      }]);
+      cacheOnlineState();
+      paintOnlineIfVisible(true);
     }
+    toast("Friend added");
+    onlineApi("/api/friends/" + encodeURIComponent(id) + "/accept", { method: "POST", body: {} }).then(() => {
+      refreshOnline(true, { soft: true, background: true, tab: "friends" });
+    }).catch((error) => {
+      if (pending) {
+        ui.online.friends = arr(ui.online.friends).filter((item) => String(item.id) !== String(id));
+        ui.online.pending = arr(ui.online.pending).concat([pending]);
+        paintOnlineIfVisible(true);
+      }
+      toast(error.message || "Could not accept");
+    });
     return;
   }
   if (act === "online-friend-remove") {
-    try {
-      await onlineApi("/api/friends/" + encodeURIComponent(id) + "/remove", { method: "POST", body: {} });
-      toast("Updated");
-      await refreshOnline(true);
-    } catch (error) {
-      toast(error.message || "Could not update friendship");
+    const pending = arr(ui.online.pending).find((item) => String(item.id) === String(id));
+    const friend = arr(ui.online.friends).find((item) => String(item.id) === String(id));
+    if (pending) ui.online.pending = arr(ui.online.pending).filter((item) => String(item.id) !== String(id));
+    if (friend) ui.online.friends = arr(ui.online.friends).filter((item) => String(item.id) !== String(id));
+    if (pending || friend) {
+      cacheOnlineState();
+      paintOnlineIfVisible(true);
     }
+    toast("Updated");
+    onlineApi("/api/friends/" + encodeURIComponent(id) + "/remove", { method: "POST", body: {} }).then(() => {
+      refreshOnline(true, { soft: true, background: true, tab: "friends" });
+    }).catch((error) => {
+      if (pending) ui.online.pending = arr(ui.online.pending).concat([pending]);
+      if (friend) ui.online.friends = arr(ui.online.friends).concat([friend]);
+      paintOnlineIfVisible(true);
+      toast(error.message || "Could not update friendship");
+    });
     return;
   }
   if (act === "online-lookup" || act === "online-lookup-user") {
@@ -3730,6 +3964,10 @@ const cachedSnap = loadCachedSnapshot();
 if (cachedSnap) {
   apply(cachedSnap, true);
   markBootReady();
+}
+// Instant Online paint from the last signed-in bundle while a soft refresh catches up.
+if (ui.online.token && hydrateOnlineFromCache() && ui.view === "online") {
+  render(true);
 }
 // Essential local paint first; Online + update check wait until after the splash.
 refresh();

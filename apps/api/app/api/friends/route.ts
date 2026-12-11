@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { privacyByUserIds, profilesByUserIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
 import { liveByUserIds } from "@/lib/live";
+import { playtimeTotalsByUserIds } from "@/lib/playtime-stats";
 import { friendships } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
 
@@ -28,10 +29,11 @@ export async function GET(request: Request) {
     .map((row) =>
       row.requesterId === session.user.id ? row.addresseeId : row.requesterId,
     );
-  const [profileMap, liveMap, privacyMap] = await Promise.all([
+  const [profileMap, liveMap, privacyMap, playtimeMap] = await Promise.all([
     profilesByUserIds(otherIds),
     liveByUserIds(acceptedIds),
     privacyByUserIds(acceptedIds),
+    playtimeTotalsByUserIds(session.user.id, acceptedIds),
   ]);
 
   const enriched = rows.map((row) => {
@@ -49,6 +51,8 @@ export async function GET(request: Request) {
         row.status === "accepted" && canShowLive
           ? liveMap.get(otherId) || null
           : null,
+      playtime:
+        row.status === "accepted" ? playtimeMap.get(otherId) || null : null,
       user: profile
         ? {
             userId: profile.userId,
