@@ -119,8 +119,13 @@ namespace Playlog
         bool exitAnimating;
         bool webViewHooked;
         bool appPainted;
+        bool bootFailsafeArmed;
         int appNavTries;
         int navWatchGen;
+        int bootFailsafeGen;
+        int paintPollGen;
+        const string AppUrl = "http://127.0.0.1:48123/";
+        const string ReadyUrl = "http://127.0.0.1:48123/api/ready";
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -282,6 +287,7 @@ namespace Playlog
                 // In-memory splash (boot-host HTML + embedded mark). Avoid file:// so a missing
                 // favicon or locked profile cannot leave a blank WebView after status is hidden.
                 view.CoreWebView2.NavigateToString(BuildSplashHtml());
+                ArmBootFailsafe();
                 ThreadPool.QueueUserWorkItem(delegate { WaitForTrackerThenNavigate(); });
             }
             catch
@@ -296,47 +302,59 @@ namespace Playlog
             webViewHooked = true;
             view.CoreWebView2.Settings.AreDevToolsEnabled = false;
             view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            // Paint is confirmed from Source / SourceChanged, not NavigationCompleted cancel.
             view.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
+            view.CoreWebView2.SourceChanged += OnSourceChanged;
             view.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
+        }
+
+        void OnSourceChanged(object sender, CoreWebView2SourceChangedEventArgs e)
+        {
+            try { MaybeFinishAppPaint(); } catch { }
         }
 
         void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
             try
             {
-                if (e.IsSuccess)
+                // Handoff is ready-poll → Navigate(AppUrl). Do not treat cancel/success
+                // as the splash→app gate; splash completion can fire after Navigate.
+                if (MaybeFinishAppPaint()) return;
+                if (!appNavigated && e.IsSuccess)
                 {
-                    // Only hide the label once something actually painted.
+                    // Splash HTML painted — hide the WinForms overlay so the logo splash shows.
                     status.Visible = false;
-                    if (appNavigated) appPainted = true;
                     return;
                 }
-                // Leaving the host splash for http://127.0.0.1 cancels the splash navigation.
-                // That must not be treated as an app-load failure or we re-Navigate forever.
-                if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
-                    return;
-                if (appNavigated && !appPainted)
+                if (!appNavigated && !e.IsSuccess)
                 {
-                    // App URL failed (connection reset / blank document) — retry then Edge.
-                    if (appNavTries < 3)
-                    {
-                        appNavTries++;
-                        ThreadPool.QueueUserWorkItem(delegate
-                        {
-                            Thread.Sleep(350);
-                            try { BeginInvoke(new Action(NavigateToApp)); } catch { }
-                        });
-                        return;
-                    }
-                    FallBackToEdgeOrError();
-                    return;
+                    status.Text = "Starting Playlog…";
+                    status.Visible = true;
+                    status.BringToFront();
                 }
-                // Splash navigate failed — keep status visible so the window is never blank.
-                status.Text = "Starting Playlog…";
-                status.Visible = true;
-                status.BringToFront();
             }
             catch { }
+        }
+
+        bool AppDocumentLoaded()
+        {
+            try
+            {
+                if (view == null || view.CoreWebView2 == null) return false;
+                string src = view.CoreWebView2.Source ?? "";
+                return src.IndexOf("127.0.0.1:48123", StringComparison.OrdinalIgnoreCase) >= 0
+                    || src.IndexOf("localhost:48123", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { return false; }
+        }
+
+        bool MaybeFinishAppPaint()
+        {
+            if (!AppDocumentLoaded()) return false;
+            appNavigated = true;
+            appPainted = true;
+            status.Visible = false;
+            return true;
         }
 
         void OnWebViewProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
@@ -458,14 +476,13 @@ namespace Playlog
                 if (!PortOpen()) StartTracker();
                 for (int i = 0; i < 150 && !PortOpen(); i++) Thread.Sleep(100);
                 if (!PortOpen()) throw new Exception("Playlog could not start its tracker. Quit from the tray, then open Playlog again.");
-                // Require a real HTTP ready probe — never navigate into a refused connection.
-                bool ready = false;
+                // Wait for GET /api/ready, then always Navigate to the app URL.
+                // The failsafe still forces Navigate if this probe never answers.
                 for (int i = 0; i < 80; i++)
                 {
-                    if (HttpReady()) { ready = true; break; }
+                    if (HttpReady()) break;
                     Thread.Sleep(100);
                 }
-                if (!ready) throw new Exception("Playlog tracker opened its port but did not answer. Quit from the tray, then open Playlog again.");
                 BeginInvoke(new Action(NavigateToApp));
             }
             catch (Exception ex)
@@ -478,10 +495,11 @@ namespace Playlog
         {
             try
             {
-                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/ready");
+                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(ReadyUrl);
                 request.Method = "GET";
                 request.Timeout = 400;
                 request.ReadWriteTimeout = 400;
+                request.KeepAlive = false;
                 using (System.Net.WebResponse response = request.GetResponse())
                 {
                     return true;
@@ -494,18 +512,20 @@ namespace Playlog
         {
             try
             {
+                if (quitting) return;
+                if (MaybeFinishAppPaint()) return;
                 if (view == null || view.CoreWebView2 == null)
                 {
                     FallBackToEdgeOrError();
                     return;
                 }
-                if (appPainted) return;
                 appNavigated = true;
                 int gen = ++navWatchGen;
-                view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
+                view.CoreWebView2.Navigate(AppUrl);
+                StartPaintPoll();
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    Thread.Sleep(5000);
+                    Thread.Sleep(4000);
                     try { BeginInvoke(new Action(delegate { OnNavWatchdog(gen); })); }
                     catch { }
                 });
@@ -516,19 +536,98 @@ namespace Playlog
             }
         }
 
+        void StartPaintPoll()
+        {
+            int gen = ++paintPollGen;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                for (int i = 0; i < 24; i++)
+                {
+                    Thread.Sleep(250);
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (gen != paintPollGen || quitting) return;
+                            MaybeFinishAppPaint();
+                        }));
+                    }
+                    catch { return; }
+                }
+            });
+        }
+
         void OnNavWatchdog(int gen)
         {
-            if (gen != navWatchGen || appPainted || quitting) return;
+            if (gen != navWatchGen || quitting) return;
+            if (MaybeFinishAppPaint()) return;
             if (appNavTries < 3)
             {
                 appNavTries++;
-                status.Text = "Still opening Playlog…";
-                status.Visible = true;
-                status.BringToFront();
                 NavigateToApp();
                 return;
             }
-            FallBackToEdgeOrError();
+            ForceOpenAppUi();
+        }
+
+        void ArmBootFailsafe()
+        {
+            if (bootFailsafeArmed) return;
+            bootFailsafeArmed = true;
+            int gen = ++bootFailsafeGen;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(8000);
+                try { BeginInvoke(new Action(delegate { OnBootFailsafe(gen); })); }
+                catch { }
+            });
+        }
+
+        void OnBootFailsafe(int gen)
+        {
+            if (gen != bootFailsafeGen || quitting) return;
+            if (MaybeFinishAppPaint()) return;
+            ForceOpenAppUi();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(4000);
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (gen != bootFailsafeGen || quitting) return;
+                        if (MaybeFinishAppPaint()) return;
+                        FallBackToEdgeOrError();
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        void ForceOpenAppUi()
+        {
+            try
+            {
+                if (quitting) return;
+                if (MaybeFinishAppPaint()) return;
+                if (view == null || view.CoreWebView2 == null)
+                {
+                    FallBackToEdgeOrError();
+                    return;
+                }
+                if (!PortOpen())
+                {
+                    try { StartTracker(); } catch { }
+                }
+                appNavigated = true;
+                view.CoreWebView2.Navigate(AppUrl);
+                StartPaintPoll();
+                status.Visible = false;
+            }
+            catch
+            {
+                FallBackToEdgeOrError();
+            }
         }
 
         string BuildSplashHtml()
@@ -542,6 +641,7 @@ namespace Playlog
                     string html = File.ReadAllText(host);
                     html = html.Replace("src=\"favicon.svg\"", "src=\"" + mark + "\"");
                     html = html.Replace("src='favicon.svg'", "src='" + mark + "'");
+                    html = html.Replace("src=favicon.svg", "src=\"" + mark + "\"");
                     return html;
                 }
                 catch { }
