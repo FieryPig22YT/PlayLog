@@ -592,32 +592,136 @@ function Launch-Game {
     throw 'No launch target yet. Link an executable or a Steam App ID.'
 }
 
+function Merge-CloudGameFields {
+    param($Local, $Remote)
+    # Cloud wins on library metadata; keep machine-local paths when this PC already has them.
+    foreach ($name in @(
+        'name', 'platform', 'appId', 'exeNames', 'launchUrl', 'status', 'rating', 'notes',
+        'tags', 'favorite', 'pinned', 'hidden', 'playtimeSeconds', 'lastPlayed', 'addedAt', 'goalHours'
+    )) {
+        if ($Remote.PSObject.Properties[$name]) {
+            Set-NoteProperty $Local $name $Remote.$name
+        }
+    }
+    $remoteCover = ''
+    if ($Remote.cover) { $remoteCover = [string]$Remote.cover }
+    if ($remoteCover -and ($remoteCover.StartsWith('http://') -or $remoteCover.StartsWith('https://'))) {
+        $localCover = ''
+        if ($Local.cover) { $localCover = [string]$Local.cover }
+        if (-not $localCover -or $localCover.StartsWith('/covers/') -or $localCover.StartsWith('http')) {
+            Set-NoteProperty $Local 'cover' $remoteCover
+        }
+    }
+    if (-not $Local.exePath) { Set-NoteProperty $Local 'exePath' '' }
+    if (-not $Local.installDir) { Set-NoteProperty $Local 'installDir' '' }
+}
+
+function Apply-CloudSettings {
+    param($RemoteSettings)
+    if ($null -eq $RemoteSettings) { return }
+    Ensure-TrackerLists
+    if ($RemoteSettings.theme) {
+        $script:Store.settings.theme = [string]$RemoteSettings.theme
+    }
+    if ($RemoteSettings.PSObject.Properties['ignored'] -and $RemoteSettings.ignored) {
+        $ignored = New-Object System.Collections.ArrayList
+        foreach ($name in @($RemoteSettings.ignored)) {
+            if ($name) { [void]$ignored.Add(([string]$name).ToLowerInvariant()) }
+        }
+        Set-NoteProperty $script:Store.settings 'ignored' $ignored
+    }
+    foreach ($key in @('goals', 'missions', 'achievements', 'records', 'counters', 'dismissed')) {
+        if (-not $RemoteSettings.PSObject.Properties[$key]) { continue }
+        $bucket = New-Object System.Collections.ArrayList
+        foreach ($item in @($RemoteSettings.$key)) {
+            if ($item) { [void]$bucket.Add($item) }
+        }
+        Set-NoteProperty $script:Store.settings $key $bucket
+    }
+}
+
 function Restore-Backup {
     param($Body)
     if ($null -eq $Body -or -not $Body.games) { throw 'That file does not look like a Playlog backup.' }
+    $mode = 'merge'
+    if ($Body.mode) { $mode = ([string]$Body.mode).ToLowerInvariant() }
+    $cloud = ($mode -eq 'cloud')
+
     $addedGames = 0
+    $updatedGames = 0
     $addedSessions = 0
+    $updatedSessions = 0
     $knownGames = @{}
     $knownSessions = @{}
-    foreach ($game in @($script:Store.games)) { $knownGames[[string]$game.id] = $true }
-    foreach ($session in @($script:Store.sessions)) { $knownSessions[[string]$session.id] = $true }
+    $gameById = @{}
+    $sessionById = @{}
+    foreach ($game in @($script:Store.games)) {
+        $gid = [string]$game.id
+        $knownGames[$gid] = $true
+        $gameById[$gid] = $game
+    }
+    foreach ($session in @($script:Store.sessions)) {
+        $sid = [string]$session.id
+        $knownSessions[$sid] = $true
+        $sessionById[$sid] = $session
+    }
+
     foreach ($game in @($Body.games)) {
-        if (-not $game.id -or $knownGames.ContainsKey([string]$game.id)) { continue }
-        if (Test-GameInLibrary $game) { continue }
+        if (-not $game.id) { continue }
+        $gid = [string]$game.id
+        if ($cloud -and $knownGames.ContainsKey($gid)) {
+            Merge-CloudGameFields $gameById[$gid] $game
+            $updatedGames++
+            continue
+        }
+        if ($knownGames.ContainsKey($gid)) { continue }
+        if (-not $cloud -and (Test-GameInLibrary $game)) { continue }
+        if ($cloud) {
+            Set-NoteProperty $game 'exePath' ''
+            Set-NoteProperty $game 'installDir' ''
+        }
         [void]$script:Store.games.Add($game)
-        $knownGames[[string]$game.id] = $true
+        $knownGames[$gid] = $true
+        $gameById[$gid] = $game
         $addedGames++
     }
+
     if ($Body.sessions) {
         foreach ($session in @($Body.sessions)) {
-            if (-not $session.id -or $knownSessions.ContainsKey([string]$session.id)) { continue }
-            if (-not $knownGames.ContainsKey([string]$session.gameId)) { continue }
+            if (-not $session.id) { continue }
+            $sid = [string]$session.id
+            $gid = [string]$session.gameId
+            if (-not $knownGames.ContainsKey($gid)) { continue }
+            if ($cloud -and $knownSessions.ContainsKey($sid)) {
+                $local = $sessionById[$sid]
+                foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'source')) {
+                    if ($session.PSObject.Properties[$name]) {
+                        Set-NoteProperty $local $name $session.$name
+                    }
+                }
+                $updatedSessions++
+                continue
+            }
+            if ($knownSessions.ContainsKey($sid)) { continue }
             [void]$script:Store.sessions.Add($session)
+            $knownSessions[$sid] = $true
+            $sessionById[$sid] = $session
             $addedSessions++
         }
     }
+
+    if ($cloud -and $Body.settings) {
+        Apply-CloudSettings $Body.settings
+    }
+
     $ids = @{}
     foreach ($game in @($script:Store.games)) { $ids[[string]$game.id] = $true }
     foreach ($id in @($ids.Keys)) { Update-GameTotals $id }
-    return @{ added = $addedGames; sessions = $addedSessions }
+    return @{
+        added = $addedGames
+        updated = $updatedGames
+        sessionsAdded = $addedSessions
+        sessionsUpdated = $updatedSessions
+        mode = $mode
+    }
 }

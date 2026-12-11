@@ -209,6 +209,14 @@ export const activityEvents = pgTable(
   ],
 );
 
+/** Compact owner-only library snapshot for cross-device restore (no install paths / Discord secrets). */
+export type LibraryCloudSnapshot = {
+  version: number;
+  games: Record<string, unknown>[];
+  sessions: Record<string, unknown>[];
+  settings?: Record<string, unknown>;
+};
+
 export const syncState = pgTable("sync_state", {
   userId: text("user_id")
     .primaryKey()
@@ -216,6 +224,12 @@ export const syncState = pgTable("sync_state", {
   libraryRevision: text("library_revision").default("0").notNull(),
   lastSyncedAt: timestamp("last_synced_at"),
   deviceLabel: text("device_label"),
+  /** Sanitized library JSON for login-on-another-PC restore. Owner-only. */
+  librarySnapshot: jsonb("library_snapshot").$type<LibraryCloudSnapshot | null>(),
+  contentHash: text("content_hash"),
+  gameCount: integer("game_count").default(0).notNull(),
+  sessionCount: integer("session_count").default(0).notNull(),
+  schemaVersion: integer("schema_version").default(1).notNull(),
   updatedAt: timestamp("updated_at")
     .defaultNow()
     .$onUpdate(() => new Date())

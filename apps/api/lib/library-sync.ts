@@ -1,0 +1,262 @@
+import { createHash } from "crypto";
+import type { LibraryCloudSnapshot } from "./schema";
+
+const MAX_GAMES = 2000;
+const MAX_SESSIONS = 20000;
+const MAX_NOTES = 8000;
+const MAX_TAGS = 32;
+const MAX_COVER_URL = 512;
+const MAX_SNAPSHOT_CHARS = 3_500_000;
+
+const SETTINGS_ALLOW = new Set([
+  "theme",
+  "ignored",
+  "goals",
+  "missions",
+  "achievements",
+  "records",
+  "counters",
+  "dismissed",
+]);
+
+function asString(value: unknown, max = 500) {
+  if (value == null) return "";
+  return String(value).slice(0, max);
+}
+
+function asBool(value: unknown) {
+  return !!value;
+}
+
+function asInt(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  const n = Math.floor(Number(value) || 0);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, n));
+}
+
+function asTags(value: unknown) {
+  if (!Array.isArray(value)) {
+    if (typeof value === "string" && value.trim()) return [value.trim().slice(0, 48)];
+    return [] as string[];
+  }
+  const out: string[] = [];
+  for (const item of value) {
+    const tag = asString(item, 48).trim();
+    if (!tag) continue;
+    out.push(tag);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+
+/** Prefer remote/Steam covers; drop local /covers/ paths and huge data: URLs. */
+export function sanitizeCover(cover: unknown, platform: string, appId: string) {
+  const raw = asString(cover, MAX_COVER_URL).trim();
+  if (platform === "steam" && appId) {
+    return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`;
+  }
+  if (!raw) return "";
+  if (raw.startsWith("data:")) return "";
+  if (raw.startsWith("/covers/")) return "";
+  if (/^https?:\/\//i.test(raw)) return raw.slice(0, MAX_COVER_URL);
+  return "";
+}
+
+function sanitizeGame(raw: Record<string, unknown>) {
+  const id = asString(raw.id, 64).trim();
+  const name = asString(raw.name, 200).trim();
+  if (!id || !name) return null;
+  const platform = asString(raw.platform, 32).trim() || "manual";
+  const appId = asString(raw.appId, 32).trim();
+  const notes = asString(raw.notes, MAX_NOTES);
+  const goalRaw = raw.goalHours;
+  const goalHours =
+    goalRaw == null || goalRaw === ""
+      ? null
+      : Math.min(100000, Math.max(0, Number(goalRaw) || 0));
+
+  return {
+    id,
+    name,
+    platform,
+    appId,
+    // Machine-local paths stay on the PC — never store them in the cloud snapshot.
+    exePath: "",
+    installDir: "",
+    exeNames: asTags(raw.exeNames).slice(0, 16),
+    launchUrl: asString(raw.launchUrl, 512),
+    cover: sanitizeCover(raw.cover, platform, appId),
+    status: asString(raw.status, 32) || "backlog",
+    rating: asInt(raw.rating, 0, 5),
+    notes,
+    tags: asTags(raw.tags),
+    favorite: asBool(raw.favorite),
+    pinned: asBool(raw.pinned),
+    hidden: asBool(raw.hidden),
+    playtimeSeconds: asInt(raw.playtimeSeconds, 0, 1_000_000_000),
+    lastPlayed: asString(raw.lastPlayed, 64) || null,
+    addedAt: asString(raw.addedAt, 64) || null,
+    goalHours,
+  };
+}
+
+function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>) {
+  const id = asString(raw.id, 64).trim();
+  const gameId = asString(raw.gameId, 64).trim();
+  if (!id || !gameId || !knownGames.has(gameId)) return null;
+  const startedAt = asString(raw.startedAt, 64);
+  if (!startedAt) return null;
+  return {
+    id,
+    gameId,
+    startedAt,
+    endedAt: asString(raw.endedAt, 64) || null,
+    seconds: asInt(raw.seconds, 0, 1_000_000_000),
+    source: asString(raw.source, 32) || "manual",
+  };
+}
+
+function sanitizeSettings(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of SETTINGS_ALLOW) {
+    if (!(key in src)) continue;
+    const value = src[key];
+    if (key === "theme") {
+      out.theme = asString(value, 32) || "ink";
+      continue;
+    }
+    if (key === "ignored") {
+      out.ignored = asTags(value).map((name) => name.toLowerCase()).slice(0, 500);
+      continue;
+    }
+    if (Array.isArray(value)) {
+      out[key] = value.slice(0, 500).map((item) => {
+        if (!item || typeof item !== "object") return item;
+        const row = { ...(item as Record<string, unknown>) };
+        // Never ship Discord secrets if they ever land in a tracker bag.
+        delete row.discordClientId;
+        return row;
+      });
+    }
+  }
+  return out;
+}
+
+export function sanitizeLibrarySnapshot(input: unknown): LibraryCloudSnapshot {
+  if (!input || typeof input !== "object") {
+    throw new Error("Library snapshot required");
+  }
+  const src = input as Record<string, unknown>;
+  const gamesIn = Array.isArray(src.games) ? src.games : [];
+  if (gamesIn.length > MAX_GAMES) {
+    throw new Error(`Too many games (max ${MAX_GAMES})`);
+  }
+  const games: Record<string, unknown>[] = [];
+  const known = new Set<string>();
+  for (const item of gamesIn) {
+    if (!item || typeof item !== "object") continue;
+    const game = sanitizeGame(item as Record<string, unknown>);
+    if (!game || known.has(game.id)) continue;
+    known.add(game.id);
+    games.push(game);
+  }
+
+  const sessionsIn = Array.isArray(src.sessions) ? src.sessions : [];
+  if (sessionsIn.length > MAX_SESSIONS) {
+    throw new Error(`Too many sessions (max ${MAX_SESSIONS})`);
+  }
+  const sessions: Record<string, unknown>[] = [];
+  const seenSessions = new Set<string>();
+  for (const item of sessionsIn) {
+    if (!item || typeof item !== "object") continue;
+    const session = sanitizeSession(item as Record<string, unknown>, known);
+    if (!session || seenSessions.has(session.id)) continue;
+    seenSessions.add(session.id);
+    sessions.push(session);
+  }
+
+  const snapshot: LibraryCloudSnapshot = {
+    version: 1,
+    games,
+    sessions,
+    settings: sanitizeSettings(src.settings),
+  };
+
+  const encoded = JSON.stringify(snapshot);
+  if (encoded.length > MAX_SNAPSHOT_CHARS) {
+    throw new Error("Library snapshot is too large");
+  }
+  return snapshot;
+}
+
+export function hashLibrarySnapshot(snapshot: LibraryCloudSnapshot) {
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
+
+export function syncMetaFromState(state: {
+  libraryRevision: string;
+  lastSyncedAt: Date | null;
+  deviceLabel: string | null;
+  contentHash: string | null;
+  gameCount: number;
+  sessionCount: number;
+  schemaVersion: number;
+  librarySnapshot?: LibraryCloudSnapshot | null;
+  updatedAt?: Date;
+}) {
+  return {
+    libraryRevision: state.libraryRevision,
+    lastSyncedAt: state.lastSyncedAt,
+    deviceLabel: state.deviceLabel,
+    contentHash: state.contentHash,
+    gameCount: state.gameCount,
+    sessionCount: state.sessionCount,
+    schemaVersion: state.schemaVersion,
+    hasLibrary: !!(state.librarySnapshot && Array.isArray(state.librarySnapshot.games)),
+    updatedAt: state.updatedAt ?? null,
+  };
+}
+
+/** Derive leaderboard playtime rows from a library snapshot. */
+export function playtimeFromLibrary(snapshot: LibraryCloudSnapshot) {
+  const sessionCounts = new Map<string, number>();
+  for (const session of snapshot.sessions) {
+    const gameId = String(session.gameId || "");
+    const source = String(session.source || "");
+    if (!gameId || source === "import") continue;
+    sessionCounts.set(gameId, (sessionCounts.get(gameId) || 0) + 1);
+  }
+
+  return snapshot.games
+    .filter((game) => !game.hidden)
+    .slice(0, MAX_GAMES)
+    .map((game) => {
+      const platform = String(game.platform || "manual");
+      const appId = String(game.appId || "");
+      const id = String(game.id || "");
+      const gameKey =
+        platform === "steam" && appId ? `steam:${appId}` : `${platform}:${id || game.name || "game"}`;
+      const last = game.lastPlayed ? String(game.lastPlayed) : null;
+      let lastPlayedAt: string | null = null;
+      if (last) {
+        const date = new Date(last);
+        if (!Number.isNaN(date.getTime())) lastPlayedAt = date.toISOString();
+      }
+      return {
+        gameKey,
+        gameName: String(game.name || "Game").slice(0, 200),
+        steamAppId: platform === "steam" && appId ? appId : null,
+        totalSeconds: asInt(game.playtimeSeconds, 0, 1_000_000_000),
+        sessionCount: sessionCounts.get(id) || 0,
+        lastPlayedAt,
+      };
+    });
+}
+
+export function nextRevision(prior: string | null | undefined) {
+  const n = Number(prior);
+  if (Number.isFinite(n) && n >= 0) return String(Math.floor(n) + 1);
+  return String(Date.now());
+}

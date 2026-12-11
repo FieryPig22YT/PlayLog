@@ -234,7 +234,10 @@ async function onlineApi(path, opts = {}) {
     if (res.status === 401 && ui.online.token && !opts.keepSession) {
       clearOnlineSession();
     }
-    throw new Error((data && (data.error || data.message)) || res.statusText);
+    const err = new Error((data && (data.error || data.message)) || res.statusText);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -417,28 +420,188 @@ async function onlineSignOut() {
   render(true);
 }
 
+function steamCoverUrl(appId) {
+  return "https://cdn.cloudflare.steamstatic.com/steam/apps/" + encodeURIComponent(String(appId)) + "/header.jpg";
+}
+
+function sanitizeCoverForCloud(game) {
+  const platform = String(game && game.platform || "");
+  const appId = String(game && game.appId || "");
+  if (platform === "steam" && appId) return steamCoverUrl(appId);
+  const cover = String(game && game.cover || "").trim();
+  if (!cover) return "";
+  if (cover.indexOf("data:") === 0) return "";
+  if (cover.indexOf("/covers/") === 0) return "";
+  if (/^https?:\/\//i.test(cover)) return cover.slice(0, 512);
+  return "";
+}
+
+function sanitizeGameForCloud(game) {
+  if (!game || !game.id || !game.name) return null;
+  return {
+    id: String(game.id),
+    name: String(game.name).slice(0, 200),
+    platform: String(game.platform || "manual").slice(0, 32),
+    appId: String(game.appId || "").slice(0, 32),
+    exePath: "",
+    installDir: "",
+    exeNames: arr(game.exeNames).map((name) => String(name).slice(0, 48)).filter(Boolean).slice(0, 16),
+    launchUrl: String(game.launchUrl || "").slice(0, 512),
+    cover: sanitizeCoverForCloud(game),
+    status: String(game.status || "backlog").slice(0, 32),
+    rating: Math.max(0, Math.min(5, Math.floor(Number(game.rating) || 0))),
+    notes: String(game.notes == null ? "" : game.notes).slice(0, 8000),
+    tags: arr(game.tags).map((tag) => String(tag).slice(0, 48)).filter(Boolean).slice(0, 32),
+    favorite: !!game.favorite,
+    pinned: !!game.pinned,
+    hidden: !!game.hidden,
+    playtimeSeconds: Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0)),
+    lastPlayed: game.lastPlayed ? String(game.lastPlayed) : null,
+    addedAt: game.addedAt ? String(game.addedAt) : null,
+    goalHours: game.goalHours == null || game.goalHours === "" ? null : Number(game.goalHours)
+  };
+}
+
+function sanitizeSettingsForCloud(settings) {
+  const src = settings || {};
+  const out = {
+    theme: String(src.theme || "ink").slice(0, 32),
+    ignored: arr(src.ignored).map((name) => String(name).toLowerCase()).filter(Boolean).slice(0, 500)
+  };
+  ["goals", "missions", "achievements", "records", "counters", "dismissed"].forEach((key) => {
+    out[key] = arr(src[key]).slice(0, 500);
+  });
+  return out;
+}
+
+async function buildLibraryCloudPayload() {
+  // Prefer raw export so sessions + settings match library.json; fall back to live snapshot.
+  let raw = null;
+  try {
+    const res = await fetch("/api/export");
+    if (res.ok) raw = await res.json();
+  } catch (_) {}
+  if (!raw || !arr(raw.games).length) {
+    raw = {
+      games: games(),
+      sessions: sessions(),
+      settings: {
+        theme: (ui.snap && ui.snap.theme) || ui.theme || "ink",
+        ignored: [],
+        goals: ((ui.snap && ui.snap.trackers) || {}).goals || [],
+        missions: ((ui.snap && ui.snap.trackers) || {}).missions || [],
+        achievements: ((ui.snap && ui.snap.trackers) || {}).achievements || [],
+        records: ((ui.snap && ui.snap.trackers) || {}).records || [],
+        counters: ((ui.snap && ui.snap.trackers) || {}).counters || [],
+        dismissed: ((ui.snap && ui.snap.trackers) || {}).dismissed || []
+      }
+    };
+  }
+  const cloudGames = [];
+  const known = Object.create(null);
+  arr(raw.games).forEach((game) => {
+    const row = sanitizeGameForCloud(game);
+    if (!row || known[row.id]) return;
+    known[row.id] = true;
+    cloudGames.push(row);
+  });
+  const cloudSessions = [];
+  const seenSessions = Object.create(null);
+  arr(raw.sessions).forEach((session) => {
+    if (!session || !session.id || !session.gameId || !known[String(session.gameId)]) return;
+    const id = String(session.id);
+    if (seenSessions[id]) return;
+    seenSessions[id] = true;
+    cloudSessions.push({
+      id,
+      gameId: String(session.gameId),
+      startedAt: String(session.startedAt || ""),
+      endedAt: session.endedAt ? String(session.endedAt) : null,
+      seconds: Math.max(0, Math.floor(Number(session.seconds) || 0)),
+      source: String(session.source || "manual").slice(0, 32)
+    });
+  });
+  return {
+    version: 1,
+    games: cloudGames.slice(0, 2000),
+    sessions: cloudSessions.slice(0, 20000),
+    settings: sanitizeSettingsForCloud(raw.settings)
+  };
+}
+
 async function syncPlaytimeOnline() {
   const gamesPayload = playtimePayload();
   const data = await onlineApi("/api/me/playtime", {
     method: "PUT",
     body: { games: gamesPayload }
   });
+  // Playtime-only sync no longer bumps libraryRevision (full library push owns that).
   try {
-    const prior = ui.online.sync && ui.online.sync.libraryRevision != null
-      ? String(ui.online.sync.libraryRevision)
-      : "0";
-    const next = String((Number(prior) || 0) + 1);
     await onlineApi("/api/me/sync", {
       method: "PATCH",
-      body: {
-        libraryRevision: next,
-        deviceLabel: "Playlog desktop"
-      }
+      body: { deviceLabel: "Playlog desktop" }
     });
   } catch (_) {}
   ui.online.lastSyncAt = new Date().toISOString();
   await refreshOnline(true);
   return data;
+}
+
+async function pushLibraryOnline(force) {
+  const library = await buildLibraryCloudPayload();
+  const baseRevision = ui.online.sync && ui.online.sync.libraryRevision != null
+    ? String(ui.online.sync.libraryRevision)
+    : "0";
+  try {
+    const data = await onlineApi("/api/me/library", {
+      method: "PUT",
+      body: {
+        baseRevision,
+        force: !!force,
+        deviceLabel: "Playlog desktop",
+        syncPlaytime: true,
+        library
+      }
+    });
+    if (data && data.sync) ui.online.sync = data.sync;
+    ui.online.lastSyncAt = new Date().toISOString();
+    await refreshOnline(true);
+    return data;
+  } catch (error) {
+    if (error && error.status === 409 && error.data) {
+      if (error.data.sync) ui.online.sync = error.data.sync;
+      error.conflict = true;
+    }
+    throw error;
+  }
+}
+
+async function pullLibraryOnline() {
+  const data = await onlineApi("/api/me/library");
+  if (data && data.sync) ui.online.sync = data.sync;
+  const library = data && data.library;
+  if (!library || !arr(library.games).length) {
+    throw new Error("No cloud library yet — push from a PC that has your games");
+  }
+  const body = {
+    mode: "cloud",
+    games: library.games,
+    sessions: arr(library.sessions),
+    settings: library.settings || {}
+  };
+  const snap = await api("/api/restore", { method: "POST", body });
+  apply(snap, true);
+  ui.online.lastSyncAt = new Date().toISOString();
+  await refreshOnline(true);
+  return {
+    sync: data.sync,
+    restore: {
+      added: snap && snap.added != null ? snap.added : 0,
+      updated: snap && snap.updated != null ? snap.updated : 0,
+      sessionsAdded: snap && snap.sessionsAdded != null ? snap.sessionsAdded : 0
+    },
+    snap
+  };
 }
 
 function themeStats() {
@@ -1263,11 +1426,13 @@ function onlineAccountHtml() {
       ${profile.lastSeenIp ? `<p class="meta">Stored last-seen IP (private): ${esc(profile.lastSeenIp)}</p>` : ""}
     </section>
     <section class="panel">
-      <h2>Sync playtime</h2>
-      <p>Upload aggregate hours from this PC. Install paths and notes stay local.</p>
-      <p class="meta">${esc(playtimePayload().length + " games ready")} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"}</p>
+      <h2>Cloud library sync</h2>
+      <p>Push a compact copy of your library (games, hours, sessions, tags, notes, favorites, board items, theme). Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Conflicts use revision last-write-wins (pull first, or force push).</p>
+      <p class="meta">${esc((sync.gameCount != null ? sync.gameCount : "—") + " cloud games")} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"}</p>
       <div class="actions">
-        <button type="button" class="primary" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>Sync now</button>
+        <button type="button" class="primary" data-act="online-library-push" ${ui.onlineBusy ? "disabled" : ""}>Push library</button>
+        <button type="button" class="ghost" data-act="online-library-pull" ${ui.onlineBusy ? "disabled" : ""}>Pull library</button>
+        <button type="button" class="ghost" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>Sync playtime only</button>
       </div>
     </section>
     <section class="panel">
@@ -2338,9 +2503,65 @@ async function onClick(event) {
     render(true);
     try {
       const data = await syncPlaytimeOnline();
-      toast("Synced " + (data && data.upserted != null ? data.upserted : playtimePayload().length) + " games");
+      toast("Synced playtime for " + (data && data.upserted != null ? data.upserted : playtimePayload().length) + " games");
     } catch (error) {
       ui.onlineError = error.message || "Sync failed";
+      toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-library-push") {
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      const data = await pushLibraryOnline(false);
+      const count = data && data.sync && data.sync.gameCount != null ? data.sync.gameCount : "?";
+      toast("Pushed library (" + count + " games, rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
+    } catch (error) {
+      if (error && error.conflict) {
+        const force = window.confirm(
+          "Cloud library changed on another device (rev " +
+          ((error.data && error.data.sync && error.data.sync.libraryRevision) || "?") +
+          "). Force push this PC and overwrite the cloud copy?"
+        );
+        if (force) {
+          try {
+            const data = await pushLibraryOnline(true);
+            toast("Force-pushed library (rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
+          } catch (forced) {
+            ui.onlineError = forced.message || "Force push failed";
+            toast(ui.onlineError);
+          }
+        } else {
+          ui.onlineError = "Push cancelled — pull first or force overwrite";
+          toast(ui.onlineError);
+        }
+      } else {
+        ui.onlineError = error.message || "Library push failed";
+        toast(ui.onlineError);
+      }
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-library-pull") {
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      const data = await pullLibraryOnline();
+      const restore = data && data.restore ? data.restore : data;
+      const added = restore && restore.added != null ? restore.added : 0;
+      const updated = restore && restore.updated != null ? restore.updated : 0;
+      toast("Pulled library (+" + added + " / updated " + updated + ")");
+    } catch (error) {
+      ui.onlineError = error.message || "Library pull failed";
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
