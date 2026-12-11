@@ -6,7 +6,7 @@ Playlog is a local Windows app that tracks game playtime on this PC. It stays on
 
 ## Done
 
-**Library and tracking.** Games can be added by name, Steam App ID, or file, or entered by hand. While Playlog is running it watches the foreground process and credits time to the matching game. Short sessions under 20 seconds are dropped. The library has grid and list views, search, filters, sort, favorites, hidden games, ratings, notes, tags, and hour goals. The UI refreshes when a filter, sort, tab, or other control changes.
+**Library and tracking.** Games can be added by name, Steam App ID, or file, or entered by hand. While Playlog is running it watches matching game processes and credits time while they are alive, even if the game is unfocused or tabbed out (Steam-like). Short sessions under 20 seconds are dropped. Library hours seed from launcher totals (such as Steam) and then continue from that baseline. Live clocks in the UI tick every second. The library has grid and list views, search, filters, sort, favorites, hidden games, ratings, notes, tags, and hour goals. The UI refreshes when a filter, sort, tab, or other control changes.
 
 **Sessions and the board.** Activity shows real sessions and a week chart. Imported launcher history stays on the game and is left out of the week chart, the streak, and the year heatmap. The board has records, achievements, goals, missions, and counters. Goals and missions fill from playtime: weekly hours, the next hour milestone, finishing a backlog game, playing more than one game, returning after a long gap, and beating last week.
 

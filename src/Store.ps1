@@ -107,7 +107,7 @@ function Convert-RawStore {
         }
     }
     if ($Raw.settings -and $Raw.settings.theme) { $store.settings.theme = [string]$Raw.settings.theme }
-    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled')) {
+    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel')) {
         if ($Raw.settings -and $Raw.settings.PSObject.Properties[$key]) {
             Set-NoteProperty $store.settings $key $Raw.settings.$key
         }
@@ -210,19 +210,94 @@ function Update-GameTotals {
             } catch {}
         }
     }
-    # Launcher history already includes play that happened while Playlog was running.
-    # Keep manual logs, and use Playlog's own clock only when the launcher has no record.
-    if ($import -gt 0) { $game.playtimeSeconds = [int]($import + $manual) }
-    else { $game.playtimeSeconds = [int]($auto + $manual) }
+    # Launcher import is the baseline; Playlog auto sessions continue on top until the next launcher sync folds overlap.
+    $game.playtimeSeconds = [int]($import + $auto + $manual)
     if ($last) { $game.lastPlayed = $last.ToString('o') }
     else { $game.lastPlayed = $null }
 }
 
-function Sync-LauncherPlaytime {
-    $map = @{}
-    try { $map = Get-SteamPlaytimes } catch { return $false }
-    if (-not $map -or $map.Count -eq 0) { return $false }
+function Reduce-AutoPlaytime {
+    param([string]$GameId, [int]$Seconds)
+    if ($Seconds -le 0) { return $false }
+    $left = [int]$Seconds
+    $ended = New-Object System.Collections.Generic.List[object]
+    $open = New-Object System.Collections.Generic.List[object]
+    foreach ($session in @(Get-GameSessions $GameId)) {
+        if ([string]$session.source -ne 'auto') { continue }
+        if ($session.endedAt) { [void]$ended.Add($session) }
+        else { [void]$open.Add($session) }
+    }
     $changed = $false
+    foreach ($session in @($ended + $open)) {
+        if ($left -le 0) { break }
+        $sec = 0
+        try { $sec = [int]$session.seconds } catch { $sec = 0 }
+        if ($sec -le 0) { continue }
+        if ($sec -le $left) {
+            $left -= $sec
+            $session.seconds = 0
+        } else {
+            $session.seconds = $sec - $left
+            $left = 0
+        }
+        $changed = $true
+    }
+    return $changed
+}
+
+function Convert-PlaytimeModel {
+    # Older builds treated launcher import as the displayed total and ignored auto sessions.
+    # Fold ended auto into that baseline once so import + auto does not double-count history.
+    $model = ''
+    try {
+        if ($script:Store.settings.PSObject.Properties['playtimeModel']) {
+            $model = [string]$script:Store.settings.playtimeModel
+        }
+    } catch { $model = '' }
+    if ($model -eq 'launcher-plus-local') { return $false }
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        $import = 0
+        foreach ($session in @(Get-GameSessions ([string]$game.id))) {
+            if ([string]$session.source -ne 'import') { continue }
+            $sec = 0
+            try { $sec = [int]$session.seconds } catch { $sec = 0 }
+            if ($sec -gt $import) { $import = $sec }
+        }
+        if ($import -le 0) { continue }
+        foreach ($session in @(Get-GameSessions ([string]$game.id))) {
+            if ([string]$session.source -ne 'auto') { continue }
+            if (-not $session.endedAt) { continue }
+            if ([int]$session.seconds -eq 0) { continue }
+            $session.seconds = 0
+            $changed = $true
+        }
+        Update-GameTotals ([string]$game.id)
+    }
+    Set-NoteProperty $script:Store.settings 'playtimeModel' 'launcher-plus-local'
+    return $true
+}
+
+function Sync-LauncherPlaytime {
+    $changed = $false
+    try {
+        if (Convert-PlaytimeModel) { $changed = $true }
+    } catch {}
+    $map = @{}
+    try { $map = Get-SteamPlaytimes } catch {
+        if ($changed) {
+            foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+            Save-Store
+        }
+        return $changed
+    }
+    if (-not $map -or $map.Count -eq 0) {
+        if ($changed) {
+            foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+            Save-Store
+        }
+        return $changed
+    }
     foreach ($game in @($script:Store.games)) {
         if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
         $key = [string]$game.appId
@@ -235,6 +310,10 @@ function Sync-LauncherPlaytime {
         foreach ($session in @(Get-GameSessions ([string]$game.id))) {
             if ([string]$session.source -eq 'import') { $imports += $session }
         }
+        $oldImport = 0
+        if ($imports.Count -gt 0) {
+            try { $oldImport = [int]$imports[0].seconds } catch { $oldImport = 0 }
+        }
         if ($imports.Count -eq 0) {
             if ($seconds -le 0) { continue }
             $started = Get-Date
@@ -242,6 +321,16 @@ function Sync-LauncherPlaytime {
                 try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$map[$key].last).LocalDateTime } catch {}
             }
             Add-PlaySession -GameId ([string]$game.id) -Seconds $seconds -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
+            # First baseline may already include prior Playlog auto time — fold overlap out of auto.
+            $autoSum = 0
+            foreach ($session in @(Get-GameSessions ([string]$game.id))) {
+                if ([string]$session.source -eq 'auto') {
+                    try { $autoSum += [int]$session.seconds } catch {}
+                }
+            }
+            if ($autoSum -gt 0) {
+                Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds ([Math]::Min($autoSum, $seconds)) | Out-Null
+            }
             $changed = $true
         } else {
             if ([int]$imports[0].seconds -ne $seconds) {
@@ -253,6 +342,10 @@ function Sync-LauncherPlaytime {
                     $imports[$i].seconds = 0
                     $changed = $true
                 }
+            }
+            $growth = $seconds - $oldImport
+            if ($growth -gt 0) {
+                if (Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds $growth) { $changed = $true }
             }
         }
     }

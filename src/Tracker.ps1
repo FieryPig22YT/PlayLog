@@ -125,7 +125,8 @@ function Update-Tracking {
     try { $foreground = [int][Playlog.WinForeground]::Pid() } catch { $foreground = 0 }
 
     $runningIds = New-Object System.Collections.Generic.List[string]
-    $active = $null
+    $runningSet = @{}
+    $focused = $null
     foreach ($game in $trackable) {
         $matched = $false
         $hasForeground = $false
@@ -135,8 +136,11 @@ function Update-Tracking {
             if ([int]$proc.ProcessId -eq $foreground) { $hasForeground = $true }
         }
         if (-not $matched) { continue }
-        $runningIds.Add([string]$game.id)
-        if ($hasForeground) { $active = $game }
+        $id = [string]$game.id
+        $runningIds.Add($id)
+        $runningSet[$id] = $true
+        # Credit while the process is alive — focus is only used to prefer which game is "now playing".
+        if ($hasForeground) { $focused = $game }
         if ($whole -gt 0) { Add-RunningTime $game $whole $now }
     }
 
@@ -152,8 +156,17 @@ function Update-Tracking {
         Save-Store
     }
 
-    if ($active) { $script:ActiveGameId = [string]$active.id }
-    else { $script:ActiveGameId = $null }
+    # Steam-like: keep the active session while the game process runs, even if tabbed out.
+    $prev = [string]$script:ActiveGameId
+    if ($focused) {
+        $script:ActiveGameId = [string]$focused.id
+    } elseif ($prev -and $runningSet.ContainsKey($prev)) {
+        $script:ActiveGameId = $prev
+    } elseif ($runningIds.Count -gt 0) {
+        $script:ActiveGameId = [string]$runningIds[0]
+    } else {
+        $script:ActiveGameId = $null
+    }
 }
 
 function Update-TrackingIfDue {

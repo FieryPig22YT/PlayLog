@@ -66,7 +66,8 @@ const ui = {
   structFp: "",
   gameIndex: Object.create(null),
   bootStartedAt: 0,
-  bootReady: false
+  bootReady: false,
+  liveAnchorAt: 0
 };
 
 const coverWarm = new Map();
@@ -1009,11 +1010,31 @@ function apply(snap, force) {
   if (!snap || !snap.games) return;
   snap.games = arr(snap.games).map((game) => ({ ...game, tags: arr(game.tags), exeNames: arr(game.exeNames) }));
   snap.sessions = arr(snap.sessions);
+  // Keep client-ahead open clocks so a 4s poll does not rewind the 1s live timer.
+  const prevOpen = Object.create(null);
+  if (ui.snap) {
+    arr(ui.snap.sessions).forEach((session) => {
+      if (!session || session.endedAt || session.source !== "auto") return;
+      prevOpen[String(session.id)] = Math.max(0, Math.floor(Number(session.seconds) || 0));
+    });
+  }
+  arr(snap.sessions).forEach((session) => {
+    if (!session || session.endedAt || session.source !== "auto") return;
+    const prior = prevOpen[String(session.id)];
+    if (prior == null) return;
+    const server = Math.max(0, Math.floor(Number(session.seconds) || 0));
+    if (prior <= server) return;
+    const delta = prior - server;
+    session.seconds = prior;
+    const game = arr(snap.games).find((item) => item && String(item.id) === String(session.gameId));
+    if (game) game.playtimeSeconds = Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0) + delta);
+  });
   const nextFp = structureFingerprint(snap);
   const sameStructure = !force && nextFp && nextFp === ui.structFp;
   const cloudFp = cloudLibraryFingerprint(snap);
   const cloudChanged = !!(cloudFp && cloudFp !== ui.online.libraryCloudFp);
   ui.snap = snap;
+  ui.liveAnchorAt = Date.now();
   rebuildGameIndex();
   ui.offline = false;
   if (ui.discordHold !== null && ui.discordHold !== undefined) {
@@ -2484,6 +2505,28 @@ function render(force) {
   syncDrawer(force);
 }
 
+function tickLiveClocks() {
+  if (!ui.snap) return;
+  const now = Date.now();
+  if (!ui.liveAnchorAt) {
+    ui.liveAnchorAt = now;
+    return;
+  }
+  let gained = Math.floor((now - ui.liveAnchorAt) / 1000);
+  if (gained < 1) return;
+  if (gained > 5) gained = 5;
+  ui.liveAnchorAt += gained * 1000;
+  let any = false;
+  sessions().forEach((session) => {
+    if (!session || session.endedAt || session.source !== "auto") return;
+    session.seconds = Math.max(0, Math.floor(Number(session.seconds) || 0) + gained);
+    const game = gameById(session.gameId);
+    if (game) game.playtimeSeconds = Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0) + gained);
+    any = true;
+  });
+  if (any) patchLive();
+}
+
 function patchLive() {
   document.querySelectorAll("[data-pt]").forEach((el) => {
     const game = gameById(el.dataset.pt);
@@ -3608,4 +3651,5 @@ ui.bootReady = false;
 refresh();
 setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
+setInterval(tickLiveClocks, 1000);
 setInterval(function () { checkUpdate(false, { quiet: true }); }, 10000);

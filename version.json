@@ -1,8 +1,8 @@
 {
-  "version": "1.3.9",
+  "version": "1.4.0",
   "notes": [
-    "Library autosync: while signed into Online, games, hours, sessions, tags, notes, favorites, and board settings upload in the background",
-    "Debounced on local changes plus a periodic safety sync; revision last-write-wins conflicts pause autosync until you pull or force push",
-    "Online Account toggle for Autosync library (uses syncEnabled preference); manual Push / Pull still available"
+    "Playtime keeps counting while the game process is running, even when the game is unfocused or tabbed out (Steam-like); the session no longer drops when focus leaves",
+    "Library hours seed from launcher totals (e.g. Steam) on open/sync, then continue from that baseline as you play",
+    "Live playtime clocks update every second in the UI"
   ]
 }
