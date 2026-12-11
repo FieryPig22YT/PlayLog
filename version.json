@@ -1,7 +1,8 @@
 {
-  "version": "1.4.9",
+  "version": "1.4.10",
   "notes": [
-    "Added a root README that explains how Playlog fits together: desktop shell, loopback server, tracking, Online, updates, and Discord Rich Presence",
-    "Documented quick start, privacy boundaries (local vs Online), and the version.json release checklist for in-app updates"
+    "Fix missed in-app updates: failed or slow GitHub checks no longer look like “already up to date”",
+    "Update check falls back to raw version.json when releases/latest fails; force checks re-query and surface real errors",
+    "Boot/quiet probes keep retrying until the lookup finishes and still show the prompt if a newer release is found after splash"
   ]
 }

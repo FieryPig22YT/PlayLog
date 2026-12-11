@@ -3908,27 +3908,43 @@ async function checkUpdate(force, opts) {
   if (ui.updateChecking) return;
   ui.updateChecking = true;
   try {
-    // Force: server waits on GitHub (~3s cap). Quiet: one non-blocking probe.
+    // Force: server waits on GitHub (~5s cap). Quiet: one non-blocking probe.
     const path = force ? "/api/update?force=1" : "/api/update";
     let info = await api(path);
     if (force) {
-      for (let i = 0; i < 16 && info && info.checking; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        info = await api("/api/update");
+      for (let i = 0; i < 24 && info && info.checking; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        // Keep force=1 so a cold/negative cache cannot strand the poll as "checking".
+        info = await api("/api/update?force=1");
       }
     } else if (!quiet && info && info.checking) {
-      for (let i = 0; i < 20 && info && info.checking; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 75));
+      for (let i = 0; i < 40 && info && info.checking; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
         info = await api("/api/update");
       }
     }
     // Quiet polls: if still checking, leave it; the next interval or a force check finishes it.
-    if (quiet && info && info.checking) return;
+    if (info && info.checking) {
+      if (quiet) return;
+      if (force) {
+        toast("Still checking for updates — try again in a moment");
+        return;
+      }
+      // Boot probe timed out mid-flight: do not freeze as "checked / up to date".
+      return;
+    }
+    if (info && info.ok === false && !info.available) {
+      if (force) toast(info.error || "Could not reach GitHub releases");
+      return;
+    }
+    // Coerce PowerShell/JSON quirks so "False" never counts as available.
+    const available = !!(info && (info.available === true || info.available === 1 || info.available === "true"));
+    if (info) info.available = available;
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     paintVersion(info);
-    paintUpdateBadge(info && info.available);
-    if (info && info.available) {
+    paintUpdateBadge(available);
+    if (available) {
       if (force) {
         ui.updateDismissed = false;
         showUpdatePrompt(info);
@@ -3936,8 +3952,10 @@ async function checkUpdate(force, opts) {
         // Fresh app start: always offer the prompt once the boot splash is gone.
         ui.updateDismissed = false;
         maybeShowStartupUpdate();
+      } else if (!ui.updateDismissed && !bootSplashActive()) {
+        // Quiet recovery: if boot missed the prompt, still offer it once.
+        maybeShowStartupUpdate();
       }
-      // Quiet polls only refresh the badge; they do not reopen the prompt.
     } else if (force) {
       toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
     }

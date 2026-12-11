@@ -1,4 +1,6 @@
 $script:PlaylogReleaseUrl = 'https://api.github.com/repos/FieryPig22YT/PlayLog/releases/latest'
+$script:PlaylogVersionUrl = 'https://raw.githubusercontent.com/FieryPig22YT/PlayLog/main/version.json'
+$script:PlaylogMainArchiveUrl = 'https://github.com/FieryPig22YT/PlayLog/archive/refs/heads/main.zip'
 
 function Get-PlaylogReleaseNotes {
     param([string]$Body)
@@ -24,8 +26,19 @@ function Convert-PlaylogVersion {
     return $parts
 }
 
+function Normalize-PlaylogVersionText {
+    param([string]$Text)
+    $value = ([string]$Text).Trim()
+    if ($value.StartsWith('v') -and $value.Length -gt 1 -and [char]::IsDigit($value[1])) {
+        $value = $value.Substring(1).Trim()
+    }
+    return $value
+}
+
 function Test-PlaylogNewer {
     param([string]$Latest, [string]$Current)
+    $Latest = Normalize-PlaylogVersionText $Latest
+    $Current = Normalize-PlaylogVersionText $Current
     if (-not $Latest -or $Latest -eq $Current) { return $false }
     $next = Convert-PlaylogVersion $Latest
     $have = Convert-PlaylogVersion $Current
@@ -44,46 +57,78 @@ function Test-PlaylogNewer {
 
 function Get-PlaylogReleaseArchive {
     param([string]$Tag)
-    if (-not $Tag) { throw 'That release has no tag.' }
+    $Tag = Normalize-PlaylogVersionText $Tag
+    if (-not $Tag) { return $script:PlaylogMainArchiveUrl }
     return 'https://github.com/FieryPig22YT/PlayLog/archive/refs/tags/' + [Uri]::EscapeDataString($Tag) + '.zip'
 }
+
 function Get-PlaylogLocalVersion {
     $path = Join-Path $script:Root 'version.json'
     if (-not (Test-Path -LiteralPath $path)) { return '0.0.0' }
     try {
         $manifest = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($manifest.version) { return [string]$manifest.version }
+        if ($manifest.version) { return (Normalize-PlaylogVersionText ([string]$manifest.version)) }
     } catch {}
     return '0.0.0'
 }
 
-function Get-PlaylogRemoteManifest {
+function Read-PlaylogHttpText {
+    param([string]$Url, [int]$TimeoutMs = 5000, [string]$Accept = '')
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
-    $request = [System.Net.HttpWebRequest]::Create($script:PlaylogReleaseUrl)
+    $request = [System.Net.HttpWebRequest]::Create($Url)
     $request.UserAgent = 'Playlog'
-    $request.Accept = 'application/vnd.github+json'
-    $request.Timeout = 3000
-    $request.ReadWriteTimeout = 3000
+    if ($Accept) { $request.Accept = $Accept }
+    $request.Timeout = $TimeoutMs
+    $request.ReadWriteTimeout = $TimeoutMs
     try { $request.Proxy = $null } catch {}
     $response = $request.GetResponse()
     try {
         $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
         $text = $reader.ReadToEnd()
         $reader.Close()
+        return $text
     } finally {
         $response.Close()
     }
-    if (-not $text) { return $null }
-    $release = $text | ConvertFrom-Json
-    $title = ''
-    if ($release.name) { $title = [string]$release.name.Trim() }
-    if (-not $title -and $release.tag_name) { $title = [string]$release.tag_name.Trim() }
-    $tag = ''
-    if ($release.tag_name) { $tag = [string]$release.tag_name.Trim() }
+}
+
+function Get-PlaylogRemoteManifest {
+    $releaseText = $null
+    try {
+        $releaseText = Read-PlaylogHttpText -Url $script:PlaylogReleaseUrl -TimeoutMs 5000 -Accept 'application/vnd.github+json'
+    } catch {}
+    if ($releaseText) {
+        $release = $releaseText | ConvertFrom-Json
+        $tag = ''
+        if ($release.tag_name) { $tag = Normalize-PlaylogVersionText ([string]$release.tag_name) }
+        $title = $tag
+        if (-not $title -and $release.name) { $title = Normalize-PlaylogVersionText ([string]$release.name) }
+        if (-not $tag) { $tag = $title }
+        if ($title) {
+            return [pscustomobject]@{
+                version = $title
+                tag = $tag
+                notes = (Get-PlaylogReleaseNotes ([string]$release.body))
+                source = 'release'
+            }
+        }
+    }
+
+    $rawText = Read-PlaylogHttpText -Url $script:PlaylogVersionUrl -TimeoutMs 5000
+    if (-not $rawText) { return $null }
+    $manifest = $rawText | ConvertFrom-Json
+    $version = ''
+    if ($manifest.version) { $version = Normalize-PlaylogVersionText ([string]$manifest.version) }
+    if (-not $version) { return $null }
+    $notes = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @($manifest.notes)) {
+        if ($line) { $notes.Add(([string]$line).Trim()) }
+    }
     return [pscustomobject]@{
-        version = $title
-        tag = $tag
-        notes = (Get-PlaylogReleaseNotes ([string]$release.body))
+        version = $version
+        tag = $version
+        notes = $notes
+        source = 'raw'
     }
 }
 
@@ -136,6 +181,7 @@ function Start-PlaylogSelfUpdate {
     $request.UserAgent = 'Playlog'
     $request.Timeout = 20000
     $request.ReadWriteTimeout = 120000
+    try { $request.Proxy = $null } catch {}
     $response = $request.GetResponse()
     try {
         $input = $response.GetResponseStream()
@@ -167,13 +213,20 @@ function Convert-PlaylogUpdateCache {
     $available = $false
     $tag = ''
     $notes = @()
+    $ok = $false
+    $errorText = ''
     if ($Row) {
-        if ($Row.latest) { $latest = [string]$Row.latest }
-        if ($Row.current) { $current = [string]$Row.current }
-        try { $available = [bool]$Row.available } catch { $available = $false }
-        if ($Row.tag) { $tag = [string]$Row.tag }
+        if ($Row.latest) { $latest = Normalize-PlaylogVersionText ([string]$Row.latest) }
+        # Always prefer live local version over a stale cached "current".
+        $current = Get-PlaylogLocalVersion
+        try { $ok = [bool]$Row.ok } catch { $ok = $false }
+        if ($Row.tag) { $tag = Normalize-PlaylogVersionText ([string]$Row.tag) }
+        if ($Row.error) { $errorText = [string]$Row.error }
         foreach ($line in @($Row.notes)) {
             if ($line) { $notes += [string]$line }
+        }
+        if ($ok -and $latest) {
+            $available = Test-PlaylogNewer $latest $current
         }
     }
     return [pscustomobject]@{
@@ -184,6 +237,8 @@ function Convert-PlaylogUpdateCache {
         changes = (Get-PlaylogLocalNotes)
         tag = $tag
         checking = $false
+        ok = $ok
+        error = $errorText
     }
 }
 
@@ -192,78 +247,127 @@ function Start-PlaylogUpdateLookup {
     if ($script:UpdateRunning) { return }
     if (-not $Current) { $Current = Get-PlaylogLocalVersion }
     $script:UpdateRunning = $true
-    $url = $script:PlaylogReleaseUrl
+    $releaseUrl = $script:PlaylogReleaseUrl
+    $rawUrl = $script:PlaylogVersionUrl
     $rs = [runspacefactory]::CreateRunspace()
     $rs.Open()
     $ps = [powershell]::Create()
     $ps.Runspace = $rs
     $scriptBlock = {
-        param($Url, $Have)
+        param($ReleaseUrl, $RawUrl, $Have)
         $result = @{
             current = $Have
             latest = $Have
             available = $false
             notes = @()
             tag = ''
+            ok = $false
+            error = ''
         }
-        try {
+        function Normalize([string]$Text) {
+            $value = ([string]$Text).Trim()
+            if ($value.StartsWith('v') -and $value.Length -gt 1 -and [char]::IsDigit($value[1])) {
+                $value = $value.Substring(1).Trim()
+            }
+            return $value
+        }
+        function Read-Text([string]$Url, [string]$Accept) {
             try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
             $request = [System.Net.HttpWebRequest]::Create($Url)
             $request.UserAgent = 'Playlog'
-            $request.Accept = 'application/vnd.github+json'
-            $request.Timeout = 3000
-            $request.ReadWriteTimeout = 3000
+            if ($Accept) { $request.Accept = $Accept }
+            $request.Timeout = 5000
+            $request.ReadWriteTimeout = 5000
             try { $request.Proxy = $null } catch {}
             $response = $request.GetResponse()
             try {
                 $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
                 $text = $reader.ReadToEnd()
                 $reader.Close()
+                return $text
             } finally { $response.Close() }
-            if (-not $text) { return $result }
-            $release = $text | ConvertFrom-Json
+        }
+        function Test-Newer([string]$Latest, [string]$Current) {
+            $Latest = Normalize $Latest
+            $Current = Normalize $Current
+            if (-not $Latest -or $Latest -eq $Current) { return $false }
+            $nextParts = @($Latest -split '\.')
+            $haveParts = @($Current -split '\.')
+            foreach ($piece in @($nextParts + $haveParts)) {
+                $number = 0
+                if (-not [int]::TryParse([string]$piece, [ref]$number)) { return $true }
+            }
+            $count = [Math]::Max($nextParts.Count, $haveParts.Count)
+            for ($i = 0; $i -lt $count; $i++) {
+                $left = 0
+                $right = 0
+                if ($i -lt $nextParts.Count) { $left = [int]$nextParts[$i] }
+                if ($i -lt $haveParts.Count) { $right = [int]$haveParts[$i] }
+                if ($left -gt $right) { return $true }
+                if ($left -lt $right) { return $false }
+            }
+            return $false
+        }
+        try {
             $title = ''
-            if ($release.name) { $title = [string]$release.name.Trim() }
-            if (-not $title -and $release.tag_name) { $title = [string]$release.tag_name.Trim() }
             $tag = ''
-            if ($release.tag_name) { $tag = [string]$release.tag_name.Trim() }
             $notes = @()
-            foreach ($line in @(([string]$release.body) -split "`r?`n")) {
-                $clean = $line.Trim().TrimStart('#').Trim()
-                if ($clean.StartsWith('- ')) { $clean = $clean.Substring(2).Trim() }
-                if ($clean) { $notes += $clean }
-            }
-            $available = $false
-            if ($title -and $title -ne $Have) {
-                $available = $true
-                $nextParts = @($title -split '\.')
-                $haveParts = @($Have -split '\.')
-                $numeric = $true
-                foreach ($piece in @($nextParts + $haveParts)) {
-                    $number = 0
-                    if (-not [int]::TryParse([string]$piece, [ref]$number)) { $numeric = $false }
-                }
-                if ($numeric) {
-                    $available = $false
-                    $count = [Math]::Max($nextParts.Count, $haveParts.Count)
-                    for ($i = 0; $i -lt $count; $i++) {
-                        $left = 0
-                        $right = 0
-                        if ($i -lt $nextParts.Count) { $left = [int]$nextParts[$i] }
-                        if ($i -lt $haveParts.Count) { $right = [int]$haveParts[$i] }
-                        if ($left -gt $right) { $available = $true; break }
-                        if ($left -lt $right) { break }
+            $errors = New-Object System.Collections.Generic.List[string]
+            try {
+                $text = Read-Text $ReleaseUrl 'application/vnd.github+json'
+                if ($text) {
+                    $release = $text | ConvertFrom-Json
+                    if ($release.tag_name) { $tag = Normalize ([string]$release.tag_name) }
+                    $title = $tag
+                    if (-not $title -and $release.name) { $title = Normalize ([string]$release.name) }
+                    if (-not $tag) { $tag = $title }
+                    foreach ($line in @(([string]$release.body) -split "`r?`n")) {
+                        $clean = $line.Trim().TrimStart('#').Trim()
+                        if ($clean.StartsWith('- ')) { $clean = $clean.Substring(2).Trim() }
+                        if ($clean) { $notes += $clean }
                     }
+                } else {
+                    $errors.Add('release-empty')
+                }
+            } catch {
+                $errors.Add('release:' + $_.Exception.Message)
+            }
+            if (-not $title) {
+                try {
+                    $raw = Read-Text $RawUrl ''
+                    if ($raw) {
+                        $manifest = $raw | ConvertFrom-Json
+                        if ($manifest.version) { $title = Normalize ([string]$manifest.version) }
+                        $tag = $title
+                        $notes = @()
+                        foreach ($line in @($manifest.notes)) {
+                            if ($line) { $notes += ([string]$line).Trim() }
+                        }
+                    } else {
+                        $errors.Add('raw-empty')
+                    }
+                } catch {
+                    $errors.Add('raw:' + $_.Exception.Message)
                 }
             }
-            $result.latest = $(if ($title) { $title } else { $Have })
-            $result.tag = $tag
-            $result.notes = $notes
-            $result.available = $available
-        } catch {}
+            if ($title) {
+                $result.latest = $title
+                $result.tag = $(if ($tag) { $tag } else { $title })
+                $result.notes = $notes
+                $result.available = Test-Newer $title $Have
+                $result.ok = $true
+            } else {
+                $result.error = (($errors -join '; ').Trim())
+                if (-not $result.error) { $result.error = 'update-check-failed' }
+                $result.ok = $false
+            }
+        } catch {
+            $result.error = $_.Exception.Message
+            $result.ok = $false
+        }
         return $result
     }
-    [void]$ps.AddScript($scriptBlock).AddArgument($url).AddArgument($Current)
+    [void]$ps.AddScript($scriptBlock).AddArgument($releaseUrl).AddArgument($rawUrl).AddArgument($Current)
     $script:UpdatePowerShell = $ps
     $script:UpdateRunspace = $rs
     $script:UpdateHandle = $ps.BeginInvoke()
@@ -277,6 +381,7 @@ function Complete-PlaylogUpdateLookup {
         if ($rows.Count -gt 0 -and $rows[0]) {
             $script:UpdateCache = $rows[0]
             $script:UpdateCacheAt = Get-Date
+            try { $script:UpdateCacheOk = [bool]$rows[0].ok } catch { $script:UpdateCacheOk = $false }
         }
     } catch {}
     try { $script:UpdatePowerShell.Dispose() } catch {}
@@ -289,7 +394,7 @@ function Complete-PlaylogUpdateLookup {
 }
 
 function Wait-PlaylogUpdateLookup {
-    param([int]$TimeoutMs = 3200)
+    param([int]$TimeoutMs = 5500)
     if (-not $script:UpdateRunning -or -not $script:UpdateHandle) {
         Complete-PlaylogUpdateLookup
         return
@@ -306,8 +411,17 @@ function Request-PlaylogUpdate {
     param([switch]$Force)
     Complete-PlaylogUpdateLookup
     $current = Get-PlaylogLocalVersion
+    $okCache = $false
+    if ($script:UpdateCache) {
+        try { $okCache = [bool]$script:UpdateCacheOk } catch { $okCache = $false }
+    }
+    # Successful probes: 120s warm. Failed probes: retry after 15s.
+    # Force reuses a successful result for 3s (client poll storm) but never keeps a failed "up to date".
     $freshWindow = 120
-    if ($Force) { $freshWindow = 5 }
+    if (-not $okCache) { $freshWindow = 15 }
+    if ($Force) {
+        if ($okCache) { $freshWindow = 3 } else { $freshWindow = 0 }
+    }
     $fresh = $false
     if ($script:UpdateCache -and $script:UpdateCacheAt) {
         $fresh = ((Get-Date) - $script:UpdateCacheAt).TotalSeconds -lt $freshWindow
@@ -315,12 +429,12 @@ function Request-PlaylogUpdate {
     if ($fresh) { return (Convert-PlaylogUpdateCache $script:UpdateCache) }
     if (-not $script:UpdateRunning) { Start-PlaylogUpdateLookup $current }
     if ($Force) {
-        Wait-PlaylogUpdateLookup -TimeoutMs 3200
+        Wait-PlaylogUpdateLookup -TimeoutMs 5500
         $info = Convert-PlaylogUpdateCache $script:UpdateCache
         if ($script:UpdateRunning) { $info.checking = $true }
         return $info
     }
     $info = Convert-PlaylogUpdateCache $script:UpdateCache
-    $info.checking = $true
+    $info.checking = [bool]$script:UpdateRunning
     return $info
 }
