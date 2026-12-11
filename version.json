@@ -1,8 +1,8 @@
 {
-  "version": "1.4.3",
+  "version": "1.4.4",
   "notes": [
-    "Faster open: tracker port comes up on a quick store load, launcher index/import waits until after the first snapshot, and the host starts the tracker while WebView2 boots",
-    "First paint uses a cached local library snapshot so the UI appears before the live API answers; Online sync stays deferred until after the splash",
-    "Polished exit animation when quitting from the tray — glass lockup farewell, then the host fades out"
+    "Opening Playlog while a game is already running seeds the live session clock from the Windows process start time, so elapsed shows the real session (for example ~2h) instead of 0",
+    "Lifetime hours still follow the launcher baseline plus only the time Playlog itself tracks after attach — the process-uptime seed is for the active session clock, not a double-count",
+    "Session Activity keeps the full process-based length; Steam overlap folding only trims Playlog-credited time"
   ]
 }

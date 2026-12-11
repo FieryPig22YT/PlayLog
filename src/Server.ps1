@@ -712,7 +712,7 @@ function Restore-Backup {
             if (-not $knownGames.ContainsKey($gid)) { continue }
             if ($cloud -and $knownSessions.ContainsKey($sid)) {
                 $local = $sessionById[$sid]
-                foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'source')) {
+                foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'seedSeconds', 'source')) {
                     if ($session.PSObject.Properties[$name]) {
                         Set-NoteProperty $local $name $session.$name
                     }

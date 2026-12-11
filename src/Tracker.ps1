@@ -64,8 +64,26 @@ function Test-ImportSession {
     return $false
 }
 
+function Get-MatchedProcessStart {
+    param($Game, $Procs)
+    $earliest = $null
+    foreach ($proc in @($Procs)) {
+        if (-not (Test-ProcessMatch $Game $proc)) { continue }
+        $started = $null
+        try {
+            if ($null -ne $proc.CreationDate) {
+                if ($proc.CreationDate -is [datetime]) { $started = [datetime]$proc.CreationDate }
+                else { $started = [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$proc.CreationDate) }
+            }
+        } catch { $started = $null }
+        if (-not $started) { continue }
+        if (-not $earliest -or $started -lt $earliest) { $earliest = $started }
+    }
+    return $earliest
+}
+
 function Add-RunningTime {
-    param($Game, [int]$Seconds, $Now)
+    param($Game, [int]$Seconds, $Now, $ProcessStartedAt = $null)
     $open = $null
     foreach ($session in @($script:Store.sessions)) {
         if ([string]$session.gameId -eq [string]$Game.id -and [string]$session.source -eq 'auto' -and -not $session.endedAt) {
@@ -74,17 +92,47 @@ function Add-RunningTime {
         }
     }
     if (-not $open) {
+        # Mid-session attach: seed the live clock from Windows process start, but keep
+        # seedSeconds out of lifetime totals (launcher baseline stays the source of truth).
+        $seed = 0
+        $started = $Now
+        if ($ProcessStartedAt) {
+            try {
+                $procStart = [datetime]$ProcessStartedAt
+                if ($procStart -lt $Now) {
+                    $seed = [int][Math]::Floor(($Now - $procStart).TotalSeconds)
+                    if ($seed -lt 0) { $seed = 0 }
+                    # Sanity cap against mis-matched long-lived helpers.
+                    if ($seed -gt 604800) {
+                        $seed = 604800
+                        $started = $Now.AddSeconds(-$seed)
+                    } else {
+                        $started = $procStart
+                    }
+                }
+            } catch {
+                $seed = 0
+                $started = $Now
+            }
+        } elseif ($Seconds -gt 0) {
+            $started = $Now.AddSeconds(-$Seconds)
+        }
         $open = [pscustomobject]@{
             id = (New-PlaylogId 's')
             gameId = [string]$Game.id
-            startedAt = $Now.AddSeconds(-$Seconds).ToString('o')
+            startedAt = $started.ToString('o')
             endedAt = $null
-            seconds = 0
+            seconds = $seed
+            seedSeconds = $seed
             source = 'auto'
         }
         [void]$script:Store.sessions.Add($open)
+        if ($Seconds -gt 0 -and $seed -eq 0) {
+            $open.seconds = [int]$open.seconds + $Seconds
+        }
+    } elseif ($Seconds -gt 0) {
+        $open.seconds = [int]$open.seconds + $Seconds
     }
-    $open.seconds = [int]$open.seconds + $Seconds
     if ($Game.status -eq 'backlog' -or $Game.status -eq 'wishlist') {
         $Game.status = 'playing'
         Set-GameField $Game 'playingSince' $Now.ToString('o')
@@ -135,7 +183,7 @@ function Update-Tracking {
     $procs = @()
     if ($trackable.Count -gt 0) {
         try {
-            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate | Select-Object ProcessId, Name, ExecutablePath, CreationDate)
         } catch {
             $procs = @()
         }
@@ -146,6 +194,7 @@ function Update-Tracking {
 
     $runningIds = New-Object System.Collections.Generic.List[string]
     $runningGames = New-Object System.Collections.Generic.List[object]
+    $runningStarts = @{}
     $runningSet = @{}
     $focused = $null
     foreach ($game in $trackable) {
@@ -160,6 +209,7 @@ function Update-Tracking {
         $id = [string]$game.id
         $runningIds.Add($id)
         $runningGames.Add($game)
+        $runningStarts[$id] = (Get-MatchedProcessStart $game $procs)
         $runningSet[$id] = $true
         # Credit while the process is alive — focus is only used to prefer which game is "now playing".
         if ($hasForeground) { $focused = $game }
@@ -181,9 +231,17 @@ function Update-Tracking {
         foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
     }
 
-    if ($whole -gt 0) {
-        foreach ($game in $runningGames) {
-            Add-RunningTime $game $whole $now
+    $openedOrGrew = $false
+    foreach ($game in $runningGames) {
+        $id = [string]$game.id
+        $procStart = $null
+        if ($runningStarts.ContainsKey($id)) { $procStart = $runningStarts[$id] }
+        if (-not (Test-OpenAutoSession $id)) {
+            Add-RunningTime $game 0 $now $procStart
+            $openedOrGrew = $true
+        } elseif ($whole -gt 0) {
+            Add-RunningTime $game $whole $now $null
+            $openedOrGrew = $true
         }
     }
 
@@ -193,7 +251,7 @@ function Update-Tracking {
         $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
     }
     if (Update-StalePlaying $runningIds) { $changed = $true }
-    if ($whole -gt 0 -and $runningIds.Count -gt 0) { $changed = $true }
+    if ($openedOrGrew) { $changed = $true }
     if ($needBaseline) { $changed = $true }
     if ($changed) {
         foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }

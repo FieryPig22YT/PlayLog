@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.3</span>
+        <span id="app-version" class="app-version">1.4.4</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -131,11 +131,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.3</h2>
+  <h2 id="changes-version">1.4.4</h2>
   <ul id="changes-notes">
-    <li>Faster open: tracker port comes up on a quick store load, launcher index/import waits until after the first snapshot, and the host starts the tracker while WebView2 boots</li>
-    <li>First paint uses a cached local library snapshot so the UI appears before the live API answers; Online sync stays deferred until after the splash</li>
-    <li>Polished exit animation when quitting from the tray — glass lockup farewell, then the host fades out</li>
+    <li>Opening Playlog while a game is already running seeds the live session clock from the Windows process start time, so elapsed shows the real session (for example ~2h) instead of 0</li>
+    <li>Lifetime hours still follow the launcher baseline plus only the time Playlog itself tracks after attach — the process-uptime seed is for the active session clock, not a double-count</li>
+    <li>Session Activity keeps the full process-based length; Steam overlap folding only trims Playlog-credited time</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

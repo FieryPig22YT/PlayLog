@@ -198,7 +198,18 @@ function Update-GameTotals {
         $source = [string]$session.source
         if ($source -eq 'import') { if ($sec -gt $import) { $import = $sec } }
         elseif ($source -eq 'manual') { $manual += $sec }
-        else { $auto += $sec }
+        else {
+            # seedSeconds is process-uptime shown on the live clock only; lifetime stays launcher + Playlog-tracked.
+            $seed = 0
+            try {
+                if ($session.PSObject.Properties['seedSeconds'] -and $null -ne $session.seedSeconds) {
+                    $seed = [int]$session.seedSeconds
+                }
+            } catch { $seed = 0 }
+            if ($seed -lt 0) { $seed = 0 }
+            if ($seed -gt $sec) { $seed = $sec }
+            $auto += [Math]::Max(0, $sec - $seed)
+        }
         $stamp = $session.startedAt
         if ($stamp) {
             try {
@@ -229,14 +240,25 @@ function Reduce-AutoPlaytime {
     }
     $changed = $false
     # Prefer ended sessions so a live open timer is not eaten by launcher catch-up.
+    # Only fold Playlog-credited time; keep seedSeconds (process-uptime display) intact.
     foreach ($session in @($ended + $open)) {
         if ($left -le 0) { break }
         $sec = 0
         try { $sec = [int]$session.seconds } catch { $sec = 0 }
         if ($sec -le 0) { continue }
-        if ($sec -le $left) {
-            $left -= $sec
-            $session.seconds = 0
+        $seed = 0
+        try {
+            if ($session.PSObject.Properties['seedSeconds'] -and $null -ne $session.seedSeconds) {
+                $seed = [int]$session.seedSeconds
+            }
+        } catch { $seed = 0 }
+        if ($seed -lt 0) { $seed = 0 }
+        if ($seed -gt $sec) { $seed = $sec }
+        $credit = $sec - $seed
+        if ($credit -le 0) { continue }
+        if ($credit -le $left) {
+            $left -= $credit
+            $session.seconds = $seed
         } else {
             $session.seconds = $sec - $left
             $left = 0
@@ -424,7 +446,13 @@ function Format-Session {
     param($Session)
     $ended = $null
     if ($Session.endedAt) { $ended = [string]$Session.endedAt }
-    [ordered]@{
+    $seed = 0
+    try {
+        if ($Session.PSObject.Properties['seedSeconds'] -and $null -ne $Session.seedSeconds) {
+            $seed = [Math]::Max(0, [int]$Session.seedSeconds)
+        }
+    } catch { $seed = 0 }
+    $row = [ordered]@{
         id = [string]$Session.id
         gameId = [string]$Session.gameId
         startedAt = [string]$Session.startedAt
@@ -432,6 +460,8 @@ function Format-Session {
         seconds = $(if ($Session.seconds) { [int]$Session.seconds } else { 0 })
         source = $(if ($Session.source) { [string]$Session.source } else { 'manual' })
     }
+    if ($seed -gt 0) { $row.seedSeconds = $seed }
+    return $row
 }
 
 function Get-SnapshotObject {

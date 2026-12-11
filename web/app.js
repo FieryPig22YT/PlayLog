@@ -676,14 +676,17 @@ async function buildLibraryCloudPayload() {
     const id = String(session.id);
     if (seenSessions[id]) return;
     seenSessions[id] = true;
-    cloudSessions.push({
+    const row = {
       id,
       gameId: String(session.gameId),
       startedAt: String(session.startedAt || ""),
       endedAt: session.endedAt ? String(session.endedAt) : null,
       seconds: Math.max(0, Math.floor(Number(session.seconds) || 0)),
       source: String(session.source || "manual").slice(0, 32)
-    });
+    };
+    const seed = Math.max(0, Math.floor(Number(session.seedSeconds) || 0));
+    if (seed > 0) row.seedSeconds = Math.min(seed, row.seconds);
+    cloudSessions.push(row);
   });
   return {
     version: 1,
