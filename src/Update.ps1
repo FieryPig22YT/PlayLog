@@ -193,6 +193,31 @@ function Start-PlaylogSelfUpdate {
     Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
     $source = Get-ChildItem -LiteralPath $unpack -Directory | Select-Object -First 1
     if (-not $source) { throw 'The update download was empty.' }
+    # Prefer a Windows-built host attached to the GitHub Release when present.
+    $assetTag = [string]$info.tag
+    if (-not $assetTag) { $assetTag = [string]$info.latest }
+    $assetTag = Normalize-PlaylogVersionText $assetTag
+    if ($assetTag) {
+        $assetUrl = 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($assetTag) + '/Playlog.exe'
+        $assetExe = Join-Path $source.FullName 'Playlog.exe'
+        try {
+            $assetReq = [System.Net.HttpWebRequest]::Create($assetUrl)
+            $assetReq.UserAgent = 'Playlog'
+            $assetReq.Timeout = 20000
+            $assetReq.ReadWriteTimeout = 120000
+            try { $assetReq.Proxy = $null } catch {}
+            $assetResp = $assetReq.GetResponse()
+            try {
+                $assetIn = $assetResp.GetResponseStream()
+                $assetOut = [System.IO.File]::Create($assetExe)
+                try { $assetIn.CopyTo($assetOut) } finally { $assetOut.Close(); $assetIn.Close() }
+            } finally {
+                $assetResp.Close()
+            }
+        } catch {
+            # Tag zip still contains whatever Playlog.exe is committed on that version.
+        }
+    }
     $stampPath = Join-Path $env:TEMP 'playlog-update-release.json'
     @{
         version = [string]$info.latest

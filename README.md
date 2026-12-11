@@ -77,7 +77,7 @@ In-app updates read the public GitHub Releases feed for this repo:
 
 1. UI calls local `/api/update` (`src/Update.ps1`).
 2. Playlog compares local `version.json` to `releases/latest`.
-3. Applying an update downloads the **tag source zip**, copies files over the install (skips `data/` and `.git`), stamps `version.json`, and restarts `Playlog.exe`.
+3. Applying an update downloads the **tag source zip**, copies files over the install (skips `data/` and `.git`), stamps `version.json`, and restarts `Playlog.exe`. The zip must include a `Playlog.exe` built from that version’s `Program.cs`; a stale host binary leaves the window on the opening screen even when `version.json` is new. If the GitHub Release has a `Playlog.exe` asset, the updater prefers that file.
 
 ### Shipping a release
 
@@ -90,6 +90,7 @@ Keep these in sync every release:
 | `version.json` | `.version` + `.notes` (changelog bullets) |
 | `web/index.html` | `#app-version`, `#changes-version`, `#changes-notes` |
 | `.github/workflows/release.yml` | Leave as-is — it reads `version.json` |
+| `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow) so the committed/release host matches `Program.cs` |
 
 The repo must stay **publicly readable** so unauthenticated clients can fetch Releases and tag zips.
 

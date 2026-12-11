@@ -998,7 +998,8 @@ function Get-LibraryDuplicateGroups {
     $result = New-Object System.Collections.Generic.List[object]
     foreach ($root in @($groups.Keys)) {
         $bucket = @($groups[$root])
-        if ($bucket.Count -gt 1) { [void]$result.Add(,$bucket) }
+        # Parentheses keep the unary comma valid on Windows PowerShell 5.1 and PowerShell 7.
+        if ($bucket.Count -gt 1) { [void]$result.Add((,$bucket)) }
     }
     # Unary comma keeps a single group from being unwrapped by return/pipeline.
     if ($result.Count -eq 0) { return @() }

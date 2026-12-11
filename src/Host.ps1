@@ -60,7 +60,7 @@ function Set-PlaylogStartup {
 }
 
 function Wait-PlaylogPort {
-    param([int]$Tries = 60)
+    param([int]$Tries = 160)
     for ($i = 0; $i -lt $Tries; $i++) {
         $client = $null
         try {
@@ -119,9 +119,15 @@ function Start-PlaylogTray {
 
     $already = Wait-PlaylogPort 2
     if (-not $already) { Start-PlaylogServerProcess }
-    if (-not (Wait-PlaylogPort 60)) {
-        [System.Windows.Forms.MessageBox]::Show('Playlog could not start its tracker. Close any other Playlog window and try again.', 'Playlog') | Out-Null
-        return
+    if (-not (Wait-PlaylogPort 160)) {
+        if ($script:ServerProcess -and $script:ServerProcess.HasExited) {
+            Start-PlaylogServerProcess
+            if (Wait-PlaylogPort 160) { $already = $true }
+        }
+        if (-not (Wait-PlaylogPort 1)) {
+            [System.Windows.Forms.MessageBox]::Show('Playlog could not start its tracker. Close any other Playlog window and try again. See data\tracker-start.log.', 'Playlog') | Out-Null
+            return
+        }
     }
 
     $wantStartup = $true

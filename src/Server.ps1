@@ -1,12 +1,30 @@
-function Start-PlaylogServer {
-    param([int]$Port = 48123, [switch]$Silent)
-
-    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $Port)
+function Test-PlaylogReady {
+    param([int]$Port = 48123)
     try {
-        $listener.Start()
+        $response = Invoke-WebRequest -Uri ("http://127.0.0.1:$Port/api/ready") -UseBasicParsing -TimeoutSec 2
+        return ([int]$response.StatusCode -eq 200)
     } catch {
-        Write-Host "Port $Port is already in use. Close the other Playlog window and try again."
-        return
+        return $false
+    }
+}
+
+function Start-PlaylogServer {
+    param(
+        [int]$Port = 48123,
+        [switch]$Silent,
+        $Listener
+    )
+
+    $listener = $Listener
+    if (-not $listener) {
+        $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $Port)
+        try {
+            $listener.Start()
+        } catch {
+            if (Test-PlaylogReady -Port $Port) { return }
+            Write-Host "Port $Port is already in use. Close the other Playlog window and try again."
+            return
+        }
     }
 
     $url = "http://127.0.0.1:$Port/"

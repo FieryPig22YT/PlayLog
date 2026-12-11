@@ -1,8 +1,9 @@
 {
-  "version": "1.4.22",
+  "version": "1.4.23",
   "notes": [
-    "Splash handoff no longer depends on WebView2 NavigationCompleted — the host waits for /api/ready, then opens http://127.0.0.1:48123/",
-    "Opening splash still shows the Playlog logo from the embedded host mark",
-    "If the UI is still on the splash after a short timeout, Playlog forces the app URL so boot cannot hang on the opening animation"
+    "Reinstalling 1.4.22 still launched the old 1.4.20 Playlog.exe from the release zip, which never left the host splash",
+    "Desktop host now waits for the tracker, then opens the library UI directly instead of swapping a host splash document",
+    "Updates keep a newer local Playlog.exe and can install a Windows-built host from the GitHub Release when that file is attached",
+    "Tracker binds 127.0.0.1:48123 before native compile and store load, logs start failures to data/tracker-start.log, and the host waits for that port instead of giving up after 15 seconds"
   ]
 }

@@ -132,11 +132,23 @@ function Start-PlaylogFresh {
     $server = Join-Path $Root 'Start-Playlog.ps1'
     if (Test-Path -LiteralPath $server) {
         Start-Process -FilePath $shell -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$server`" -server" -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
-        $ready = (Get-Date).AddSeconds(25)
+        $ready = (Get-Date).AddSeconds(40)
         do {
             if (Test-PlaylogPortOpen) { break }
             Start-Sleep -Milliseconds 300
         } while ((Get-Date) -lt $ready)
+        if (-not (Test-PlaylogPortOpen)) {
+            Write-PlaylogUpdateLog 'Tracker port did not open; retrying Start-Playlog.ps1 -server'
+            Start-Process -FilePath $shell -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$server`" -server" -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
+            $ready = (Get-Date).AddSeconds(40)
+            do {
+                if (Test-PlaylogPortOpen) { break }
+                Start-Sleep -Milliseconds 300
+            } while ((Get-Date) -lt $ready)
+        }
+        if (-not (Test-PlaylogPortOpen)) {
+            Write-PlaylogUpdateLog 'Tracker port still closed after retry'
+        }
     }
     $exe = Join-Path $Root 'Playlog.exe'
     if (Test-Path -LiteralPath $exe) {
@@ -147,11 +159,60 @@ function Start-PlaylogFresh {
     }
 }
 
+function Get-PlaylogExeFileVersion {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        $text = [string]$info.FileVersion
+        if (-not $text) { $text = [string]$info.ProductVersion }
+        if (-not $text) { return $null }
+        return $text.Trim()
+    } catch {
+        return $null
+    }
+}
+
+function Compare-PlaylogFileVersion {
+    param([string]$Left, [string]$Right)
+    $leftParts = @()
+    $rightParts = @()
+    foreach ($piece in @(([string]$Left) -split '[^\d]+')) {
+        if ($piece -ne '') { $leftParts += [int]$piece }
+    }
+    foreach ($piece in @(([string]$Right) -split '[^\d]+')) {
+        if ($piece -ne '') { $rightParts += [int]$piece }
+    }
+    $count = [Math]::Max($leftParts.Count, $rightParts.Count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $a = 0
+        $b = 0
+        if ($i -lt $leftParts.Count) { $a = $leftParts[$i] }
+        if ($i -lt $rightParts.Count) { $b = $rightParts[$i] }
+        if ($a -gt $b) { return 1 }
+        if ($a -lt $b) { return -1 }
+    }
+    return 0
+}
+
 Write-PlaylogUpdateLog ("Apply-Update begin source=" + $Source + " dest=" + $Dest)
 if (-not (Wait-PlaylogShutdown -Root $Dest -Seconds 45)) {
     Write-PlaylogUpdateLog 'Shutdown wait timed out; continuing with best-effort copy'
 }
 Start-Sleep -Milliseconds 500
+
+# Tag zips have been shipping a stale Playlog.exe (1.4.20 host inside 1.4.21/1.4.22).
+# Keep a newer local host instead of letting robocopy roll the desktop binary backward.
+$destExe = Join-Path $Dest 'Playlog.exe'
+$srcExe = Join-Path $Source 'Playlog.exe'
+$keepDestExe = $null
+$destVer = Get-PlaylogExeFileVersion $destExe
+$srcVer = Get-PlaylogExeFileVersion $srcExe
+if ($destVer -and $srcVer -and ((Compare-PlaylogFileVersion $destVer $srcVer) -gt 0)) {
+    $keepDestExe = Join-Path $env:TEMP 'playlog-keep-Playlog.exe'
+    Copy-Item -LiteralPath $destExe -Destination $keepDestExe -Force
+    Write-PlaylogUpdateLog ("Keeping newer local Playlog.exe " + $destVer + " over zip " + $srcVer)
+}
 
 $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
 & $robocopy $Source $Dest /E /XD data .git /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
@@ -160,6 +221,11 @@ Write-PlaylogUpdateLog ("robocopy exit=" + $copyCode)
 # robocopy 0-7 = success / extra files; 8+ = failures
 if ($copyCode -ge 8) {
     Write-PlaylogUpdateLog 'robocopy reported failures'
+}
+
+if ($keepDestExe -and (Test-Path -LiteralPath $keepDestExe)) {
+    Copy-Item -LiteralPath $keepDestExe -Destination $destExe -Force -ErrorAction SilentlyContinue
+    Write-PlaylogUpdateLog 'Restored newer local Playlog.exe after copy'
 }
 
 $stamp = Join-Path $env:TEMP 'playlog-update-release.json'

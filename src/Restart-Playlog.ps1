@@ -110,14 +110,24 @@ Reset-PlaylogWebViewProfile -Root $Dest
 $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $server = Join-Path $Dest 'Start-Playlog.ps1'
 Start-Process -FilePath $shell -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$server`" -server" -WorkingDirectory $Dest -WindowStyle Hidden | Out-Null
-$ready = (Get-Date).AddSeconds(25)
+$ready = (Get-Date).AddSeconds(40)
 do {
     if (Test-PlaylogPortOpen) { break }
     Start-Sleep -Milliseconds 300
 } while ((Get-Date) -lt $ready)
 
 if (-not (Test-PlaylogPortOpen)) {
-    Write-PlaylogRestartLog 'Tracker port did not open'
+    Write-PlaylogRestartLog 'Tracker port did not open; retrying Start-Playlog.ps1 -server'
+    Start-Process -FilePath $shell -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$server`" -server" -WorkingDirectory $Dest -WindowStyle Hidden | Out-Null
+    $ready = (Get-Date).AddSeconds(40)
+    do {
+        if (Test-PlaylogPortOpen) { break }
+        Start-Sleep -Milliseconds 300
+    } while ((Get-Date) -lt $ready)
+}
+
+if (-not (Test-PlaylogPortOpen)) {
+    Write-PlaylogRestartLog 'Tracker port still closed after retry'
 }
 
 $exe = Join-Path $Dest 'Playlog.exe'

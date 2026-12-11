@@ -1,0 +1,56 @@
+name: Build Playlog.exe
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/PlaylogApp/**"
+      - "playlog.ico"
+      - "version.json"
+      - ".github/workflows/build-playlog-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rebuild Playlog.exe
+        shell: pwsh
+        run: .\src\PlaylogApp\Build-Playlog.ps1
+
+      - name: Upload host artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Playlog.exe
+          path: Playlog.exe
+          if-no-files-found: error
+
+      - name: Attach Playlog.exe to the matching GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
+          if (-not $version) { throw 'version.json has no version.' }
+          $ok = $false
+          for ($i = 0; $i -lt 12; $i++) {
+            try {
+              gh release view $version | Out-Null
+              $ok = $true
+              break
+            } catch {
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $ok) {
+            Write-Host "Release $version is not published yet; artifact is still available from this run."
+            exit 0
+          }
+          gh release upload $version Playlog.exe --clobber
+          Write-Host "Uploaded Playlog.exe to release $version."

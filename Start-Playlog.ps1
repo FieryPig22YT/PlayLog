@@ -1,15 +1,42 @@
 $ErrorActionPreference = 'Stop'
 $script:Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:StopServer = $false
-. (Join-Path $script:Root 'src\Native.ps1')
-. (Join-Path $script:Root 'src\Store.ps1')
-. (Join-Path $script:Root 'src\Scan.ps1')
-. (Join-Path $script:Root 'src\Covers.ps1')
-. (Join-Path $script:Root 'src\Tracker.ps1')
-. (Join-Path $script:Root 'src\Discord.ps1')
-. (Join-Path $script:Root 'src\SteamInfo.ps1')
-. (Join-Path $script:Root 'src\Update.ps1')
-. (Join-Path $script:Root 'src\Server.ps1')
+
+function Write-PlaylogTrackerLog {
+    param([string]$Message)
+    try {
+        $dir = Join-Path $script:Root 'data'
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        }
+        $line = '{0:u} {1}' -f (Get-Date).ToUniversalTime(), $Message
+        Add-Content -LiteralPath (Join-Path $dir 'tracker-start.log') -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
+    try { Write-Host $Message } catch {}
+}
+
+$script:PlaylogLoadError = $null
+foreach ($module in @(
+    'Native.ps1',
+    'Store.ps1',
+    'Scan.ps1',
+    'Covers.ps1',
+    'Tracker.ps1',
+    'Discord.ps1',
+    'SteamInfo.ps1',
+    'Update.ps1',
+    'Server.ps1'
+)) {
+    $path = Join-Path $script:Root ('src\' + $module)
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
+        # Dot-source at script scope so module functions stay visible to the tracker.
+        . $path
+    } catch {
+        $script:PlaylogLoadError = $_
+        Write-PlaylogTrackerLog ("Load failed " + $module + ": " + $_.Exception.Message)
+    }
+}
 
 function Initialize-Playlog {
     param([switch]$Quick)
@@ -71,12 +98,38 @@ function Step-PlaylogBackgroundWork {
 
 if ($args -contains '-server') {
     try { $Host.UI.RawUI.WindowTitle = 'Playlog' } catch {}
+    Write-PlaylogTrackerLog 'Tracker start'
+
+    if (-not (Get-Command Start-PlaylogServer -ErrorAction SilentlyContinue)) {
+        Write-PlaylogTrackerLog 'Server.ps1 did not load; cannot bind 48123'
+        if ($script:PlaylogLoadError) { throw $script:PlaylogLoadError }
+        throw 'Server.ps1 did not load.'
+    }
+
+    # Bind before native compile / store load so Playlog.exe can see port 48123 quickly.
+    $listener = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 48123)
+        $listener.Start()
+        Write-PlaylogTrackerLog 'Bound 127.0.0.1:48123'
+    } catch {
+        Write-PlaylogTrackerLog ("Bind failed: " + $_.Exception.Message)
+        if (Get-Command Test-PlaylogReady -ErrorAction SilentlyContinue) {
+            if (Test-PlaylogReady -Port 48123) {
+                Write-PlaylogTrackerLog 'Existing tracker is ready'
+                exit 0
+            }
+        }
+        throw
+    }
+
     # Always open the port on a quick store load so the UI can first-paint immediately.
     # Full library repair/index/import (+ cover fill) runs after the first snapshot,
     # including after -quick restart so detection is never permanently skipped.
     try {
         Initialize-Playlog -Quick
     } catch {
+        Write-PlaylogTrackerLog ("Initialize-Playlog: " + $_.Exception.Message)
         # Prefer a degraded tracker over a blank WebView waiting on a dead port.
         try { if (-not $script:NativeReady) { Initialize-Native } } catch {}
         try {
@@ -94,9 +147,9 @@ if ($args -contains '-server') {
     }
     $script:NeedsWarmup = $true
     try {
-        Start-PlaylogServer -Port 48123 -Silent
+        Start-PlaylogServer -Port 48123 -Silent -Listener $listener
     } catch {
-        Write-Host ("Playlog tracker failed: " + $_.Exception.Message)
+        Write-PlaylogTrackerLog ("Playlog tracker failed: " + $_.Exception.Message)
     }
     exit
 }
