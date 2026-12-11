@@ -1365,6 +1365,7 @@ function finishBoot() {
   if (!boot || boot.classList.contains("hide")) return;
   boot.classList.add("hide");
   setTimeout(() => { if (boot.parentNode) boot.remove(); }, 480);
+  maybeShowStartupUpdate();
 }
 function closeDrawer() {
   ui.selectedId = null;
@@ -1636,6 +1637,7 @@ async function onClick(event) {
     ui.updateDismissed = true;
     const layer = document.getElementById("update");
     if (layer) layer.hidden = true;
+    paintUpdateBadge(true);
     return;
   }
   if (act === "update-now") {
@@ -1921,6 +1923,19 @@ function paintVersion(info) {
   const el = document.getElementById("app-version");
   if (el && info && info.current) el.textContent = info.current;
 }
+function paintUpdateBadge(available) {
+  const badge = document.getElementById("update-badge");
+  const button = document.getElementById("update-check-btn");
+  if (!badge) return;
+  const on = !!available;
+  badge.hidden = !on;
+  badge.setAttribute("aria-hidden", on ? "false" : "true");
+  if (button) {
+    button.classList.toggle("has-update", on);
+    button.title = on ? "Update available" : "Check for updates";
+    button.setAttribute("aria-label", on ? "Update available" : "Check for updates");
+  }
+}
 function showUpdatePrompt(info) {
   const layer = document.getElementById("update");
   if (!layer || !info) return;
@@ -1931,8 +1946,17 @@ function showUpdatePrompt(info) {
   document.getElementById("update-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
   layer.hidden = false;
 }
+function bootSplashActive() {
+  const boot = document.getElementById("boot");
+  return !!(boot && !boot.classList.contains("hide"));
+}
+function maybeShowStartupUpdate() {
+  const info = ui.pendingUpdate;
+  if (!info || !info.available || ui.updateDismissed || bootSplashActive()) return;
+  showUpdatePrompt(info);
+}
 async function checkUpdate(force) {
-  if (!force && (ui.updateChecked || ui.updateDismissed)) return;
+  if (!force && ui.updateChecked) return;
   try {
     let info = await api("/api/update");
     for (let i = 0; i < 24 && info && info.checking; i += 1) {
@@ -1942,9 +1966,16 @@ async function checkUpdate(force) {
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     paintVersion(info);
+    paintUpdateBadge(info && info.available);
     if (info && info.available) {
-      ui.updateDismissed = false;
-      showUpdatePrompt(info);
+      if (force) {
+        ui.updateDismissed = false;
+        showUpdatePrompt(info);
+      } else {
+        // Fresh app start: always offer the prompt once the boot splash is gone.
+        ui.updateDismissed = false;
+        maybeShowStartupUpdate();
+      }
     } else if (force) {
       toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
     }
@@ -1959,6 +1990,8 @@ window.checkPlaylogUpdate = function () {
 };
 
 loadUi();
+ui.updateDismissed = false;
+ui.updateChecked = false;
 refresh();
 checkUpdate();
 setTimeout(finishBoot, 1800);

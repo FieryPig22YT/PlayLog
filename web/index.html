@@ -74,9 +74,10 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.2.0</span>
-        <button type="button" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
+        <span id="app-version" class="app-version">1.2.1</span>
+        <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
+          <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
         </button>
         <button type="button" class="update-check" data-act="show-changes" title="Latest changes" aria-label="Latest changes">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.2h5.2L12 4.8v9H4.2z"/><path d="M9.2 2.4V5h2.6"/><path d="M6 7.4h4.2M6 9.4h4.2M6 11.4h2.6"/></svg>
@@ -121,14 +122,10 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.2.0</h2>
+  <h2 id="changes-version">1.2.1</h2>
   <ul id="changes-notes">
-    <li>Flowing glass UI across Library, Board, and Activity</li>
-    <li>Frosted panels on the sidebar, cards, toolbar, drawer, and dialogs</li>
-    <li>Neon cyan and purple accents with soft glow</li>
-    <li>Liquid blob atmosphere behind the main views</li>
-    <li>Motion polish on cards, live sessions, and the now bar (respects reduced motion)</li>
-    <li>Display type is less stretched while keeping the modern glass look</li>
+    <li>Show an update badge on the sidebar update control when a newer release is available</li>
+    <li>Prompt to update on every Playlog start when a newer release is available</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

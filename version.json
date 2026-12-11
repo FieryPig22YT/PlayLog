@@ -1,11 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "notes": [
-    "Flowing glass UI across Library, Board, and Activity",
-    "Frosted panels on the sidebar, cards, toolbar, drawer, and dialogs",
-    "Neon cyan and purple accents with soft glow",
-    "Liquid blob atmosphere behind the main views",
-    "Motion polish on cards, live sessions, and the now bar (respects reduced motion)",
-    "Display type is less stretched while keeping the modern glass look"
+    "Show an update badge on the sidebar update control when a newer release is available",
+    "Prompt to update on every Playlog start when a newer release is available"
   ]
 }
