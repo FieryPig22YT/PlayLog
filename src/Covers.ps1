@@ -30,10 +30,13 @@ function Search-SteamCoverTerm {
         $appId = [string]$item.id
         if ($Seen.ContainsKey($appId)) { continue }
         $Seen[$appId] = $true
+        $image = ''
+        if ($item.tiny_image) { $image = [string]$item.tiny_image }
+        if (-not $image) { $image = Get-SteamCoverUrl $appId }
         $List.Add([ordered]@{
             name = [string]$item.name
             appId = $appId
-            image = (Get-SteamCoverUrl $appId)
+            image = $image
         })
         if ($List.Count -ge 12) { break }
     }
@@ -66,6 +69,13 @@ function Set-RemoteCover {
     param($Game, [string]$Url, [string]$AppId)
     if (-not $Game) { throw 'Not found' }
     if ($Url -notmatch '^https://') { throw 'Pick a cover from the search.' }
+    if ($AppId) {
+        $info = Get-SteamAppDetails $AppId
+        if ($info -and $info.cover) {
+            $header = [string]$info.cover
+            if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { $Url = $header }
+        }
+    }
     $cached = Cache-CoverFile $Url ([string]$Game.id)
     if (-not $cached -or $cached -eq $Url) {
         $probe = Join-Path (Join-Path $script:DataDir 'covers') (([string]$Game.id) + '.jpg')
@@ -87,14 +97,16 @@ function Fill-MissingCovers {
         $checked++
         $url = ''
         $appId = ''
-        if ($game.appId) {
-            $appId = [string]$game.appId
-            $url = Get-SteamCoverUrl $appId
-        } else {
+        if ($game.appId) { $appId = [string]$game.appId }
+        if (-not $appId) {
             $catalog = Find-CatalogEntry ([string]$game.name) ''
-            if ($catalog -and $catalog.appId) {
-                $appId = [string]$catalog.appId
-                $url = Get-SteamCoverUrl $appId
+            if ($catalog -and $catalog.appId) { $appId = [string]$catalog.appId }
+        }
+        if ($appId) {
+            $info = Get-SteamAppDetails $appId
+            if ($info -and $info.cover) {
+                $header = [string]$info.cover
+                if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { $url = $header }
             }
         }
         if (-not $url) {

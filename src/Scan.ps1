@@ -94,6 +94,17 @@ function Get-SteamCoverUrl {
     return "https://cdn.cloudflare.steamstatic.com/steam/apps/$AppId/header.jpg"
 }
 
+function Get-SteamAppIdFromCoverUrl {
+    param([string]$Url)
+    if ($Url -match '/steam/apps/(\d+)/') { return $Matches[1] }
+    return ''
+}
+
+function Test-LegacySteamCoverUrl {
+    param([string]$Url)
+    return [bool]($Url -match '/steam/apps/\d+/header\.jpg(\?|$)')
+}
+
 function Find-CatalogEntry {
     param([string]$Name, [string]$AppId)
     if ($AppId) {
@@ -1023,31 +1034,69 @@ function Test-GameFolderPath {
     return $lower.Contains('\steamapps\common\') -or $lower.Contains('\epic games\') -or $lower.Contains('\gog games\') -or $lower.Contains('\gog galaxy\games\') -or $lower.Contains('\riot games\') -or $lower.Contains('\xboxgames\')
 }
 
+function Get-CoverFileExtension {
+    param([string]$Url)
+    if ($Url -match '\.png(\?|$)') { return '.png' }
+    if ($Url -match '\.webp(\?|$)') { return '.webp' }
+    if ($Url -match '\.gif(\?|$)') { return '.gif' }
+    return '.jpg'
+}
+
+function Test-CoverImageFile {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $item = Get-Item -LiteralPath $Path
+    if ($item.Length -lt 800) { return $false }
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $buf = New-Object byte[] 12
+        $read = $stream.Read($buf, 0, 12)
+    } finally { $stream.Close() }
+    if ($read -ge 3 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xD8) { return $true }
+    if ($read -ge 4 -and $buf[0] -eq 0x89 -and $buf[1] -eq 0x50 -and $buf[2] -eq 0x4E -and $buf[3] -eq 0x47) { return $true }
+    if ($read -ge 3 -and $buf[0] -eq 0x47 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46) { return $true }
+    if ($read -ge 12 -and $buf[0] -eq 0x52 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46 -and $buf[3] -eq 0x46) { return $true }
+    return $false
+}
+
+function Save-RemoteCoverFile {
+    param([string]$Url, [string]$Dest)
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $Dest -TimeoutSec 12 -UseBasicParsing | Out-Null
+    } catch {
+        if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
+        return $false
+    }
+    if (Test-CoverImageFile $Dest) { return $true }
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
+    return $false
+}
+
 function Cache-CoverFile {
     param([string]$Url, [string]$Id)
     if (-not $Url) { return '' }
     if ($Url.StartsWith('/covers/')) { return $Url }
     if ($Url -notmatch '^https?://') { return $Url }
-    $ext = '.jpg'
-    if ($Url -match '\.png(\?|$)') { $ext = '.png' }
-    elseif ($Url -match '\.webp(\?|$)') { $ext = '.webp' }
     $dir = Join-Path $script:DataDir 'covers'
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $destName = ($Id + $ext)
-    $dest = Join-Path $dir $destName
-    if (Test-Path -LiteralPath $dest) {
-        $existing = Get-Item -LiteralPath $dest
-        if ($existing.Length -ge 800) { return "/covers/$destName" }
-        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
-    }
-    try {
-        Invoke-WebRequest -Uri $Url -OutFile $dest -TimeoutSec 8 -UseBasicParsing | Out-Null
-        if (Test-Path -LiteralPath $dest) {
-            $saved = Get-Item -LiteralPath $dest
-            if ($saved.Length -ge 800) { return "/covers/$destName" }
-            Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    $urls = New-Object System.Collections.Generic.List[string]
+    $urls.Add($Url)
+    $appId = Get-SteamAppIdFromCoverUrl $Url
+    if ($appId -and (Test-LegacySteamCoverUrl $Url)) {
+        $info = Get-SteamAppDetails $appId
+        if ($info -and $info.cover) {
+            $resolved = [string]$info.cover
+            if ($resolved -and $resolved -ne $Url -and -not (Test-LegacySteamCoverUrl $resolved)) { $urls.Insert(0, $resolved) }
         }
-    } catch {}
+    }
+    foreach ($candidate in $urls) {
+        $ext = Get-CoverFileExtension $candidate
+        $destName = ($Id + $ext)
+        $dest = Join-Path $dir $destName
+        if (Test-CoverImageFile $dest) { return "/covers/$destName" }
+        if (Save-RemoteCoverFile $candidate $dest) { return "/covers/$destName" }
+    }
     return ''
 }
 

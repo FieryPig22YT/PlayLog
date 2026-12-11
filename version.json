@@ -1,9 +1,6 @@
 {
-  "version": "1.1.5",
+  "version": "1.1.6",
   "notes": [
-    "Changelog, update check, and restart answer right away",
-    "Restart Playlog from the sidebar and the tray menu",
-    "Play 3 games this week counts short sessions and launcher play",
-    "Opening animation for the app and the logo"
+    "Missing Steam covers use the current store image"
   ]
 }
