@@ -99,8 +99,22 @@ function Start-PlaylogTray {
     $created = $false
     $mutex = New-Object System.Threading.Mutex($true, 'Local\PlaylogTray', [ref]$created)
     if (-not $created) {
-        if (Wait-PlaylogPort 8) { Open-PlaylogWindow }
-        return
+        if (Wait-PlaylogPort 8) {
+            Open-PlaylogWindow
+            return
+        }
+        # Mutex held but tracker dead — reclaim so tray/host is not a silent no-op.
+        Get-Process -Name Playlog -ErrorAction SilentlyContinue | ForEach-Object {
+            try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        Start-Sleep -Milliseconds 500
+        try { $mutex.Dispose() } catch {}
+        $created = $false
+        $mutex = New-Object System.Threading.Mutex($true, 'Local\PlaylogTray', [ref]$created)
+        if (-not $created) {
+            [System.Windows.Forms.MessageBox]::Show('Playlog is already starting. If the window stays blank, quit it from the tray and open Playlog again.', 'Playlog') | Out-Null
+            return
+        }
     }
 
     $already = Wait-PlaylogPort 2

@@ -74,9 +74,30 @@ if ($args -contains '-server') {
     # Always open the port on a quick store load so the UI can first-paint immediately.
     # Full library repair/index/import (+ cover fill) runs after the first snapshot,
     # including after -quick restart so detection is never permanently skipped.
-    Initialize-Playlog -Quick
+    try {
+        Initialize-Playlog -Quick
+    } catch {
+        # Prefer a degraded tracker over a blank WebView waiting on a dead port.
+        try { if (-not $script:NativeReady) { Initialize-Native } } catch {}
+        try {
+            if (-not $script:Store) {
+                Initialize-Store (Join-Path $script:Root 'data')
+            }
+        } catch {
+            try {
+                $script:DataDir = Join-Path $script:Root 'data'
+                $script:StorePath = Join-Path $script:DataDir 'library.json'
+                $script:Store = New-EmptyStore
+                Ensure-TrackerLists
+            } catch {}
+        }
+    }
     $script:NeedsWarmup = $true
-    Start-PlaylogServer -Port 48123 -Silent
+    try {
+        Start-PlaylogServer -Port 48123 -Silent
+    } catch {
+        Write-Host ("Playlog tracker failed: " + $_.Exception.Message)
+    }
     exit
 }
 

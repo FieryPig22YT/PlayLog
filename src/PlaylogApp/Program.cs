@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -38,11 +39,74 @@ namespace Playlog
                     EventWaitHandle.OpenExisting(@"Local\PlaylogShow").Set();
                 }
                 catch { }
-                return;
+                // Stuck host: mutex held but tracker dead after a bad restart/update.
+                if (!WaitForPort(1200))
+                {
+                    KillOtherPlaylogHosts();
+                    Thread.Sleep(450);
+                    try { if (mutex != null) mutex.Dispose(); } catch { }
+                    mutex = null;
+                    own = false;
+                    try
+                    {
+                        mutex = new Mutex(true, @"Local\PlaylogTray", out own);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        own = true;
+                    }
+                }
+                if (!own) return;
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new PlaylogWindow(background, mutex));
+        }
+
+        static bool WaitForPort(int timeoutMs)
+        {
+            int steps = Math.Max(1, timeoutMs / 150);
+            for (int i = 0; i < steps; i++)
+            {
+                if (PortOpen()) return true;
+                Thread.Sleep(150);
+            }
+            return PortOpen();
+        }
+
+        static bool PortOpen()
+        {
+            TcpClient client = null;
+            try
+            {
+                client = new TcpClient();
+                client.Connect("127.0.0.1", 48123);
+                return true;
+            }
+            catch { return false; }
+            finally { if (client != null) client.Close(); }
+        }
+
+        static void KillOtherPlaylogHosts()
+        {
+            int self = Process.GetCurrentProcess().Id;
+            try
+            {
+                foreach (Process proc in Process.GetProcessesByName("Playlog"))
+                {
+                    try
+                    {
+                        if (proc.Id == self) continue;
+                        proc.Kill();
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
         }
     }
 
@@ -53,13 +117,15 @@ namespace Playlog
         readonly bool startHidden;
         readonly EventWaitHandle showRequest;
         readonly NotifyIcon tray;
-        readonly WebView2 view;
         readonly Label status;
+        WebView2 view;
         bool shown;
         bool quitting;
         bool appNavigated;
         bool trackerKickoff;
         bool exitAnimating;
+        bool webViewHooked;
+        int appNavTries;
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -75,9 +141,6 @@ namespace Playlog
             string iconPath = Path.Combine(root, "playlog.ico");
             if (File.Exists(iconPath)) Icon = new Icon(iconPath);
 
-            view = new WebView2();
-            view.Dock = DockStyle.Fill;
-            view.DefaultBackgroundColor = Color.FromArgb(6, 10, 24);
             status = new Label();
             status.Dock = DockStyle.Fill;
             status.TextAlign = ContentAlignment.MiddleCenter;
@@ -85,6 +148,8 @@ namespace Playlog
             status.BackColor = Color.FromArgb(6, 10, 24);
             status.Font = new Font("Segoe UI", 16f);
             status.Text = "Starting Playlog…";
+
+            view = CreateWebView();
             Controls.Add(view);
             Controls.Add(status);
             status.BringToFront();
@@ -113,11 +178,18 @@ namespace Playlog
             UpdateStartupLink();
         }
 
+        WebView2 CreateWebView()
+        {
+            WebView2 next = new WebView2();
+            next.Dock = DockStyle.Fill;
+            next.DefaultBackgroundColor = Color.FromArgb(6, 10, 24);
+            return next;
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
             if (startHidden && !shown) Hide();
-            // Kick the tracker immediately so PowerShell init overlaps WebView2 setup.
             KickoffTracker();
             BeginInvoke(new Action(OpenSplashThenApp));
         }
@@ -182,48 +254,200 @@ namespace Playlog
             });
         }
 
+        void ForceShowForError()
+        {
+            try
+            {
+                shown = true;
+                Show();
+                WindowState = FormWindowState.Normal;
+                Activate();
+            }
+            catch { }
+        }
+
+        void ShowStatus(string message)
+        {
+            ForceShowForError();
+            status.Text = message;
+            status.Visible = true;
+            status.BringToFront();
+        }
+
         async void OpenSplashThenApp()
         {
             try
             {
                 KickoffTracker();
-                string profile = Path.Combine(root, "data", "webview");
-                Directory.CreateDirectory(profile);
-                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, profile);
-                await view.EnsureCoreWebView2Async(env);
-                view.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                view.CoreWebView2.NavigationCompleted += delegate
-                {
-                    status.Visible = false;
-                };
-
-                // Designed Flow splash before the local server is up — never leave a plain Label as the first paint.
-                string splash = Path.Combine(root, "web", "boot-host.html");
-                if (File.Exists(splash))
-                    view.CoreWebView2.Navigate(new Uri(splash).AbsoluteUri);
-                else
-                    view.CoreWebView2.NavigateToString(InlineSplashHtml());
-                status.Visible = false;
-
+                status.Text = "Starting Playlog…";
+                status.Visible = true;
+                status.BringToFront();
+                await StartWebViewWithFallback();
+                HookWebView();
+                // Always paint an in-memory splash first. file:// boot-host.html can fail after
+                // a partial update and leave a blank WebView with the status label already hidden.
+                view.CoreWebView2.NavigateToString(InlineSplashHtml());
                 ThreadPool.QueueUserWorkItem(delegate { WaitForTrackerThenNavigate(); });
             }
             catch
             {
-                ThreadPool.QueueUserWorkItem(delegate
+                FallBackToEdgeOrError();
+            }
+        }
+
+        void HookWebView()
+        {
+            if (webViewHooked || view == null || view.CoreWebView2 == null) return;
+            webViewHooked = true;
+            view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            view.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
+            view.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
+        }
+
+        void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            try
+            {
+                if (e.IsSuccess)
                 {
-                    try
+                    // Only hide the label once something actually painted.
+                    status.Visible = false;
+                    return;
+                }
+                if (appNavigated)
+                {
+                    // App URL failed (connection reset / blank document) — retry then Edge.
+                    if (appNavTries < 3)
                     {
-                        if (!PortOpen()) StartTracker();
-                        for (int i = 0; i < 120 && !PortOpen(); i++) Thread.Sleep(100);
+                        appNavTries++;
+                        ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            Thread.Sleep(350);
+                            BeginInvoke(new Action(NavigateToApp));
+                        });
+                        return;
                     }
-                    catch { }
-                    BeginInvoke(new Action(delegate
+                    FallBackToEdgeOrError();
+                    return;
+                }
+                // Splash navigate failed — keep status visible so the window is never blank.
+                status.Text = "Starting Playlog…";
+                status.Visible = true;
+                status.BringToFront();
+            }
+            catch { }
+        }
+
+        void OnWebViewProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    appNavigated = false;
+                    webViewHooked = false;
+                    FallBackToEdgeOrError();
+                }));
+            }
+            catch { }
+        }
+
+        void FallBackToEdgeOrError()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (!PortOpen()) StartTracker();
+                    for (int i = 0; i < 150 && !PortOpen(); i++) Thread.Sleep(100);
+                }
+                catch { }
+                BeginInvoke(new Action(delegate
+                {
+                    if (PortOpen())
                     {
                         OpenEdge();
-                        status.Text = "Opened Playlog in its app window.";
-                    }));
-                });
+                        ShowStatus("WebView failed — opened Playlog in its Edge app window.");
+                    }
+                    else
+                    {
+                        ShowStatus("Playlog could not start its tracker. Quit from the tray, then open Playlog again.");
+                    }
+                }));
+            });
+        }
+
+        async Task StartWebViewWithFallback()
+        {
+            string primary = Path.Combine(root, "data", "webview");
+            string fallback = Path.Combine(root, "data", "webview-boot");
+            Exception last = null;
+            string[] profiles = new string[] { primary, fallback };
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                string profile = profiles[i];
+                try
+                {
+                    if (i > 0)
+                    {
+                        // EnsureCoreWebView2Async can only run once per control — replace it.
+                        ReplaceWebViewControl();
+                    }
+                    ClearWebViewLockFiles(profile);
+                    Directory.CreateDirectory(profile);
+                    CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, profile);
+                    await view.EnsureCoreWebView2Async(env);
+                    if (view.CoreWebView2 == null) throw new Exception("WebView2 started without a core.");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    ClearWebViewLockFiles(profile);
+                }
+            }
+            if (last != null) throw last;
+            throw new Exception("WebView2 could not start.");
+        }
+
+        void ReplaceWebViewControl()
+        {
+            webViewHooked = false;
+            try
+            {
+                if (view != null)
+                {
+                    Controls.Remove(view);
+                    view.Dispose();
+                }
+            }
+            catch { }
+            view = CreateWebView();
+            Controls.Add(view);
+            view.SendToBack();
+            status.BringToFront();
+            status.Visible = true;
+        }
+
+        static void ClearWebViewLockFiles(string profile)
+        {
+            if (string.IsNullOrEmpty(profile) || !Directory.Exists(profile)) return;
+            string[] names = new string[] { "lockfile", "SingletonLock", "SingletonCookie", "SingletonSocket" };
+            foreach (string name in names)
+            {
+                try
+                {
+                    string path = Path.Combine(profile, name);
+                    if (File.Exists(path)) File.Delete(path);
+                }
+                catch { }
+                try
+                {
+                    string nested = Path.Combine(profile, "EBWebView", name);
+                    if (File.Exists(nested)) File.Delete(nested);
+                }
+                catch { }
             }
         }
 
@@ -232,35 +456,53 @@ namespace Playlog
             try
             {
                 if (!PortOpen()) StartTracker();
-                for (int i = 0; i < 120 && !PortOpen(); i++) Thread.Sleep(100);
-                if (!PortOpen()) throw new Exception("Playlog could not start.");
+                for (int i = 0; i < 150 && !PortOpen(); i++) Thread.Sleep(100);
+                if (!PortOpen()) throw new Exception("Playlog could not start its tracker. Quit from the tray, then open Playlog again.");
+                // Brief HTTP probe so we do not navigate into a refused connection (blank WebView).
+                for (int i = 0; i < 40; i++)
+                {
+                    if (HttpReady()) break;
+                    Thread.Sleep(100);
+                }
                 BeginInvoke(new Action(NavigateToApp));
             }
             catch (Exception ex)
             {
-                BeginInvoke(new Action(delegate
-                {
-                    status.Visible = true;
-                    status.BringToFront();
-                    status.Text = ex.Message;
-                }));
+                BeginInvoke(new Action(delegate { ShowStatus(ex.Message); }));
             }
+        }
+
+        static bool HttpReady()
+        {
+            try
+            {
+                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/");
+                request.Method = "GET";
+                request.Timeout = 400;
+                request.ReadWriteTimeout = 400;
+                using (System.Net.WebResponse response = request.GetResponse())
+                {
+                    return true;
+                }
+            }
+            catch { return false; }
         }
 
         void NavigateToApp()
         {
-            if (appNavigated) return;
-            appNavigated = true;
             try
             {
-                if (view != null && view.CoreWebView2 != null)
-                    view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
+                if (view == null || view.CoreWebView2 == null)
+                {
+                    FallBackToEdgeOrError();
+                    return;
+                }
+                appNavigated = true;
+                view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
             }
             catch
             {
-                OpenEdge();
-                status.Visible = true;
-                status.Text = "Opened Playlog in its app window.";
+                FallBackToEdgeOrError();
             }
         }
 
@@ -305,7 +547,6 @@ namespace Playlog
         {
             ProcessStartInfo info = new ProcessStartInfo();
             info.FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-            // Default server path now quick-loads then warms up after first snapshot.
             info.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(root, "Start-Playlog.ps1") + "\" -server";
             info.WorkingDirectory = root;
             info.WindowStyle = ProcessWindowStyle.Hidden;

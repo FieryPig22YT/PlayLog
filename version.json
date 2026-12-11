@@ -1,8 +1,8 @@
 {
-  "version": "1.4.19",
+  "version": "1.4.20",
   "notes": [
-    "Sidebar adds Refresh page next to Restart app for a WebView reload without quitting",
-    "Restart app asks for confirmation before closing and reopening Playlog",
-    "Auto update check polls about every 5 seconds so the ! badge appears sooner after a new GitHub Release"
+    "Boot no longer leaves a blank WebView after a missed update or restart — locked profiles rotate and failed navigations keep a visible status or fall back to Edge",
+    "Apply-Update and Restart kill every Playlog host plus WebView2/Edge helpers, then start the tracker before reopening the window",
+    "Second launch recovers when a stuck host holds the tray mutex with a dead tracker"
   ]
 }
