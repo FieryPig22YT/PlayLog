@@ -671,14 +671,58 @@ function Add-PlaySession {
     return $session
 }
 
+function Get-DismissKeys {
+    param($Item)
+    $keys = New-Object System.Collections.Generic.List[string]
+    function Add-DismissKey([string]$Value) {
+        if (-not $Value) { return }
+        $text = $Value.Trim().ToLowerInvariant()
+        if (-not $text) { return }
+        if (-not $keys.Contains($text)) { [void]$keys.Add($text) }
+    }
+    if (-not $Item) { return $keys }
+    $platform = ''
+    try { if ($Item.platform) { $platform = ([string]$Item.platform).Trim().ToLowerInvariant() } } catch { $platform = '' }
+    $appId = ''
+    try { if ($Item.appId) { $appId = ([string]$Item.appId).Trim() } } catch { $appId = '' }
+    $name = ''
+    try { if ($Item.name) { $name = ([string]$Item.name).Trim() } } catch { $name = '' }
+    $launch = ''
+    try { if ($Item.launchUrl) { $launch = [string]$Item.launchUrl } } catch { $launch = '' }
+
+    # Legacy format used by earlier builds.
+    if ($platform -and $appId) { Add-DismissKey ($platform + ':' + $appId) }
+    if ($platform -and $appId) { Add-DismissKey ($platform + ':id:' + $appId) }
+    if ($platform -and $name) { Add-DismissKey ($platform + ':name:' + $name) }
+    if ($name) { Add-DismissKey ('name:' + $name) }
+    if ($launch -match '(?i)com\.epicgames\.launcher://apps/([^?]+)') {
+        $decoded = [uri]::UnescapeDataString($Matches[1])
+        if ($decoded) {
+            Add-DismissKey ('epic:launch:' + $decoded)
+            if ($decoded -match ':') {
+                $parts = $decoded.Split(':', 3)
+                if ($parts.Count -ge 3 -and $parts[2]) { Add-DismissKey ('epic:app:' + $parts[2]) }
+                if ($parts.Count -ge 2 -and $parts[1]) { Add-DismissKey ('epic:id:' + $parts[1]) }
+            } else {
+                Add-DismissKey ('epic:app:' + $decoded)
+            }
+        }
+    }
+    return $keys
+}
+
 function Test-Dismissed {
     param($Candidate)
-    if (-not $Candidate -or -not $Candidate.appId -or -not $Candidate.platform) { return $false }
+    if (-not $Candidate) { return $false }
     Ensure-TrackerLists
-    $key = ([string]$Candidate.platform).ToLowerInvariant() + ':' + [string]$Candidate.appId
     $list = $script:Store.settings.PSObject.Properties['dismissed'].Value
+    if (-not $list -or $list.Count -eq 0) { return $false }
+    $wanted = @{}
     foreach ($entry in $list) {
-        if ([string]$entry -eq $key) { return $true }
+        if ($entry) { $wanted[([string]$entry).Trim().ToLowerInvariant()] = $true }
+    }
+    foreach ($key in @(Get-DismissKeys $Candidate)) {
+        if ($wanted.ContainsKey($key)) { return $true }
     }
     return $false
 }
@@ -687,12 +731,13 @@ function Remove-GameById {
     param([string]$Id)
     $game = Find-Game $Id
     if (-not $game) { return $false }
-    if ($game.appId -and $game.platform) {
-        Ensure-TrackerLists
-        $key = ([string]$game.platform).ToLowerInvariant() + ':' + [string]$game.appId
-        $list = $script:Store.settings.PSObject.Properties['dismissed'].Value
+    Ensure-TrackerLists
+    $list = $script:Store.settings.PSObject.Properties['dismissed'].Value
+    foreach ($key in @(Get-DismissKeys $game)) {
         $known = $false
-        foreach ($entry in $list) { if ([string]$entry -eq $key) { $known = $true; break } }
+        foreach ($entry in $list) {
+            if ([string]$entry -eq $key) { $known = $true; break }
+        }
         if (-not $known) { [void]$list.Add($key) }
     }
     [void]$script:Store.games.Remove($game)

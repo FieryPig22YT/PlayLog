@@ -1,9 +1,10 @@
 {
-  "version": "1.4.12",
+  "version": "1.4.13",
   "notes": [
-    "Faster boot: launcher index no longer waits on Epic OAuth; Epic hours and cover fills run in small background slices after first paint",
-    "Online Ranks loads the visible board first and soft-prefetches the rest one at a time (no more fetching all 7 boards up front)",
-    "Cover lookups use shorter timeouts, stop on the first hit, skip Wikipedia during quick fill, and remember misses for 12 hours",
-    "Snapshot path checks and Epic playtime responses are cached so quiet polls stay cheap"
+    "Hide and Remove stick: games without a Steam/Epic app id are dismissed by name/launch URL so auto-import cannot bring them back",
+    "Hidden/favorite/pinned patches use reliable field writes so Hide no longer silently fails on older library rows",
+    "Fortnite covers: Epic store-content reads portraitBackgroundImageUrl (and friends), prefers real product titles over page slugs, and keeps a CDN fallback",
+    "Quick cover fills no longer remember soft misses for 12 hours, so Fortnite and other Epic titles can still get art after boot",
+    "Epic/Fortnite hours: stronger manifest aliasing, direct Fortnite artifact lookup when /all omits it, richer SecondsPlayed parsing, and link-back of app id / launch URL"
   ]
 }

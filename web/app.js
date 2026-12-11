@@ -3681,21 +3681,21 @@ async function onClick(event) {
   if (act === "off-filter") { ui.onlyOff = !ui.onlyOff; saveUi(); render(true); return; }
   if (act === "layout") { ui.layout = target.dataset.layout; saveUi(); render(true); return; }
   if (act === "goto-scan") { setView("add"); document.getElementById("scan-btn")?.click(); return; }
-  if (act === "set-status") { await mutate("/api/games/" + id, { method: "PATCH", body: { status: target.dataset.status } }); return; }
+  if (act === "set-status") { await mutate("/api/games/" + encodeURIComponent(id), { method: "PATCH", body: { status: target.dataset.status } }); return; }
   if (act === "rate") {
     const game = gameById(id);
     const value = Number(target.dataset.value);
-    await mutate("/api/games/" + id, { method: "PATCH", body: { rating: game && game.rating === value ? 0 : value } });
+    await mutate("/api/games/" + encodeURIComponent(id), { method: "PATCH", body: { rating: game && game.rating === value ? 0 : value } });
     return;
   }
   if (act === "fav") {
     const game = gameById(id);
-    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { favorite: !game.favorite } });
+    if (game) await mutate("/api/games/" + encodeURIComponent(id), { method: "PATCH", body: { favorite: !game.favorite } });
     return;
   }
   if (act === "pin") {
     const game = gameById(id);
-    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { pinned: !game.pinned } });
+    if (game) await mutate("/api/games/" + encodeURIComponent(id), { method: "PATCH", body: { pinned: !game.pinned } });
     return;
   }
   if (act === "check-update") {
@@ -3749,7 +3749,21 @@ async function onClick(event) {
   }
   if (act === "hide") {
     const game = gameById(id);
-    if (game) await mutate("/api/games/" + id, { method: "PATCH", body: { hidden: !game.hidden } });
+    if (!game) return;
+    const nextHidden = !game.hidden;
+    // Optimistic: library filter updates immediately; server snapshot confirms.
+    game.hidden = nextHidden;
+    ui.structFp = "";
+    ui.drawerToken = "";
+    render(true);
+    syncDrawer(true);
+    const snap = await mutate("/api/games/" + encodeURIComponent(id), { method: "PATCH", body: { hidden: nextHidden } });
+    if (!snap) {
+      game.hidden = !nextHidden;
+      ui.structFp = "";
+      render(true);
+      syncDrawer(true);
+    }
     return;
   }
   if (act === "launch") {
@@ -3772,7 +3786,33 @@ async function onClick(event) {
   }
   if (act === "delete-session") { await mutate("/api/sessions/" + id, { method: "DELETE" }); return; }
   if (act === "delete-ask") { ui.confirmId = id; ui.drawerToken = ""; syncDrawer(); return; }
-  if (act === "delete-game") { ui.selectedId = null; await mutate("/api/games/" + id, { method: "DELETE" }); toast("Removed"); return; }
+  if (act === "delete-game") {
+    const removed = gameById(id);
+    ui.selectedId = null;
+    ui.confirmId = "";
+    ui.drawerToken = "";
+    if (removed && ui.snap && Array.isArray(ui.snap.games)) {
+      ui.snap.games = ui.snap.games.filter((game) => game && game.id !== id);
+      if (Array.isArray(ui.snap.sessions)) {
+        ui.snap.sessions = ui.snap.sessions.filter((session) => session && session.gameId !== id);
+      }
+      rebuildGameIndex();
+      ui.structFp = "";
+      render(true);
+      syncDrawer(true);
+    }
+    const snap = await mutate("/api/games/" + encodeURIComponent(id), { method: "DELETE" });
+    if (snap) {
+      toast("Removed");
+      return;
+    }
+    toast("Could not remove — try again");
+    try {
+      const latest = await api("/api/snapshot");
+      apply(latest, true);
+    } catch (_) {}
+    return;
+  }
   if (act === "browse-exe") {
     const picked = await api("/api/browse", { method: "POST", body: { type: "exe" } });
     if (picked.path) await mutate("/api/games/" + id, { method: "PATCH", body: { exePath: picked.path } });

@@ -528,14 +528,21 @@ function Get-FortnitePlaytimeMinutes {
     $paths = @(
         (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini'),
         (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\Windows\GameUserSettings.ini'),
-        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsEGS\GameUserSettings.ini')
+        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsEGS\GameUserSettings.ini'),
+        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini.bak')
     )
     $bestSeconds = [int64]0
     foreach ($path in $paths) {
         if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
         try {
             $text = [System.IO.File]::ReadAllText($path)
-            foreach ($match in [regex]::Matches($text, 'SecondsPlayed=(\d+)')) {
+            # Prefer SimpleMobileStats.SecondsPlayed (lifetime client counter) when present.
+            foreach ($match in [regex]::Matches($text, 'SimpleMobileStats=\([^)]*SecondsPlayed=(\d+)')) {
+                $seconds = [int64]0
+                try { $seconds = [int64]$match.Groups[1].Value } catch { $seconds = 0 }
+                if ($seconds -gt $bestSeconds) { $bestSeconds = $seconds }
+            }
+            foreach ($match in [regex]::Matches($text, '(?<![A-Za-z])SecondsPlayed=(\d+)')) {
                 $seconds = [int64]0
                 try { $seconds = [int64]$match.Groups[1].Value } catch { $seconds = 0 }
                 if ($seconds -gt $bestSeconds) { $bestSeconds = $seconds }
@@ -644,13 +651,30 @@ function Get-EpicApiPlaytimeMinutes {
             $minutes = [int][Math]::Min([int][Math]::Floor($seconds / 60), 2000000000)
             Add-EpicPlaytimeKey $map $artifact $minutes
         }
+        # Fortnite is sometimes missing from /all; query the artifact endpoint directly.
+        $hasFortnite = $false
+        foreach ($key in @('Fortnite', 'fortnite')) {
+            if ($map.ContainsKey($key)) { $hasFortnite = $true; break }
+        }
+        if (-not $hasFortnite) {
+            try {
+                $fnUrl = 'https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/' + [uri]::EscapeDataString([string]$session.account_id) + '/artifact/Fortnite'
+                $fnEntry = Invoke-RestMethod -Uri $fnUrl -Headers $headers -TimeoutSec 8
+                $seconds = [int64]0
+                try { $seconds = [int64]$fnEntry.totalTime } catch { $seconds = 0 }
+                if ($seconds -gt 0) {
+                    $minutes = [int][Math]::Min([int][Math]::Floor($seconds / 60), 2000000000)
+                    Add-EpicPlaytimeKey $map 'Fortnite' $minutes
+                }
+            } catch {}
+        }
     } catch {
         $script:EpicPlaytimeCache = $map
         $script:EpicPlaytimeCacheAt = Get-Date
         return $map
     }
 
-    # Index CatalogItemId / DisplayName aliases from installed manifests so library rows match.
+    # Index CatalogItemId / DisplayName / AppName aliases from installed manifests so library rows match.
     $root = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
     if (Test-Path -LiteralPath $root) {
         $utf8 = New-Object System.Text.UTF8Encoding $true
@@ -658,10 +682,25 @@ function Get-EpicApiPlaytimeMinutes {
             try {
                 $item = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
                 $appName = [string]$item.AppName
-                if (-not $appName -or -not $map.ContainsKey($appName)) { continue }
-                $minutes = [int]$map[$appName].minutes
-                Add-EpicPlaytimeKey $map ([string]$item.CatalogItemId) $minutes
-                Add-EpicPlaytimeKey $map ([string]$item.DisplayName) $minutes
+                $catalogId = [string]$item.CatalogItemId
+                $display = [string]$item.DisplayName
+                $minutes = 0
+                foreach ($probe in @($appName, $catalogId, $display)) {
+                    if (-not $probe) { continue }
+                    if ($map.ContainsKey($probe)) {
+                        try { $minutes = [int]$map[$probe].minutes } catch { $minutes = 0 }
+                        if ($minutes -gt 0) { break }
+                    }
+                    $lower = $probe.ToLowerInvariant()
+                    if ($lower -ne $probe -and $map.ContainsKey($lower)) {
+                        try { $minutes = [int]$map[$lower].minutes } catch { $minutes = 0 }
+                        if ($minutes -gt 0) { break }
+                    }
+                }
+                if ($minutes -le 0) { continue }
+                Add-EpicPlaytimeKey $map $appName $minutes
+                Add-EpicPlaytimeKey $map $catalogId $minutes
+                Add-EpicPlaytimeKey $map $display $minutes
             } catch {}
         }
     }
@@ -696,6 +735,8 @@ function Get-EpicPlaytimeMap {
     if ($fnMinutes -gt 0) {
         Add-EpicPlaytimeKey $map 'Fortnite' $fnMinutes
         Add-EpicPlaytimeKey $map 'fortnite' $fnMinutes
+        # Common Epic artifact / catalog aliases seen in manifests and launch URLs.
+        Add-EpicPlaytimeKey $map 'FortniteGame' $fnMinutes
     }
     return $map
 }
@@ -1685,11 +1726,31 @@ function Link-InstalledGames {
             $samePlatform = [string]$candidate.platform -eq [string]$game.platform
             $sameId = $game.appId -and [string]$candidate.appId -eq [string]$game.appId -and $samePlatform
             $sameName = $samePlatform -and [string]$candidate.name -eq [string]$game.name
-            if ($sameId -or $sameName) { $match = $candidate; break }
+            $sameLaunch = $false
+            try {
+                if ($game.launchUrl -and $candidate.launchUrl -and ([string]$game.launchUrl -ieq [string]$candidate.launchUrl)) {
+                    $sameLaunch = $true
+                }
+            } catch { $sameLaunch = $false }
+            if ($sameId -or $sameName -or $sameLaunch) { $match = $candidate; break }
         }
-        if ($match -and $match.installDir -and [string]$match.installDir -ne [string]$game.installDir) {
-            $game.installDir = [string]$match.installDir
-            $changed = $true
+        if ($match) {
+            if ($match.installDir -and [string]$match.installDir -ne [string]$game.installDir) {
+                $game.installDir = [string]$match.installDir
+                $changed = $true
+            }
+            if ($match.appId -and (-not $game.appId -or [string]$game.appId -ne [string]$match.appId)) {
+                Set-GameField $game 'appId' ([string]$match.appId)
+                $changed = $true
+            }
+            if ($match.launchUrl -and (-not $game.launchUrl -or [string]$game.launchUrl -ne [string]$match.launchUrl)) {
+                Set-GameField $game 'launchUrl' ([string]$match.launchUrl)
+                $changed = $true
+            }
+            if ($match.exeNames -and (@($game.exeNames).Count -eq 0)) {
+                $game.exeNames = @(Convert-StringArray $match.exeNames)
+                $changed = $true
+            }
         }
         $catalog = Find-CatalogEntry ([string]$game.name) ([string]$game.appId)
         $tagBlob = @($game.tags) -join ' '
@@ -1703,6 +1764,7 @@ function Link-InstalledGames {
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
             $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true
+            if ($match -and $match.exeNames) { $candidate.exeNames = @(Convert-StringArray $match.exeNames) }
             Resolve-CandidateExe $candidate | Out-Null
             if ($candidate.exePath -and [string]$candidate.exePath -ne [string]$game.exePath) {
                 $game.exePath = [string]$candidate.exePath

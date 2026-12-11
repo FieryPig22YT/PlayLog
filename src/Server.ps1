@@ -312,6 +312,7 @@ function Invoke-Route {
         if ($Request.Body -and $Request.Body.games) { $items = @($Request.Body.games) }
         foreach ($item in $items) {
             if (Test-GameInLibrary $item) { $skipped++; continue }
+            if (Test-Dismissed $item) { $skipped++; continue }
             $status = ''
             if ($item.status) { $status = [string]$item.status }
             New-GameFromCandidate $item $status | Out-Null
@@ -551,9 +552,9 @@ function Update-GameFields {
             }
             'rating' { $game.rating = [Math]::Max(0, [Math]::Min(5, [int]$prop.Value)) }
             'notes' { $game.notes = [string]$prop.Value }
-            'favorite' { $game.favorite = [bool]$prop.Value }
+            'favorite' { Set-GameField $game 'favorite' ([bool]$prop.Value) }
             'pinned' { Set-GameField $game 'pinned' ([bool]$prop.Value) }
-            'hidden' { $game.hidden = [bool]$prop.Value }
+            'hidden' { Set-GameField $game 'hidden' ([bool]$prop.Value) }
             'platform' {
                 $platform = [string]$prop.Value
                 if (@('steam', 'epic', 'gog', 'riot', 'xbox', 'battlenet', 'manual') -contains $platform) { $game.platform = $platform }

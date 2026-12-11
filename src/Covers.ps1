@@ -105,13 +105,112 @@ function Convert-ToEpicSlug {
     return $slug
 }
 
+function Get-EpicCoverImageFromPage {
+    param($Page)
+    if (-not $Page) { return '' }
+    $data = $null
+    try { $data = $Page.data } catch { $data = $null }
+    $hero = $null
+    try { if ($data) { $hero = $data.hero } } catch { $hero = $null }
+
+    function Read-EpicImageValue($Value) {
+        if ($null -eq $Value) { return '' }
+        if ($Value -is [string]) {
+            $text = [string]$Value
+            if ($text -match '^https://') { return $text }
+            return ''
+        }
+        try {
+            if ($Value.src -and ([string]$Value.src -match '^https://')) { return [string]$Value.src }
+        } catch {}
+        try {
+            if ($Value.url -and ([string]$Value.url -match '^https://')) { return [string]$Value.url }
+        } catch {}
+        return ''
+    }
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($hero) {
+        foreach ($name in @('portraitImage', 'portraitBackgroundImageUrl', 'image', 'backgroundImageUrl', 'logoImage')) {
+            try {
+                $img = Read-EpicImageValue $hero.$name
+                if ($img) { [void]$candidates.Add($img) }
+            } catch {}
+        }
+    }
+    try {
+        if ($data -and $data.about -and $data.about.image) {
+            $img = Read-EpicImageValue $data.about.image
+            if ($img) { [void]$candidates.Add($img) }
+        }
+    } catch {}
+    try {
+        if ($data -and $data.image) {
+            $img = Read-EpicImageValue $data.image
+            if ($img) { [void]$candidates.Add($img) }
+        }
+    } catch {}
+    try {
+        if ($data -and $data.carousel -and $data.carousel.items) {
+            foreach ($item in @($data.carousel.items)) {
+                if (-not $item) { continue }
+                $img = Read-EpicImageValue $item.image
+                if ($img) { [void]$candidates.Add($img); break }
+            }
+        }
+    } catch {}
+    if ($Page.keyImages) {
+        foreach ($img in @($Page.keyImages)) {
+            if ($img.url -and ([string]$img.type -match '(?i)OfferImageTall|Thumbnail|OfferImageWide|DieselStoreFrontWide|DieselStoreFrontTall')) {
+                $url = [string]$img.url
+                if ($url -match '^https://') { [void]$candidates.Add($url) }
+                if ([string]$img.type -match '(?i)OfferImageTall|Thumbnail') { break }
+            }
+        }
+    }
+    foreach ($url in $candidates) {
+        # Prefer portrait/tall art over logos and rating badges.
+        if ($url -match '(?i)(1200x1600|portrait|tall|blade-1200)') { return $url }
+    }
+    foreach ($url in $candidates) {
+        if ($url -notmatch '(?i)(logo|rating|esrb|pegi|usk|cero)') { return $url }
+    }
+    if ($candidates.Count -gt 0) { return [string]$candidates[0] }
+    return ''
+}
+
+function Get-EpicCoverTitle {
+    param($Page, [string]$Fallback)
+    if (-not $Page) { return $Fallback }
+    $product = ''
+    try { if ($Page.productName) { $product = [string]$Page.productName } } catch { $product = '' }
+    $title = ''
+    try { if ($Page._title) { $title = [string]$Page._title } } catch { $title = '' }
+    if (-not $title) {
+        try { if ($Page.title) { $title = [string]$Page.title } } catch { $title = '' }
+    }
+    # Epic product pages often use short section slugs like "og" / "home" in _title.
+    if ($product -and ($title.Length -lt 3 -or $title -match '^(?i)(og|home|about|index)$' -or $product.Length -gt $title.Length)) {
+        return $product
+    }
+    if ($title) { return $title }
+    if ($product) { return $product }
+    return $Fallback
+}
+
 function Search-EpicCoverTerm {
     param([string]$Query, $List, $Seen, [int]$TimeoutSec = 8, [int]$Cap = 12)
     $query = $(if ($Query) { $Query.Trim() } else { '' })
     if ($query.Length -lt 2) { return }
     $slug = Convert-ToEpicSlug $query
     if (-not $slug) { return }
+    $slugHints = New-Object System.Collections.Generic.List[string]
     foreach ($candidate in @($slug, ($slug -replace '-', ''))) {
+        if ($candidate -and -not $slugHints.Contains($candidate)) { [void]$slugHints.Add($candidate) }
+    }
+    # Fortnite's store slug is stable; keep an explicit alias when query variants drift.
+    if ($query -match '(?i)^fortnite' -and -not $slugHints.Contains('fortnite')) { [void]$slugHints.Insert(0, 'fortnite') }
+    foreach ($candidate in $slugHints) {
         if (-not $candidate) { continue }
         $url = 'https://store-content.ak.epicgames.com/api/en-US/content/products/' + [Uri]::EscapeDataString($candidate)
         try {
@@ -120,26 +219,12 @@ function Search-EpicCoverTerm {
         $pages = @()
         if ($response.pages) { $pages = @($response.pages) }
         elseif ($response) { $pages = @($response) }
+        $rootProduct = ''
+        try { if ($response.productName) { $rootProduct = [string]$response.productName } } catch { $rootProduct = '' }
         foreach ($page in $pages) {
-            $title = ''
-            if ($page._title) { $title = [string]$page._title }
-            elseif ($page.productName) { $title = [string]$page.productName }
-            elseif ($page.title) { $title = [string]$page.title }
+            $title = Get-EpicCoverTitle $page $(if ($rootProduct) { $rootProduct } else { $query })
             if (-not $title) { $title = $query }
-            $image = ''
-            $data = $null
-            try { $data = $page.data } catch { $data = $null }
-            if ($data -and $data.hero -and $data.hero.portraitImage) { $image = [string]$data.hero.portraitImage.src }
-            if (-not $image -and $data -and $data.hero -and $data.hero.image) { $image = [string]$data.hero.image.src }
-            if (-not $image -and $data -and $data.image) { $image = [string]$data.image.src }
-            if (-not $image -and $page.keyImages) {
-                foreach ($img in @($page.keyImages)) {
-                    if ($img.url -and ([string]$img.type -match '(?i)OfferImageWide|DieselStoreFrontWide|Thumbnail|OfferImageTall')) {
-                        $image = [string]$img.url
-                        if ([string]$img.type -match '(?i)OfferImageWide|DieselStoreFrontWide') { break }
-                    }
-                }
-            }
+            $image = Get-EpicCoverImageFromPage $page
             if (-not $image -or $image -notmatch '^https://') { continue }
             $key = 'epic:' + $candidate + ':' + $image
             if ($Seen.ContainsKey($key)) { continue }
@@ -323,8 +408,10 @@ function Pick-CoverSearchHit {
     if (-not $needle) { return $null }
     $exact = $null
     $fuzzy = $null
+    $first = $null
     foreach ($hit in @($Hits)) {
         if (-not $hit -or -not $hit.image -or [string]$hit.image -notmatch '^https://') { continue }
+        if (-not $first) { $first = $hit }
         $hitKey = Normalize-GameName ([string]$hit.name)
         if (-not $hitKey) { continue }
         if ($hitKey -eq $needle) { $exact = $hit; break }
@@ -333,7 +420,10 @@ function Pick-CoverSearchHit {
         }
     }
     if ($exact) { return $exact }
-    return $fuzzy
+    if ($fuzzy) { return $fuzzy }
+    # Epic product pages / StopOnFirst can return one good image with a section slug title.
+    if ($first -and ([string]$first.source -eq 'epic' -or [string]$first.source -eq 'web')) { return $first }
+    return $null
 }
 
 function Test-GameCoverPresent {
@@ -421,8 +511,18 @@ function Fill-MissingCovers {
             }
         } catch { $hits = @() }
         $chosen = Pick-CoverSearchHit ([string]$game.name) $hits
+        if (-not $chosen -and ([string]$game.name) -match '(?i)^fortnite') {
+            # Last-resort Epic CDN portrait when store-content parsing still misses.
+            $chosen = [ordered]@{
+                name = 'Fortnite'
+                appId = ''
+                image = 'https://cdn2.unrealengine.com/en-fn-og-42-10-c1sx-egs-launcher-blade-1200x1600-1200x1600-6e74a083a5cd.jpg'
+                source = 'epic'
+            }
+        }
         if (-not $chosen) {
-            Set-CoverMissCached $missKey
+            # Quick mode skips Wikipedia and short-circuits — do not remember those soft misses for 12h.
+            if (-not $Quick) { Set-CoverMissCached $missKey }
             $skipped++
             continue
         }
@@ -432,7 +532,7 @@ function Fill-MissingCovers {
             Set-RemoteCover $game ([string]$chosen.image) $chosenApp
             $filled++
         } catch {
-            Set-CoverMissCached $missKey
+            if (-not $Quick) { Set-CoverMissCached $missKey }
             $skipped++
         }
     }
