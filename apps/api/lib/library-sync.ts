@@ -101,14 +101,24 @@ function sanitizeGame(raw: Record<string, unknown>) {
   };
 }
 
-function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>) {
+type SanitizedSession = {
+  id: string;
+  gameId: string;
+  startedAt: string;
+  endedAt: string | null;
+  seconds: number;
+  source: string;
+  seedSeconds?: number;
+};
+
+function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>): SanitizedSession | null {
   const id = asString(raw.id, 64).trim();
   const gameId = asString(raw.gameId, 64).trim();
   if (!id || !gameId || !knownGames.has(gameId)) return null;
   const startedAt = asString(raw.startedAt, 64);
   if (!startedAt) return null;
   const seconds = asInt(raw.seconds, 0, 1_000_000_000);
-  const row: Record<string, unknown> = {
+  const row: SanitizedSession = {
     id,
     gameId,
     startedAt,
