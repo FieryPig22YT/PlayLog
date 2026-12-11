@@ -1,2 +1,10 @@
 data/
 *.tmp
+node_modules/
+apps/api/node_modules/
+apps/api/.next/
+apps/api/.env.local
+apps/api/.vercel/
+.env
+.env.*
+!.env.example

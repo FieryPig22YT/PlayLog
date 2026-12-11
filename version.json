@@ -1,7 +1,10 @@
 {
-  "version": "1.2.1",
+  "version": "1.3.0",
   "notes": [
-    "Show an update badge on the sidebar update control when a newer release is available",
-    "Prompt to update on every Playlog start when a newer release is available"
+    "Add PlayLog Online backend under apps/api on Vercel with Neon Postgres and Better Auth",
+    "Ship accounts, profiles, preferences, privacy flags, playtime sync aggregates, and sync state APIs",
+    "Add friends request/accept/remove, friends-of-friends, leaderboards with usernames, and a light activity feed",
+    "Desktop Playlog.exe stays local; online service is separate at https://playlog-online.vercel.app",
+    "Neon schema migrated for production; DATABASE_URL wired for production and preview"
   ]
 }
