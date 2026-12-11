@@ -394,8 +394,15 @@ function Invoke-Route {
     if ($method -eq 'GET' -and $path -eq '/api/covers/search') {
         $query = ''
         if ($Request.Query -and $Request.Query['q']) { $query = [string]$Request.Query['q'] }
+        $platform = ''
+        if ($Request.Query -and $Request.Query['platform']) { $platform = [string]$Request.Query['platform'] }
+        if (-not $platform -and $Request.Query -and $Request.Query['id']) {
+            $game = Find-Game ([string]$Request.Query['id'])
+            if ($game -and $game.platform) { $platform = [string]$game.platform }
+            if (-not $query -and $game -and $game.name) { $query = [string]$game.name }
+        }
         $hits = New-Object System.Collections.Generic.List[object]
-        foreach ($hit in (Search-SteamCovers $query)) {
+        foreach ($hit in (Search-GameCovers $query $platform)) {
             if ($hit -and $hit.name -and $hit.image) { [void]$hits.Add($hit) }
         }
         if ($hits.Count -eq 0) {

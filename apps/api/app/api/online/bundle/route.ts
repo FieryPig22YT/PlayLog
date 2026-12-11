@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   listAcceptedFriendIds,
@@ -7,6 +7,7 @@ import {
   profilesByUserIds,
 } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
+import { loadLeaderboard, loadLeaderboardBundle } from "@/lib/leaderboards";
 import { syncMetaFromState } from "@/lib/library-sync";
 import { liveByUserIds } from "@/lib/live";
 import { playtimeTotalsByUserIds } from "@/lib/playtime-stats";
@@ -14,7 +15,6 @@ import { ownerProfileFields } from "@/lib/presence";
 import {
   activityEvents,
   friendships,
-  playtimeAggregates,
   preferences,
   privacySettings,
   profiles,
@@ -33,6 +33,7 @@ function parseParts(request: Request) {
       "friends",
       "ofFriends",
       "leaderboard",
+      "leaderboards",
       "feed",
       "sync",
       "live",
@@ -106,68 +107,6 @@ async function loadFriendsBundle(userId: string) {
     friends: enriched.filter((f) => f.status === "accepted"),
     pending: enriched.filter((f) => f.status === "pending"),
   };
-}
-
-async function loadLeaderboard(userId: string, scope: string, limit: number) {
-  let userFilter: string[] | null = null;
-  if (scope === "friends") {
-    const friends = await listAcceptedFriendIds(userId);
-    userFilter = [...friends, userId];
-    if (userFilter.length === 0) return [];
-  }
-
-  const privacyOk = or(
-    eq(playtimeAggregates.userId, userId),
-    eq(privacySettings.showOnLeaderboards, true),
-    sql`${privacySettings.userId} is null`,
-  );
-
-  const base = db
-    .select({
-      userId: playtimeAggregates.userId,
-      totalSeconds: sql<number>`coalesce(sum(${playtimeAggregates.totalSeconds}), 0)`.as(
-        "total_seconds",
-      ),
-      gameCount: sql<number>`count(*)`.as("game_count"),
-    })
-    .from(playtimeAggregates)
-    .leftJoin(
-      privacySettings,
-      eq(privacySettings.userId, playtimeAggregates.userId),
-    )
-    .$dynamic();
-
-  const totals = userFilter
-    ? await base
-        .where(and(inArray(playtimeAggregates.userId, userFilter), privacyOk))
-        .groupBy(playtimeAggregates.userId)
-        .orderBy(desc(sql`total_seconds`))
-        .limit(limit)
-    : await base
-        .where(privacyOk)
-        .groupBy(playtimeAggregates.userId)
-        .orderBy(desc(sql`total_seconds`))
-        .limit(limit);
-
-  const profileMap = await profilesByUserIds(totals.map((row) => row.userId));
-  const board = [];
-  let rank = 0;
-  for (const row of totals) {
-    const profile = profileMap.get(row.userId);
-    if (!profile) continue;
-    rank += 1;
-    board.push({
-      rank,
-      userId: row.userId,
-      username: profile.username,
-      displayName: profile.displayName,
-      avatarUrl: profile.avatarUrl,
-      totalSeconds: Number(row.totalSeconds),
-      gameCount: Number(row.gameCount),
-      isSelf: row.userId === userId,
-    });
-  }
-  return board;
 }
 
 async function loadFeed(userId: string) {
@@ -331,11 +270,35 @@ export async function GET(request: Request) {
     );
   }
 
-  if (parts.has("leaderboard")) {
+  if (parts.has("leaderboard") || parts.has("leaderboards")) {
     tasks.push(
       (async () => {
-        out.leaderboard = await loadLeaderboard(session.user.id, scope, limit);
-        out.scope = scope;
+        const kind = url.searchParams.get("kind") || "hours";
+        const rawKinds = (url.searchParams.get("kinds") || "").trim();
+        if (parts.has("leaderboards") || rawKinds) {
+          const kinds = rawKinds
+            ? rawKinds.split(",").map((part) => part.trim()).filter(Boolean)
+            : undefined;
+          const bundle = await loadLeaderboardBundle(session.user.id, {
+            scope,
+            limit,
+            kinds,
+          });
+          out.leaderboards = bundle.boards;
+          out.leaderboardKinds = bundle.kinds;
+          out.leaderboard = bundle.leaderboard;
+          out.scope = scope;
+          out.kind = kind;
+        } else {
+          const board = await loadLeaderboard(session.user.id, {
+            kind,
+            scope,
+            limit,
+          });
+          out.leaderboard = board.leaderboard;
+          out.scope = board.scope;
+          out.kind = board.kind;
+        }
       })(),
     );
   }

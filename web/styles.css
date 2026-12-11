@@ -2041,6 +2041,13 @@ body.has-now #toast { bottom: 84px; }
 }
 .online .panel .switch { width: 100%; margin: 0 0 10px; }
 .online-board { display: flex; flex-direction: column; gap: 14px; }
+.online-board-kinds {
+  gap: 6px;
+}
+.online-board-kinds button {
+  font-size: 0.86rem;
+  padding: 6px 10px;
+}
 .online-feed { display: flex; flex-direction: column; gap: 14px; }
 .online-live-panel h2 { margin-bottom: 10px; }
 .online-row.is-live,

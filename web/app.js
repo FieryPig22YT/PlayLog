@@ -24,6 +24,7 @@ const ui = {
   board: "records",
   onlineTab: "account",
   onlineScope: "global",
+  onlineBoard: "hours",
   onlineBusy: false,
   onlineError: "",
   onlineAuthMode: "sign-in",
@@ -37,6 +38,7 @@ const ui = {
     pending: [],
     ofFriends: [],
     leaderboard: [],
+    leaderboards: {},
     feed: [],
     live: [],
     lookedUp: null,
@@ -137,7 +139,7 @@ const fieldTimers = {};
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem("playlog-ui") || "{}");
-    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board", "onlineTab", "onlineScope"].forEach((key) => {
+    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board", "onlineTab", "onlineScope", "onlineBoard"].forEach((key) => {
       if (saved[key] !== undefined) ui[key] = saved[key];
     });
   } catch (_) {}
@@ -158,7 +160,8 @@ function saveUi() {
     showHidden: ui.showHidden,
     board: ui.board,
     onlineTab: ui.onlineTab,
-    onlineScope: ui.onlineScope
+    onlineScope: ui.onlineScope,
+    onlineBoard: ui.onlineBoard
   }));
 }
 function saveOnlineToken(token) {
@@ -286,6 +289,7 @@ function clearOnlineSession() {
   ui.online.pending = [];
   ui.online.ofFriends = [];
   ui.online.leaderboard = [];
+  ui.online.leaderboards = {};
   ui.online.feed = [];
   ui.online.live = [];
   ui.online.lookedUp = null;
@@ -341,11 +345,13 @@ function cacheOnlineState() {
       pending: ui.online.pending,
       ofFriends: ui.online.ofFriends,
       leaderboard: ui.online.leaderboard,
+      leaderboards: ui.online.leaderboards,
       feed: ui.online.feed,
       live: ui.online.live,
       sync: ui.online.sync,
       lastSyncAt: ui.online.lastSyncAt || "",
-      onlineScope: ui.onlineScope || "global"
+      onlineScope: ui.onlineScope || "global",
+      onlineBoard: ui.onlineBoard || "hours"
     }));
   } catch (_) {
     try { localStorage.removeItem(ONLINE_STATE_KEY); } catch (__) {}
@@ -376,10 +382,12 @@ function hydrateOnlineFromCache() {
   ui.online.pending = arr(cached.pending);
   ui.online.ofFriends = arr(cached.ofFriends);
   ui.online.leaderboard = arr(cached.leaderboard);
+  ui.online.leaderboards = cached.leaderboards && typeof cached.leaderboards === "object" ? cached.leaderboards : {};
   ui.online.feed = arr(cached.feed);
   ui.online.live = arr(cached.live);
   ui.online.sync = cached.sync || null;
   ui.online.lastSyncAt = cached.lastSyncAt || "";
+  if (cached.onlineBoard) ui.onlineBoard = cached.onlineBoard;
   ui.online.loadedAt = cached.at || 0;
   if (!ui.online.tabLoadedAt) ui.online.tabLoadedAt = Object.create(null);
   // Mark tabs warm so first paint is instant; soft refresh will revalidate.
@@ -459,7 +467,7 @@ function paintOnlineIfVisible(force) {
 function onlineTabParts(tab) {
   const core = ["profile", "privacy", "preferences", "sync", "live"];
   if (tab === "friends") return core.concat(["friends", "ofFriends"]);
-  if (tab === "ranks") return core.concat(["leaderboard"]);
+  if (tab === "ranks") return core.concat(["leaderboard", "leaderboards"]);
   if (tab === "feed") return core.concat(["feed"]);
   return core;
 }
@@ -476,6 +484,9 @@ function applyOnlineBundle(data) {
   if (data.pending !== undefined) ui.online.pending = arr(data.pending);
   if (data.ofFriends !== undefined) ui.online.ofFriends = arr(data.ofFriends);
   if (data.leaderboard !== undefined) ui.online.leaderboard = arr(data.leaderboard);
+  if (data.leaderboards !== undefined && data.leaderboards && typeof data.leaderboards === "object") {
+    ui.online.leaderboards = data.leaderboards;
+  }
   if (data.feed !== undefined) ui.online.feed = arr(data.feed);
   if (data.live !== undefined) ui.online.live = arr(data.live);
   if (data.sync !== undefined) {
@@ -612,6 +623,8 @@ async function refreshOnline(force, opts) {
     const parts = onlineTabParts(tab);
     const query = "/api/online/bundle?parts=" + encodeURIComponent(parts.join(",")) +
       "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
+      "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
+      "&kinds=" + encodeURIComponent("hours,top_game,today,week,achievements,library,sessions") +
       "&limit=50";
     const data = await onlineApi(query);
     applyOnlineBundle(data);
@@ -1498,6 +1511,7 @@ function viewKey(viewName) {
       "online",
       ui.onlineTab,
       ui.onlineScope,
+      ui.onlineBoard || "hours",
       ui.onlineAuthMode,
       ui.onlineError || "",
       o.token ? 1 : 0,
@@ -1510,6 +1524,7 @@ function viewKey(viewName) {
       o.pending.length,
       o.ofFriends.length,
       o.leaderboard.length,
+      Object.keys(o.leaderboards || {}).join(","),
       o.feed.length,
       liveFp,
       o.lookedUp && o.lookedUp.profile && o.lookedUp.profile.username || "",
@@ -1861,7 +1876,7 @@ function loadGameInfo(id) {
 
 function coverPicksHtml(game) {
   if (!ui.coverHits || ui.coverHits.id !== game.id) return "";
-  if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam…</p>`;
+  if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam, Epic, GOG, and the web…</p>`;
   const hits = arr(ui.coverHits.matches);
   if (!hits.length) return `<p class="muted">No cover matched. Change the search name and try again.</p>`;
   return `<div class="cover-picks">${hits.map((hit) => `<button type="button" class="cover-pick" data-act="use-cover" data-id="${esc(game.id)}" data-app="${esc(hit.appId)}" data-url="${esc(hit.image)}"><img alt="" src="${esc(hit.image)}" /><span>${esc(hit.name)}</span></button>`).join("")}</div>`;
@@ -2132,22 +2147,64 @@ function onlineFriendsHtml() {
   </div>`;
 }
 
+const ONLINE_BOARD_KINDS = [
+  ["hours", "Most hours"],
+  ["top_game", "Most played game"],
+  ["today", "Most played today"],
+  ["week", "Most played this week"],
+  ["achievements", "Most achievements"],
+  ["library", "Biggest library"],
+  ["sessions", "Most sessions"]
+];
+
+function onlineBoardRows(kind) {
+  const boards = ui.online.leaderboards || {};
+  if (boards[kind] && Array.isArray(boards[kind])) return boards[kind];
+  if (kind === "hours") return ui.online.leaderboard || [];
+  return [];
+}
+
+function onlineRankValue(row, kind) {
+  if (row.label) return row.label;
+  if (kind === "hours" || kind === "top_game" || kind === "today" || kind === "week") {
+    return formatHours(row.totalSeconds != null ? row.totalSeconds : row.value);
+  }
+  if (row.value != null) return String(row.value);
+  if (row.totalSeconds != null) return formatHours(row.totalSeconds);
+  if (row.gameCount != null) return String(row.gameCount);
+  return "—";
+}
+
+function onlineRankMeta(row, kind) {
+  const bits = ["@" + (row.username || "")];
+  if (row.detail) bits.push(row.detail);
+  else if (row.gameName) bits.push(row.gameName);
+  else if (kind === "hours" && row.gameCount != null) bits.push(String(row.gameCount) + " games");
+  return bits.filter(Boolean).join(" · ");
+}
+
 function onlineRanksHtml() {
   if (!onlineSignedIn()) return onlineAuthHtml();
-  const rows = ui.online.leaderboard;
+  const kind = ui.onlineBoard || "hours";
+  const rows = onlineBoardRows(kind);
   const list = rows.length
     ? rows.map((row) => `<article class="online-row${row.isSelf ? " self" : ""}">
         <span class="online-rank">${esc(String(row.rank))}</span>
         ${onlineAvatar(row, "md")}
-        <div class="grow"><strong>${esc(row.displayName || row.username)}</strong><p class="meta">@${esc(row.username)} · ${esc(String(row.gameCount))} games</p></div>
-        <em>${esc(formatHours(row.totalSeconds))}</em>
+        <div class="grow"><strong>${esc(row.displayName || row.username)}</strong><p class="meta">${esc(onlineRankMeta(row, kind))}</p></div>
+        <em>${esc(onlineRankValue(row, kind))}</em>
         <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">Open</button>
       </article>`).join("")
-    : `<p class="muted">No ranked playtime yet. Sync from Account to appear.</p>`;
+    : `<p class="muted">No ranks for this board yet. Sync your library from Account, keep playtime privacy on, and appear on leaderboards.</p>`;
   return `<div class="online-board">
     <div class="board-nav">
       <button type="button" data-act="online-scope" data-scope="global" class="${ui.onlineScope === "global" ? "on" : ""}">Global</button>
       <button type="button" data-act="online-scope" data-scope="friends" class="${ui.onlineScope === "friends" ? "on" : ""}">Friends</button>
+    </div>
+    <div class="board-nav online-board-kinds">
+      ${ONLINE_BOARD_KINDS.map(([id, label]) =>
+        `<button type="button" data-act="online-board" data-board="${id}" class="${kind === id ? "on" : ""}">${label}</button>`
+      ).join("")}
     </div>
     <section class="panel"><div class="stack">${list}</div></section>
   </div>`;
@@ -3090,6 +3147,21 @@ async function onClick(event) {
     render(false);
     return;
   }
+  if (act === "online-board") {
+    const next = String(target.dataset.board || "hours");
+    const allowed = ONLINE_BOARD_KINDS.some(([id]) => id === next) ? next : "hours";
+    ui.onlineBoard = allowed;
+    saveUi();
+    const rows = onlineBoardRows(allowed);
+    if (rows.length) {
+      render(true);
+      return;
+    }
+    if (ui.online.tabLoadedAt) ui.online.tabLoadedAt.ranks = 0;
+    refreshOnline(true, { tab: "ranks" });
+    render(false);
+    return;
+  }
   if (act === "online-auth-mode") {
     ui.onlineAuthMode = target.dataset.mode === "sign-up" ? "sign-up" : "sign-in";
     ui.onlineError = "";
@@ -3472,7 +3544,11 @@ async function onClick(event) {
     ui.coverHits = { id, matches: [], token: "loading" };
     syncDrawer();
     try {
-      const data = await api("/api/covers/search?q=" + encodeURIComponent(query));
+      const data = await api(
+        "/api/covers/search?q=" + encodeURIComponent(query) +
+        "&id=" + encodeURIComponent(id) +
+        "&platform=" + encodeURIComponent(game.platform || "")
+      );
       if (ui.selectedId !== id) return;
       ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
       warmLibraryCovers();

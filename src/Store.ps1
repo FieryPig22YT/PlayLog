@@ -363,16 +363,21 @@ function Sync-LauncherPlaytime {
             if (Apply-LauncherImportMinutes $game $minutes $last) { $changed = $true }
         }
     }
-    # Fortnite / Epic: seed from local Fortnite SecondsPlayed when present.
+    # Epic / Fortnite: launcher account playtime (RememberMe → library API) plus local SecondsPlayed floor.
     $epicMap = @{}
     try { $epicMap = Get-EpicPlaytimeMap } catch { $epicMap = @{} }
-    if ($epicMap -and $epicMap.ContainsKey('fortnite')) {
-        $fnMinutes = 0
-        try { $fnMinutes = [int]$epicMap['fortnite'].minutes } catch { $fnMinutes = 0 }
+    if ($epicMap -and $epicMap.Count -gt 0) {
         foreach ($game in @($script:Store.games)) {
-            $isFortnite = ([string]$game.platform -eq 'epic' -or [string]$game.platform -eq 'manual') -and (([string]$game.name) -match '(?i)^fortnite')
-            if (-not $isFortnite) { continue }
-            if (Apply-LauncherImportMinutes $game $fnMinutes $null) { $changed = $true }
+            $platform = ''
+            try { $platform = [string]$game.platform } catch { $platform = '' }
+            $launch = ''
+            try { if ($game.launchUrl) { $launch = [string]$game.launchUrl } } catch { $launch = '' }
+            $isEpic = $platform -eq 'epic' -or $platform -eq 'ea' -or $platform -eq 'ubisoft' -or ($launch -match '(?i)com\.epicgames\.launcher://') -or (([string]$game.name) -match '(?i)fortnite')
+            if (-not $isEpic) { continue }
+            $minutes = 0
+            try { $minutes = Get-EpicMinutesForGame $game $epicMap } catch { $minutes = 0 }
+            if ($minutes -le 0) { continue }
+            if (Apply-LauncherImportMinutes $game $minutes $null) { $changed = $true }
         }
     }
     foreach ($game in @($script:Store.games)) {

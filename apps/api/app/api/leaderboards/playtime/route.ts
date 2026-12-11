@@ -1,8 +1,5 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { listAcceptedFriendIds, profilesByUserIds } from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
-import { playtimeAggregates, privacySettings } from "@/lib/schema";
+import { loadLeaderboard } from "@/lib/leaderboards";
 import { requireSession } from "@/lib/session";
 
 export async function GET(request: Request) {
@@ -10,75 +7,39 @@ export async function GET(request: Request) {
   if (!session) return error("Unauthorized", 401, request);
 
   const url = new URL(request.url);
-  const scope = url.searchParams.get("scope") === "friends" ? "friends" : "global";
-  const limit = Math.min(Number(url.searchParams.get("limit") || 50), 100);
-  const selfId = session.user.id;
+  const result = await loadLeaderboard(session.user.id, {
+    kind: url.searchParams.get("kind") || "hours",
+    scope: url.searchParams.get("scope"),
+    limit: Number(url.searchParams.get("limit") || 50),
+  });
 
-  let userFilter: string[] | null = null;
-  if (scope === "friends") {
-    const friends = await listAcceptedFriendIds(selfId);
-    userFilter = [...friends, selfId];
-  }
+  const timeKinds = new Set(["hours", "top_game", "today", "week"]);
 
-  if (userFilter && userFilter.length === 0) {
-    return json({ scope, leaderboard: [] }, {}, request);
-  }
-
-  // Join privacy once so opted-out users never enter an N+1 loop.
-  // Self always stays eligible even if show_on_leaderboards is false.
-  const privacyOk = or(
-    eq(playtimeAggregates.userId, selfId),
-    eq(privacySettings.showOnLeaderboards, true),
-    sql`${privacySettings.userId} is null`,
+  return json(
+    {
+      scope: result.scope,
+      kind: result.kind,
+      leaderboard: result.leaderboard.map((row) => ({
+        rank: row.rank,
+        userId: row.userId,
+        username: row.username,
+        displayName: row.displayName,
+        avatarUrl: row.avatarUrl,
+        totalSeconds: timeKinds.has(result.kind)
+          ? (row.totalSeconds ?? row.value)
+          : row.totalSeconds,
+        gameCount: row.gameCount,
+        value: row.value,
+        label: row.label,
+        detail: row.detail,
+        gameName: row.gameName,
+        gameKey: row.gameKey,
+        isSelf: row.isSelf,
+      })),
+    },
+    {},
+    request,
   );
-
-  const base = db
-    .select({
-      userId: playtimeAggregates.userId,
-      totalSeconds: sql<number>`coalesce(sum(${playtimeAggregates.totalSeconds}), 0)`.as(
-        "total_seconds",
-      ),
-      gameCount: sql<number>`count(*)`.as("game_count"),
-    })
-    .from(playtimeAggregates)
-    .leftJoin(
-      privacySettings,
-      eq(privacySettings.userId, playtimeAggregates.userId),
-    )
-    .$dynamic();
-
-  const totals = userFilter
-    ? await base
-        .where(and(inArray(playtimeAggregates.userId, userFilter), privacyOk))
-        .groupBy(playtimeAggregates.userId)
-        .orderBy(desc(sql`total_seconds`))
-        .limit(limit)
-    : await base
-        .where(privacyOk)
-        .groupBy(playtimeAggregates.userId)
-        .orderBy(desc(sql`total_seconds`))
-        .limit(limit);
-
-  const profileMap = await profilesByUserIds(totals.map((row) => row.userId));
-  const ranked = [];
-  let rank = 0;
-  for (const row of totals) {
-    const profile = profileMap.get(row.userId);
-    if (!profile) continue;
-    rank += 1;
-    ranked.push({
-      rank,
-      userId: row.userId,
-      username: profile.username,
-      displayName: profile.displayName,
-      avatarUrl: profile.avatarUrl,
-      totalSeconds: Number(row.totalSeconds),
-      gameCount: Number(row.gameCount),
-      isSelf: row.userId === selfId,
-    });
-  }
-
-  return json({ scope, leaderboard: ranked }, {}, request);
 }
 
 export async function OPTIONS(request: Request) {

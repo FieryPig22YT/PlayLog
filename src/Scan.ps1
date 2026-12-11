@@ -516,27 +516,213 @@ function Add-SteamGames {
     }
 }
 
+# Epic Games Launcher public OAuth client (same id/secret the launcher and Playnite use).
+$script:EpicOAuthBasic = 'MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y='
+$script:EpicPlaytimeCache = $null
+$script:EpicPlaytimeCacheAt = [datetime]::MinValue
+
 function Get-FortnitePlaytimeMinutes {
-    $path = Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini'
-    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    $paths = @(
+        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini'),
+        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\Windows\GameUserSettings.ini'),
+        (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsEGS\GameUserSettings.ini')
+    )
+    $bestSeconds = [int64]0
+    foreach ($path in $paths) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
+        try {
+            $text = [System.IO.File]::ReadAllText($path)
+            foreach ($match in [regex]::Matches($text, 'SecondsPlayed=(\d+)')) {
+                $seconds = [int64]0
+                try { $seconds = [int64]$match.Groups[1].Value } catch { $seconds = 0 }
+                if ($seconds -gt $bestSeconds) { $bestSeconds = $seconds }
+            }
+        } catch {}
+    }
+    if ($bestSeconds -le 0) { return 0 }
+    return [int][Math]::Min([int][Math]::Floor($bestSeconds / 60), 2000000000)
+}
+
+function Get-EpicLauncherRefreshToken {
+    $paths = @(
+        (Join-Path $env:LOCALAPPDATA 'EpicGamesLauncher\Saved\Config\Windows\GameUserSettings.ini'),
+        (Join-Path $env:LOCALAPPDATA 'EpicGamesLauncher\Saved\Config\WindowsClient\GameUserSettings.ini')
+    )
+    foreach ($path in $paths) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
+        try {
+            $text = [System.IO.File]::ReadAllText($path)
+            $inRemember = $false
+            $dataLine = ''
+            foreach ($line in ($text -split "`r?`n")) {
+                if ($line -match '^\s*\[(.+)\]\s*$') {
+                    $inRemember = ([string]$Matches[1] -eq 'RememberMe')
+                    continue
+                }
+                if ($inRemember -and $line -match '^\s*Data=(.+)\s*$') {
+                    $dataLine = $Matches[1].Trim()
+                    break
+                }
+            }
+            if (-not $dataLine) { continue }
+            $json = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($dataLine))
+            $parsed = $json | ConvertFrom-Json
+            foreach ($entry in @($parsed)) {
+                if ($entry -and $entry.Token) { return [string]$entry.Token }
+            }
+        } catch {}
+    }
+    return $null
+}
+
+function Get-EpicOAuthSession {
+    $refresh = Get-EpicLauncherRefreshToken
+    if (-not $refresh) { return $null }
     try {
-        $text = [System.IO.File]::ReadAllText($path)
-        if ($text -match 'SecondsPlayed=(\d+)') {
-            $seconds = [int64]$Matches[1]
-            if ($seconds -le 0) { return 0 }
-            return [int][Math]::Floor($seconds / 60)
+        $body = 'grant_type=refresh_token&refresh_token=' + [uri]::EscapeDataString($refresh) + '&token_type=eg1'
+        $headers = @{
+            Authorization = 'basic ' + $script:EpicOAuthBasic
+            'User-Agent' = 'EpicGamesLauncher/16.0.0'
         }
-    } catch {}
-    return 0
+        return Invoke-RestMethod -Uri 'https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token' -Method Post -Body $body -ContentType 'application/x-www-form-urlencoded' -Headers $headers -TimeoutSec 12
+    } catch {
+        return $null
+    }
+}
+
+function Add-EpicPlaytimeKey {
+    param($Map, [string]$Key, [int]$Minutes)
+    if (-not $Key -or $Minutes -le 0) { return }
+    $existing = 0
+    if ($Map.ContainsKey($Key)) {
+        try { $existing = [int]$Map[$Key].minutes } catch { $existing = 0 }
+    }
+    if ($Minutes -lt $existing) { return }
+    $Map[$Key] = [pscustomobject]@{ minutes = $Minutes; last = $null }
+    $lower = $Key.ToLowerInvariant()
+    if ($lower -ne $Key) {
+        $Map[$lower] = [pscustomobject]@{ minutes = $Minutes; last = $null }
+    }
+}
+
+function Get-EpicApiPlaytimeMinutes {
+    if ($script:EpicPlaytimeCache -and ((Get-Date) - $script:EpicPlaytimeCacheAt).TotalMinutes -lt 5) {
+        return $script:EpicPlaytimeCache
+    }
+    $map = @{}
+    $session = Get-EpicOAuthSession
+    if (-not $session -or -not $session.access_token -or -not $session.account_id) {
+        $script:EpicPlaytimeCache = $map
+        $script:EpicPlaytimeCacheAt = Get-Date
+        return $map
+    }
+    try {
+        $url = 'https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/' + [uri]::EscapeDataString([string]$session.account_id) + '/all'
+        $headers = @{
+            Authorization = 'Bearer ' + [string]$session.access_token
+            'User-Agent' = 'EpicGamesLauncher/16.0.0'
+        }
+        $list = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 20
+        foreach ($entry in @($list)) {
+            if (-not $entry) { continue }
+            $artifact = [string]$entry.artifactId
+            if (-not $artifact) { continue }
+            $seconds = [int64]0
+            try { $seconds = [int64]$entry.totalTime } catch { $seconds = 0 }
+            if ($seconds -le 0) { continue }
+            $minutes = [int][Math]::Min([int][Math]::Floor($seconds / 60), 2000000000)
+            Add-EpicPlaytimeKey $map $artifact $minutes
+        }
+    } catch {
+        $script:EpicPlaytimeCache = $map
+        $script:EpicPlaytimeCacheAt = Get-Date
+        return $map
+    }
+
+    # Index CatalogItemId / DisplayName aliases from installed manifests so library rows match.
+    $root = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
+    if (Test-Path -LiteralPath $root) {
+        $utf8 = New-Object System.Text.UTF8Encoding $true
+        foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.item' -File -ErrorAction SilentlyContinue)) {
+            try {
+                $item = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
+                $appName = [string]$item.AppName
+                if (-not $appName -or -not $map.ContainsKey($appName)) { continue }
+                $minutes = [int]$map[$appName].minutes
+                Add-EpicPlaytimeKey $map ([string]$item.CatalogItemId) $minutes
+                Add-EpicPlaytimeKey $map ([string]$item.DisplayName) $minutes
+            } catch {}
+        }
+    }
+
+    $script:EpicPlaytimeCache = $map
+    $script:EpicPlaytimeCacheAt = Get-Date
+    return $map
 }
 
 function Get-EpicPlaytimeMap {
     $map = @{}
-    $minutes = Get-FortnitePlaytimeMinutes
-    if ($minutes -gt 0) {
-        $map['fortnite'] = [pscustomobject]@{ minutes = $minutes; last = $null }
+    try {
+        $api = Get-EpicApiPlaytimeMinutes
+        foreach ($key in @($api.Keys)) {
+            try { Add-EpicPlaytimeKey $map ([string]$key) ([int]$api[$key].minutes) } catch {}
+        }
+    } catch {}
+
+    # Local Fortnite SecondsPlayed is a useful floor when the launcher token is missing/stale.
+    $fnMinutes = 0
+    try { $fnMinutes = Get-FortnitePlaytimeMinutes } catch { $fnMinutes = 0 }
+    if ($fnMinutes -gt 0) {
+        Add-EpicPlaytimeKey $map 'Fortnite' $fnMinutes
+        Add-EpicPlaytimeKey $map 'fortnite' $fnMinutes
     }
     return $map
+}
+
+function Get-EpicArtifactKeysFromGame {
+    param($Game)
+    $keys = New-Object System.Collections.Generic.List[string]
+    function Add-Key([string]$Value) {
+        if (-not $Value) { return }
+        if (-not $keys.Contains($Value)) { [void]$keys.Add($Value) }
+        $lower = $Value.ToLowerInvariant()
+        if ($lower -ne $Value -and -not $keys.Contains($lower)) { [void]$keys.Add($lower) }
+    }
+    $launch = ''
+    try { if ($Game.launchUrl) { $launch = [string]$Game.launchUrl } } catch {}
+    if ($launch -match '(?i)com\.epicgames\.launcher://apps/([^?]+)') {
+        $decoded = [uri]::UnescapeDataString($Matches[1])
+        if ($decoded -match ':') {
+            $parts = $decoded.Split(':', 3)
+            if ($parts.Count -ge 3) { Add-Key $parts[2] }
+            if ($parts.Count -ge 2) { Add-Key $parts[1] }
+            if ($parts.Count -ge 1) { Add-Key $parts[0] }
+        } else {
+            Add-Key $decoded
+        }
+    }
+    try { if ($Game.appId) { Add-Key ([string]$Game.appId) } } catch {}
+    try { if ($Game.name) { Add-Key ([string]$Game.name) } } catch {}
+    $name = ''
+    try { $name = [string]$Game.name } catch {}
+    if ($name -match '(?i)fortnite') {
+        Add-Key 'Fortnite'
+        Add-Key 'fortnite'
+    }
+    return $keys
+}
+
+function Get-EpicMinutesForGame {
+    param($Game, $Map)
+    if (-not $Game -or -not $Map -or $Map.Count -eq 0) { return 0 }
+    $best = 0
+    foreach ($key in @(Get-EpicArtifactKeysFromGame $Game)) {
+        if (-not $Map.ContainsKey($key)) { continue }
+        $minutes = 0
+        try { $minutes = [int]$Map[$key].minutes } catch { $minutes = 0 }
+        if ($minutes -gt $best) { $best = $minutes }
+    }
+    return $best
 }
 
 function Add-EpicGames {
@@ -570,10 +756,13 @@ function Add-EpicGames {
                 $exeNames = @(Convert-StringArray $catalog.exes)
             }
             $minutes = 0
-            if ($name -match '(?i)^fortnite' -and $epicPlay.ContainsKey('fortnite')) {
-                $minutes = [int]$epicPlay['fortnite'].minutes
+            $probe = [pscustomobject]@{
+                name = $name
+                appId = [string]$item.CatalogItemId
+                launchUrl = $launch
             }
-            if ($name -match '(?i)^fortnite' -and $exeNames.Count -eq 0) {
+            try { $minutes = Get-EpicMinutesForGame $probe $epicPlay } catch { $minutes = 0 }
+            if ($name -match '(?i)fortnite' -and $exeNames.Count -eq 0) {
                 $exeNames = @('FortniteClient-Win64-Shipping.exe', 'FortniteClient-Win64-Shipping_EAC_EOS.exe')
             }
             Add-IndexGame (New-Candidate -Name $name -Platform 'epic' -AppId ([string]$item.CatalogItemId) -InstallDir $install -ExePath $exe -ExeNames $exeNames -Tags $tags -LaunchUrl $launch -PlaytimeMinutes $minutes -Installed $true)
@@ -585,7 +774,18 @@ function Add-FortniteFallback {
     foreach ($candidate in @($script:Index)) {
         if (([string]$candidate.name) -match '(?i)^fortnite') { return }
     }
-    $minutes = Get-FortnitePlaytimeMinutes
+    $epicPlay = @{}
+    try { $epicPlay = Get-EpicPlaytimeMap } catch { $epicPlay = @{} }
+    $probe = [pscustomobject]@{
+        name = 'Fortnite'
+        appId = ''
+        launchUrl = 'com.epicgames.launcher://apps/Fortnite?action=launch'
+    }
+    $minutes = 0
+    try { $minutes = Get-EpicMinutesForGame $probe $epicPlay } catch { $minutes = 0 }
+    if ($minutes -le 0) {
+        try { $minutes = Get-FortnitePlaytimeMinutes } catch { $minutes = 0 }
+    }
     $install = ''
     foreach ($root in @(
         (Join-Path $env:ProgramFiles 'Epic Games\Fortnite'),
