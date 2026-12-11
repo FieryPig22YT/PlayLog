@@ -1,6 +1,6 @@
 {
-  "version": "1.1.7",
+  "version": "1.1.8",
   "notes": [
-    "Search for missing covers saves the first Steam match on every game without art"
+    "Search for missing covers adds the first Steam image to every game without one"
   ]
 }

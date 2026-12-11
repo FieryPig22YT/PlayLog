@@ -53,23 +53,37 @@ function Search-SteamCovers {
     return $list
 }
 
+function Test-GameCoverReady {
+    param($Game)
+    if (-not $Game -or -not $Game.cover) { return $false }
+    $cover = [string]$Game.cover
+    if (-not $cover) { return $false }
+    if ($cover.StartsWith('/covers/')) {
+        $file = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName($cover))
+        return Test-CoverImageFile $file
+    }
+    return $false
+}
+
 function Set-RemoteCover {
     param($Game, [string]$Url, [string]$AppId)
     if (-not $Game) { throw 'Not found' }
     if ($Url -notmatch '^https://') { throw 'Pick a cover from the search.' }
+    $candidates = New-Object System.Collections.Generic.List[string]
     if ($AppId) {
         $info = Get-SteamAppDetails $AppId
         if ($info -and $info.cover) {
             $header = [string]$info.cover
-            if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { $Url = $header }
+            if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { [void]$candidates.Add($header) }
         }
     }
-    $cached = Cache-CoverFile $Url ([string]$Game.id)
-    if (-not $cached -or $cached -eq $Url) {
-        $probe = Join-Path (Join-Path $script:DataDir 'covers') (([string]$Game.id) + '.jpg')
-        if (-not (Test-Path -LiteralPath $probe)) { throw 'That image could not be saved.' }
-        $cached = '/covers/' + ([string]$Game.id) + '.jpg'
+    if (-not $candidates.Contains($Url)) { [void]$candidates.Add($Url) }
+    $cached = ''
+    foreach ($candidate in $candidates) {
+        $saved = Cache-CoverFile $candidate ([string]$Game.id)
+        if ($saved -and $saved -ne $candidate) { $cached = $saved; break }
     }
+    if (-not $cached) { throw 'That image could not be saved.' }
     $Game.cover = $cached
     if ($AppId -and -not $Game.appId) { $Game.appId = [string]$AppId }
     if ($AppId -and [string]$Game.platform -eq 'manual') { $Game.platform = 'steam' }
@@ -79,33 +93,16 @@ function Fill-MissingCovers {
     $filled = 0
     $skipped = 0
     foreach ($game in @($script:Store.games)) {
-        if ($game.cover) { continue }
-        $url = ''
-        $appId = ''
-        if ($game.appId) { $appId = [string]$game.appId }
-        if (-not $appId) {
-            $catalog = Find-CatalogEntry ([string]$game.name) ''
-            if ($catalog -and $catalog.appId) { $appId = [string]$catalog.appId }
+        if (Test-GameCoverReady $game) { continue }
+        $hits = @()
+        try { $hits = @(Search-SteamCovers ([string]$game.name)) } catch { $hits = @() }
+        $chosen = $null
+        foreach ($hit in $hits) {
+            if ($hit -and $hit.image -and [string]$hit.image -match '^https://') { $chosen = $hit; break }
         }
-        if ($appId) {
-            $info = Get-SteamAppDetails $appId
-            if ($info -and $info.cover) {
-                $header = [string]$info.cover
-                if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { $url = $header }
-            }
-        }
-        if (-not $url) {
-            $hits = @()
-            try { $hits = @(Search-SteamCovers ([string]$game.name)) } catch { $hits = @() }
-            $hit = $hits | Select-Object -First 1
-            if ($hit -and $hit.image) {
-                $url = [string]$hit.image
-                if ($hit.appId) { $appId = [string]$hit.appId }
-            }
-        }
-        if (-not $url) { $skipped++; continue }
+        if (-not $chosen) { $skipped++; continue }
         try {
-            Set-RemoteCover $game $url $appId
+            Set-RemoteCover $game ([string]$chosen.image) ([string]$chosen.appId)
             $filled++
         } catch { $skipped++ }
     }
