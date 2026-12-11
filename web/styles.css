@@ -692,6 +692,17 @@ img { max-width: 100%; }
 }
 .update-check svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .update-check:hover { color: var(--text); background: var(--card-2); }
+.update-check.is-checking {
+  color: var(--text);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.update-check.is-checking svg {
+  animation: update-spin 0.7s linear infinite;
+}
+@keyframes update-spin {
+  to { transform: rotate(360deg); }
+}
 .update-badge {
   position: absolute;
   top: -4px;

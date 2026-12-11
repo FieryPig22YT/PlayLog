@@ -1,8 +1,8 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "notes": [
-    "Playtime keeps counting while the game process is running, even when the game is unfocused or tabbed out (Steam-like); the session no longer drops when focus leaves",
-    "Library hours seed from launcher totals (e.g. Steam) on open/sync, then continue from that baseline as you play",
-    "Live playtime clocks update every second in the UI"
+    "Update check from the toolbar is much faster: the server waits on GitHub releases/latest with a 3s cap instead of slow client polling",
+    "Quiet background update probes no longer block the UI for several seconds",
+    "Optimistic checking feedback on the update button while the lookup runs"
   ]
 }

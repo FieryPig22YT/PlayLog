@@ -61,8 +61,10 @@ function Get-PlaylogRemoteManifest {
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
     $request = [System.Net.HttpWebRequest]::Create($script:PlaylogReleaseUrl)
     $request.UserAgent = 'Playlog'
-    $request.Timeout = 8000
-    $request.ReadWriteTimeout = 8000
+    $request.Accept = 'application/vnd.github+json'
+    $request.Timeout = 3000
+    $request.ReadWriteTimeout = 3000
+    try { $request.Proxy = $null } catch {}
     $response = $request.GetResponse()
     try {
         $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
@@ -208,8 +210,10 @@ function Start-PlaylogUpdateLookup {
             try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
             $request = [System.Net.HttpWebRequest]::Create($Url)
             $request.UserAgent = 'Playlog'
-            $request.Timeout = 8000
-            $request.ReadWriteTimeout = 8000
+            $request.Accept = 'application/vnd.github+json'
+            $request.Timeout = 3000
+            $request.ReadWriteTimeout = 3000
+            try { $request.Proxy = $null } catch {}
             $response = $request.GetResponse()
             try {
                 $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
@@ -284,15 +288,38 @@ function Complete-PlaylogUpdateLookup {
     $script:UpdateRunning = $false
 }
 
+function Wait-PlaylogUpdateLookup {
+    param([int]$TimeoutMs = 3200)
+    if (-not $script:UpdateRunning -or -not $script:UpdateHandle) {
+        Complete-PlaylogUpdateLookup
+        return
+    }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    while ($script:UpdateRunning -and $script:UpdateHandle -and -not $script:UpdateHandle.IsCompleted) {
+        if ([DateTime]::UtcNow -ge $deadline) { break }
+        Start-Sleep -Milliseconds 20
+    }
+    Complete-PlaylogUpdateLookup
+}
+
 function Request-PlaylogUpdate {
+    param([switch]$Force)
     Complete-PlaylogUpdateLookup
     $current = Get-PlaylogLocalVersion
+    $freshWindow = 120
+    if ($Force) { $freshWindow = 5 }
     $fresh = $false
     if ($script:UpdateCache -and $script:UpdateCacheAt) {
-        $fresh = ((Get-Date) - $script:UpdateCacheAt).TotalSeconds -lt 120
+        $fresh = ((Get-Date) - $script:UpdateCacheAt).TotalSeconds -lt $freshWindow
     }
     if ($fresh) { return (Convert-PlaylogUpdateCache $script:UpdateCache) }
     if (-not $script:UpdateRunning) { Start-PlaylogUpdateLookup $current }
+    if ($Force) {
+        Wait-PlaylogUpdateLookup -TimeoutMs 3200
+        $info = Convert-PlaylogUpdateCache $script:UpdateCache
+        if ($script:UpdateRunning) { $info.checking = $true }
+        return $info
+    }
     $info = Convert-PlaylogUpdateCache $script:UpdateCache
     $info.checking = $true
     return $info

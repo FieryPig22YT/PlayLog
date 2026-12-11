@@ -262,7 +262,18 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'GET' -and $path -eq '/api/update') {
-        Send-Json $Stream 200 (Request-PlaylogUpdate)
+        $forceUpdate = $false
+        if ($Request.Query -and $Request.Query.ContainsKey('force')) {
+            $rawForce = [string]$Request.Query['force']
+            if ($rawForce -and $rawForce -ne '0' -and $rawForce.ToLowerInvariant() -ne 'false') {
+                $forceUpdate = $true
+            }
+        }
+        if ($forceUpdate) {
+            Send-Json $Stream 200 (Request-PlaylogUpdate -Force)
+        } else {
+            Send-Json $Stream 200 (Request-PlaylogUpdate)
+        }
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/update') {

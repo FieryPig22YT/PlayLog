@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.0</span>
+        <span id="app-version" class="app-version">1.4.1</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -131,11 +131,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.0</h2>
+  <h2 id="changes-version">1.4.1</h2>
   <ul id="changes-notes">
-    <li>Playtime keeps counting while the game process is running, even when the game is unfocused or tabbed out (Steam-like); the session no longer drops when focus leaves</li>
-    <li>Library hours seed from launcher totals (e.g. Steam) on open/sync, then continue from that baseline as you play</li>
-    <li>Live playtime clocks update every second in the UI</li>
+    <li>Update check from the toolbar is much faster: the server waits on GitHub releases/latest with a 3s cap instead of slow client polling</li>
+    <li>Quiet background update probes no longer block the UI for several seconds</li>
+    <li>Optimistic checking feedback on the update button while the lookup runs</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

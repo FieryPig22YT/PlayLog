@@ -3274,9 +3274,13 @@ async function onClick(event) {
   if (act === "check-update") {
     const button = target;
     button.disabled = true;
+    button.classList.add("is-checking");
     toast("Checking for updates");
     try { await checkUpdate(true); }
-    finally { button.disabled = false; }
+    finally {
+      button.disabled = false;
+      button.classList.remove("is-checking");
+    }
     return;
   }
   if (act === "update-later") {
@@ -3607,11 +3611,22 @@ async function checkUpdate(force, opts) {
   if (ui.updateChecking) return;
   ui.updateChecking = true;
   try {
-    let info = await api("/api/update");
-    for (let i = 0; i < 24 && info && info.checking; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      info = await api("/api/update");
+    // Force: server waits on GitHub (~3s cap). Quiet: one non-blocking probe.
+    const path = force ? "/api/update?force=1" : "/api/update";
+    let info = await api(path);
+    if (force) {
+      for (let i = 0; i < 16 && info && info.checking; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        info = await api("/api/update");
+      }
+    } else if (!quiet && info && info.checking) {
+      for (let i = 0; i < 20 && info && info.checking; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+        info = await api("/api/update");
+      }
     }
+    // Quiet polls: if still checking, leave it; the next interval or a force check finishes it.
+    if (quiet && info && info.checking) return;
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     paintVersion(info);
