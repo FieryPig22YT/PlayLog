@@ -1,22 +1,65 @@
-function Search-SteamCovers {
-    param([string]$Query)
+﻿function Get-CoverQueries {
+    param([string]$Name)
+    $list = New-Object System.Collections.Generic.List[string]
+    function Add-CoverQuery {
+        param([string]$Text)
+        if (-not $Text) { return }
+        $clean = ([regex]::Replace($Text, '[^\p{L}\p{N}\s:\-]', ' ')).Trim()
+        $clean = [regex]::Replace($clean, '\s+', ' ').Trim()
+        if ($clean.Length -ge 2 -and -not $list.Contains($clean)) { $list.Add($clean) }
+    }
+    Add-CoverQuery $Name
+    foreach ($sep in @(':', ' - ', ' – ')) {
+        $idx = $Name.IndexOf($sep)
+        if ($idx -gt 2) { Add-CoverQuery $Name.Substring(0, $idx) }
+    }
+    $stripped = [regex]::Replace($Name, '(?i)\b(game of the year|goty|definitive|remastered|remake|edition|deluxe|ultimate|complete|enhanced|anniversary)\b', ' ')
+    Add-CoverQuery $stripped
+    return $list
+}
+
+function Search-SteamCoverTerm {
+    param([string]$Query, $List, $Seen)
     $query = $(if ($Query) { $Query.Trim() } else { '' })
-    $list = New-Object System.Collections.Generic.List[object]
-    if ($query.Length -lt 2) { return $list }
+    if ($query.Length -lt 2) { return }
     $url = 'https://store.steampowered.com/api/storesearch/?l=english&cc=US&term=' + [Uri]::EscapeDataString($query)
     $response = Invoke-RestMethod -Uri $url -TimeoutSec 8
     foreach ($item in @($response.items)) {
         if (-not $item -or -not $item.id -or -not $item.name) { continue }
         if ($item.type -and [string]$item.type -ne 'app') { continue }
         $appId = [string]$item.id
-        $list.Add([ordered]@{
+        if ($Seen.ContainsKey($appId)) { continue }
+        $Seen[$appId] = $true
+        $List.Add([ordered]@{
             name = [string]$item.name
             appId = $appId
             image = (Get-SteamCoverUrl $appId)
         })
-        if ($list.Count -ge 8) { break }
+        if ($List.Count -ge 12) { break }
+    }
+}
+
+function Search-SteamCovers {
+    param([string]$Query)
+    $list = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    foreach ($term in @(Get-CoverQueries $Query)) {
+        if ($list.Count -ge 12) { break }
+        try { Search-SteamCoverTerm $term $list $seen } catch {}
     }
     return $list
+}
+
+function Test-CoverNameMatch {
+    param([string]$Wanted, [string]$Found)
+    $left = Normalize-GameName $Wanted
+    $right = Normalize-GameName $Found
+    if (-not $left -or -not $right) { return $false }
+    if ($left -eq $right) { return $true }
+    if ($left.Length -ge 5 -and $right.StartsWith($left)) { return $true }
+    if ($right.Length -ge 5 -and $left.StartsWith($right)) { return $true }
+    if ($left.Length -ge 6 -and $right.Length -ge 6 -and ($left.Contains($right) -or $right.Contains($left))) { return $true }
+    return $false
 }
 
 function Set-RemoteCover {
@@ -40,7 +83,7 @@ function Fill-MissingCovers {
     $checked = 0
     foreach ($game in @($script:Store.games)) {
         if ($game.cover) { continue }
-        if ($checked -ge 12) { break }
+        if ($checked -ge 40) { break }
         $checked++
         $url = ''
         $appId = ''
@@ -48,13 +91,19 @@ function Fill-MissingCovers {
             $appId = [string]$game.appId
             $url = Get-SteamCoverUrl $appId
         } else {
+            $catalog = Find-CatalogEntry ([string]$game.name) ''
+            if ($catalog -and $catalog.appId) {
+                $appId = [string]$catalog.appId
+                $url = Get-SteamCoverUrl $appId
+            }
+        }
+        if (-not $url) {
             try {
                 $hits = Search-SteamCovers ([string]$game.name)
             } catch { $hits = $null }
-            $wanted = Normalize-GameName ([string]$game.name)
             if ($hits) {
                 foreach ($hit in $hits) {
-                    if ((Normalize-GameName ([string]$hit.name)) -eq $wanted) {
+                    if (Test-CoverNameMatch ([string]$game.name) ([string]$hit.name)) {
                         $url = [string]$hit.image
                         $appId = [string]$hit.appId
                         break

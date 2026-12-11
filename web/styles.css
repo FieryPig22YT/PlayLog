@@ -254,6 +254,53 @@ img { max-width: 100%; }
   flex: 1 0 auto;
   min-width: 0;
 }
+.boot {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+.boot-lockup { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.boot-mark {
+  width: 84px;
+  height: 84px;
+  border-radius: 24px;
+  overflow: hidden;
+  animation: boot-logo 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.boot-mark img { width: 100%; height: 100%; display: block; }
+.boot-lockup strong {
+  font-family: var(--serif);
+  font-size: 28px;
+  letter-spacing: -0.04em;
+  animation: boot-word 0.7s 0.12s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.boot.hide { animation: boot-out 0.4s ease forwards; pointer-events: none; }
+@keyframes boot-logo {
+  from { opacity: 0; transform: scale(0.72) rotate(-8deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes boot-word {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes boot-out { to { opacity: 0; visibility: hidden; } }
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+#shell { animation: rise 0.5s 0.08s both; }
+.mark { animation: boot-logo 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.view-in { animation: rise 0.28s ease; }
+.nowbar { animation: rise 0.28s ease; }
+.changes-pop, .update-card { animation: rise 0.22s ease; }
+.nav-links button, .update-check, .tile, .badge, .card, button.primary, button.ghost {
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.update-check:active, .nav-links button:active, button.primary:active { transform: scale(0.96); }
+.card:hover { transform: translateY(-2px); }
 .brand { display: flex; gap: 12px; align-items: center; padding: 0 8px 22px; }
 .brand strong { display: block; font-size: 18px; letter-spacing: -0.03em; }
 .brand em { display: block; color: var(--muted); font-style: normal; font-size: 12px; }
@@ -555,6 +602,8 @@ input:focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var
 .cover.tiny { width: 92px; aspect-ratio: 92 / 43; border-radius: 10px; flex: none; }
 .cover span { font-family: var(--serif); font-size: 40px; color: white; text-shadow: 0 8px 20px rgba(0,0,0,0.25); }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cover-search { display: block; width: 100%; padding: 0; border: 0; background: transparent; border-radius: 16px; }
+.cover-search .cover { border-radius: 16px; }
 .list { display: flex; flex-direction: column; gap: 8px; }
 .row-card {
   width: 100%;
@@ -654,6 +703,7 @@ input:focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var
 .path { color: var(--faint); font-size: 12px; word-break: break-all; }
 .time-form { display: grid; grid-template-columns: 1.4fr 0.7fr 0.7fr auto; gap: 8px; margin: 8px 0 12px; }
 
+.nowbar[hidden] { display: none; }
 .nowbar {
   position: fixed;
   left: 16px;
@@ -854,7 +904,13 @@ body.has-now #toast { bottom: 84px; }
   padding: 14px 14px 12px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
-.tile.done { opacity: 0.72; }
+.tile.done {
+  border-color: color-mix(in srgb, var(--lime) 48%, var(--line));
+  background: color-mix(in srgb, var(--lime) 10%, var(--card));
+}
+.tile-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.tile-top h3 { flex: 1; min-width: 0; }
+.done-mark { flex: 0 0 auto; color: var(--lime); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
 .tile h3 { margin: 0 0 4px; font-size: 16px; letter-spacing: -0.02em; }
 .tile .meta { margin-top: 6px; }
 .meter { height: 6px; border-radius: 99px; background: rgba(127, 127, 127, 0.16); overflow: hidden; margin-top: 10px; }
@@ -895,7 +951,8 @@ body.has-now #toast { bottom: 84px; }
 }
 .badge.on { background: color-mix(in srgb, var(--lime) 16%, var(--card)); border-color: color-mix(in srgb, var(--lime) 45%, var(--line)); }
 .badge strong { display: block; margin: 8px 0 4px; }
-.badge.off { opacity: 0.55; }
+.badge.off { background: var(--card); }
+.badge.off strong, .badge.off em { color: var(--muted); }
 .composer { display: flex; flex-direction: column; gap: 8px; }
 .composer .row { display: flex; gap: 8px; }
 .composer .row > * { flex: 1; }
@@ -919,5 +976,5 @@ body.has-now #toast { bottom: 84px; }
   .nowbar { left: calc(248px + 24px); right: 24px; max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  * { transition: none !important; animation: none !important; }
 }

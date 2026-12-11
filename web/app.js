@@ -125,17 +125,12 @@ function themeStats() {
   const thisWeek = secondsBetween(start, next) / 3600;
   const lastWeek = secondsBetween(last, start) / 3600;
   const target = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek)) : 5);
-  const weekIds = new Set(sessions().filter((session) => {
-    if (!session || session.source === "import" || !session.startedAt || (session.seconds || 0) < 60) return false;
-    const when = new Date(session.startedAt);
-    return when >= start && when < next;
-  }).map((session) => session.gameId));
   return {
     hours: totalSeconds() / 3600,
     completed: games().filter((game) => !game.hidden && game.status === "completed").length,
     streak: Math.max(streak(), bestStreak()),
     weekGoal: thisWeek >= target,
-    spread: weekIds.size
+    spread: playedThisWeek(start, next).size
   };
 }
 function themeOpen(theme) {
@@ -148,11 +143,27 @@ function paintThemes() {
   const box = document.getElementById("themes");
   if (!box) return;
   const locked = THEMES.filter((theme) => !themeOpen(theme)).length;
-  box.innerHTML = THEMES.map((theme) => {
-    const open = themeOpen(theme);
-    const title = open ? theme.name : theme.name + " — " + theme.need;
-    return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
-  }).join("");
+  const existing = box.querySelectorAll("[data-theme]");
+  if (existing.length === THEMES.length) {
+    THEMES.forEach((theme, index) => {
+      const button = existing[index];
+      const open = themeOpen(theme);
+      const title = open ? theme.name : theme.name + " — " + theme.need;
+      button.classList.toggle("on", ui.theme === theme.id);
+      button.classList.toggle("locked", !open);
+      button.classList.toggle("fade", !!theme.fade);
+      if (button.title !== title) {
+        button.title = title;
+        button.setAttribute("aria-label", title);
+      }
+    });
+  } else {
+    box.innerHTML = THEMES.map((theme) => {
+      const open = themeOpen(theme);
+      const title = open ? theme.name : theme.name + " — " + theme.need;
+      return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
+    }).join("");
+  }
   box.title = locked ? locked + " themes still locked" : "All themes unlocked";
 }
 let seenUnlocks = null;
@@ -171,10 +182,11 @@ function noteUnlocks() {
 function applyTheme(name) {
   const match = THEMES.find((theme) => theme.id === name);
   const theme = match && themeOpen(match) ? match.id : "ink";
+  const same = ui.theme === theme && document.documentElement.dataset.theme === theme;
   ui.theme = theme;
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("playlog-theme", theme);
-  paintThemes();
+  if (!same) paintThemes();
 }
 applyTheme(localStorage.getItem("playlog-theme") || "ink");
 
@@ -184,7 +196,14 @@ function apply(snap, force) {
   snap.sessions = arr(snap.sessions);
   ui.snap = snap;
   ui.offline = false;
-  if (snap.theme) applyTheme(snap.theme);
+  if (ui.themeHold) {
+    if (snap.theme === ui.themeHold) ui.themeHold = "";
+    paintThemes();
+  } else if (snap.theme && snap.theme !== ui.theme) {
+    applyTheme(snap.theme);
+  } else {
+    paintThemes();
+  }
   noteUnlocks();
   render(!!force);
 }
@@ -196,6 +215,7 @@ async function refresh() {
     if (inflight) return;
     apply(snap);
     setBanner("");
+    finishBoot();
   } catch (_) {
     setBanner("Playlog stopped responding. Keep the Playlog window open.");
   }
@@ -239,8 +259,8 @@ function formatHours(seconds) {
   const hours = total / 3600;
   if (total < 30) return "0m";
   if (total < 3600) return Math.round(total / 60) + "m";
-  if (hours < 10) return (Math.round(hours * 10) / 10).toFixed(1).replace(/\.0$/, "") + "h";
-  return Math.round(hours) + "h";
+  const shown = Math.round(hours * 10) / 10;
+  return shown.toFixed(1).replace(/\.0$/, "") + "h";
 }
 function formatHoursLong(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -370,7 +390,7 @@ function bestStreak() {
   let prev = null;
   days.forEach((time) => {
     if (time === prev) return;
-    run = prev != null && time - prev === 86400000 ? run + 1 : 1;
+    run = prev != null && Math.round((time - prev) / 86400000) === 1 ? run + 1 : 1;
     if (run > best) best = run;
     prev = time;
   });
@@ -553,7 +573,7 @@ function libraryHtml() {
           <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">List</button>
         </div>
         ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
-        ${games().some((game) => !game.cover) ? `<button type="button" class="ghost" data-act="fill-covers">Find missing covers</button>` : ""}
+        <button type="button" class="ghost" data-act="fill-covers">Search for missing covers</button>
       </div>
     </div>
     ${showContinue && recent.length ? `<div class="section-label">Jump back in</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
@@ -745,13 +765,12 @@ function coverPicksHtml(game) {
   if (!ui.coverHits || ui.coverHits.id !== game.id) return "";
   if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam…</p>`;
   const hits = arr(ui.coverHits.matches);
-  if (!hits.length) return `<p class="muted">No Steam art matched that name.</p>`;
+  if (!hits.length) return `<p class="muted">No cover matched. Change the search name and try again.</p>`;
   return `<div class="cover-picks">${hits.map((hit) => `<button type="button" class="cover-pick" data-act="use-cover" data-id="${esc(game.id)}" data-app="${esc(hit.appId)}" data-url="${esc(hit.image)}"><img alt="" src="${esc(hit.image)}" /><span>${esc(hit.name)}</span></button>`).join("")}</div>`;
 }
 
 function settingsHtml() {
   const discord = (ui.snap && ui.snap.discord) || {};
-  const missing = games().filter((game) => !game.cover).length;
   return `<div class="settings">
     <section class="panel">
       <h2>Discord</h2>
@@ -761,8 +780,8 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam by the game's name. An exact name match is saved. Anything uncertain stays blank so you can pick it in the game panel.</p>
-      <button type="button" class="primary" data-act="fill-covers" ${missing ? "" : "disabled"}>${missing ? "Find " + missing + " missing covers" : "Every game has a cover"}</button>
+      <p>Missing art is looked up on Steam. Open a game to search for a different cover if the saved one is wrong.</p>
+      <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
   </div>`;
 }
@@ -798,13 +817,14 @@ function drawerHtml(game) {
       <div class="meta"><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.appId ? `<span>App ${esc(game.appId)}</span>` : ""}</div>
       <button type="button" class="ghost" data-act="close">Close</button>
     </div>
-    ${coverHtml(game.name, game.cover)}
+    <button type="button" class="cover-search" data-act="find-cover" data-id="${esc(game.id)}" title="Search for a new cover">${coverHtml(game.name, game.cover)}</button>
     <div class="actions" style="margin-top:8px">
-      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Find cover</button>
+      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Search for a new cover</button>
       <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">From a file</button>
       <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? "Favorited" : "Favorite"}</button>
       <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? "Unpin" : "Pin"}</button>
     </div>
+    <label class="field"><span>Cover search</span><input id="cover-query" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" /></label>
     ${coverPicksHtml(game)}
     <label class="field"><span>Name</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
     <div class="seg">
@@ -879,7 +899,7 @@ function builtinAchievements() {
     { id: "star", title: "Starred", detail: "Favorite a game", on: list.some((game) => game.favorite) },
     { id: "critic", title: "Critic", detail: "Rate a game", on: list.some((game) => game.rating > 0) },
     { id: "weekgoal", title: "Week cleared", detail: "Hit this week's hour goal", on: themeStats().weekGoal },
-    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: themeStats().spread >= 3 }
+    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: playedThisWeek().size >= 3 }
   ];
 }
 
@@ -979,6 +999,29 @@ function achievementsHtml() {
     </div>`;
 }
 
+function playedThisWeek(start, next) {
+  const from = start || weekStart(0);
+  const until = next || weekStart(1);
+  const visible = new Set(games().filter((game) => game && !game.hidden).map((game) => game.id));
+  const ids = new Set();
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.gameId || !visible.has(session.gameId)) return;
+    const seconds = Number(session.seconds) || 0;
+    if (session.endedAt && seconds < 30) return;
+    if (!session.startedAt) return;
+    const when = new Date(session.startedAt);
+    const end = new Date(when.getTime() + seconds * 1000);
+    if (end > from && when < until) ids.add(session.gameId);
+  });
+  games().forEach((game) => {
+    if (!game || !visible.has(game.id) || !game.lastPlayed) return;
+    const when = new Date(game.lastPlayed);
+    if (when >= from && when < until) ids.add(game.id);
+  });
+  const active = ui.snap && ui.snap.activeGameId;
+  if (active && visible.has(active)) ids.add(active);
+  return ids;
+}
 function weekStart(offset) {
   const now = new Date();
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + (offset || 0) * 7);
@@ -1006,7 +1049,7 @@ function goalCard(title, meta, current, target, gameId) {
   const safe = target > 0 ? target : 1;
   const pct = Math.min(100, Math.max(0, current / safe * 100));
   const done = current >= safe;
-  return `<article class="tile${done ? " done" : ""}"><h3>${esc(title)}</h3><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
+  return `<article class="tile${done ? " done" : ""}"><div class="tile-top"><h3>${esc(title)}</h3>${done ? `<span class="done-mark">Done</span>` : ""}</div><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
 }
 function goalsHtml() {
   const start = weekStart(0);
@@ -1063,10 +1106,17 @@ function missionsHtml() {
   const start = weekStart(0);
   const next = weekStart(1);
   const last = weekStart(-1);
-  const weekSessions = sessions().filter((session) => session && session.source !== "import" && session.startedAt && new Date(session.startedAt) >= start && new Date(session.startedAt) < next && (session.seconds || 0) >= 60);
-  const distinct = new Set(weekSessions.map((session) => session.gameId)).size;
+  const weekIds = playedThisWeek(start, next);
+  const names = [...weekIds].map((id) => gameName(id)).filter(Boolean);
+  const shown = names.slice(0, 3);
+  const extra = names.length - shown.length;
   const cards = [];
-  cards.push(goalCard("Play 2 different games", distinct + " of 2 this week", distinct, 2));
+  cards.push(goalCard(
+    "Play 3 different games",
+    weekIds.size + " of 3 this week" + (shown.length ? " · " + shown.join(", ") + (extra > 0 ? " +" + extra : "") : ""),
+    weekIds.size,
+    3
+  ));
   const focus = trackedGames()
     .filter((game) => game.status === "playing" || game.status === "backlog")
     .slice()
@@ -1256,6 +1306,7 @@ function syncNow() {
   const game = id && gameById(id);
   if (!game) {
     bar.hidden = true;
+    bar.innerHTML = "";
     bar.dataset.id = "";
     document.body.classList.remove("has-now");
     return;
@@ -1300,8 +1351,20 @@ function syncDrawer(force) {
 
 function setView(view) {
   ui.view = view;
+  const page = document.getElementById("view");
+  if (page) {
+    page.classList.remove("view-in");
+    void page.offsetWidth;
+    page.classList.add("view-in");
+  }
   if (view === "add") loadProcesses();
   render(true);
+}
+function finishBoot() {
+  const boot = document.getElementById("boot");
+  if (!boot || boot.classList.contains("hide")) return;
+  boot.classList.add("hide");
+  setTimeout(() => { if (boot.parentNode) boot.remove(); }, 480);
 }
 function closeDrawer() {
   ui.selectedId = null;
@@ -1430,8 +1493,11 @@ async function onClick(event) {
       toast(def && def.need ? def.need : "That theme is still locked");
       return;
     }
+    if (ui.theme === def.id) return;
     applyTheme(def.id);
-    mutate("/api/theme", { method: "POST", body: { theme: ui.theme } });
+    ui.themeHold = def.id;
+    try { await mutate("/api/theme", { method: "POST", body: { theme: ui.theme } }); }
+    finally { if (ui.themeHold === def.id) ui.themeHold = ""; }
     return;
   }
   if (act === "board") {
@@ -1469,10 +1535,14 @@ async function onClick(event) {
   if (act === "find-cover") {
     const game = gameById(id);
     if (!game) return;
+    const typed = document.getElementById("cover-query");
+    const query = (typed && typed.value.trim()) || game.name;
+    ui.coverQueryId = id;
+    ui.coverQuery = query;
     ui.coverHits = { id, matches: [], token: "loading" };
     syncDrawer();
     try {
-      const data = await api("/api/covers/search?q=" + encodeURIComponent(game.name));
+      const data = await api("/api/covers/search?q=" + encodeURIComponent(query));
       if (ui.selectedId !== id) return;
       ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
       syncDrawer();
@@ -1494,7 +1564,7 @@ async function onClick(event) {
   if (act === "fill-covers") {
     toast("Looking up covers…");
     const snap = await mutate("/api/covers/fill", { method: "POST", body: {} });
-    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers added") : "No exact Steam matches. Use Find cover on a game to pick one.");
+    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers saved") : "No covers matched. Open a game and search for a new one.");
     return;
   }
   if (act === "discord-toggle") {
@@ -1502,6 +1572,12 @@ async function onClick(event) {
     const enabled = !discord.enabled;
     const snap = await mutate("/api/discord", { method: "POST", body: { enabled } });
     if (snap) toast(enabled ? "Discord presence on" : "Discord presence off");
+    return;
+  }
+  if (act === "restart-client") {
+    toast("Restarting Playlog");
+    try { await api("/api/restart", { method: "POST", body: {} }); }
+    catch (error) { toast(error.message); }
     return;
   }
   if (act === "show-changes") {
@@ -1519,6 +1595,8 @@ async function onClick(event) {
     ui.achAll = false;
     ui.info = null;
     ui.coverHits = null;
+    ui.coverQuery = "";
+    ui.coverQueryId = "";
     syncDrawer();
     loadGameInfo(id);
     return;
@@ -1549,6 +1627,7 @@ async function onClick(event) {
   if (act === "check-update") {
     const button = target;
     button.disabled = true;
+    toast("Checking for updates");
     try { await checkUpdate(true); }
     finally { button.disabled = false; }
     return;
@@ -1563,6 +1642,7 @@ async function onClick(event) {
     const button = target;
     button.disabled = true;
     button.textContent = "Updating…";
+    await new Promise((resolve) => setTimeout(resolve, 30));
     try {
       await api("/api/update", { method: "POST" });
       document.getElementById("update-title").textContent = "Playlog is updating";
@@ -1811,6 +1891,13 @@ window.addEventListener("keydown", (event) => {
 function noteList(raw) {
   return (Array.isArray(raw) ? raw : (raw ? String(raw).split(/\r?\n/) : [])).map((line) => String(line).trim()).filter(Boolean);
 }
+function placeChanges(pop) {
+  const button = document.querySelector('[data-act="show-changes"]');
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
+  pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
+}
 async function showChanges() {
   const pop = document.getElementById("changes");
   if (!pop) return;
@@ -1818,24 +1905,17 @@ async function showChanges() {
     pop.hidden = true;
     return;
   }
-  let version = document.getElementById("app-version").textContent || "";
-  let notes = [];
+  placeChanges(pop);
+  pop.hidden = false;
   try {
     const info = await api("/api/changes");
-    if (info) {
-      if (info.version) version = info.version;
-      notes = noteList(info.notes);
+    if (!info || pop.hidden) return;
+    if (info.version) document.getElementById("changes-version").textContent = info.version;
+    const notes = noteList(info.notes);
+    if (notes.length) {
+      document.getElementById("changes-notes").innerHTML = notes.map((line) => `<li>${esc(line)}</li>`).join("");
     }
   } catch (_) {}
-  document.getElementById("changes-version").textContent = version;
-  document.getElementById("changes-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
-  const button = document.querySelector('[data-act="show-changes"]');
-  if (button) {
-    const rect = button.getBoundingClientRect();
-    pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
-    pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
-  }
-  pop.hidden = false;
 }
 function paintVersion(info) {
   const el = document.getElementById("app-version");
@@ -1854,7 +1934,11 @@ function showUpdatePrompt(info) {
 async function checkUpdate(force) {
   if (!force && (ui.updateChecked || ui.updateDismissed)) return;
   try {
-    const info = await api("/api/update");
+    let info = await api("/api/update");
+    for (let i = 0; i < 24 && info && info.checking; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      info = await api("/api/update");
+    }
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     paintVersion(info);
@@ -1877,4 +1961,5 @@ window.checkPlaylogUpdate = function () {
 loadUi();
 refresh();
 checkUpdate();
+setTimeout(finishBoot, 1800);
 setInterval(refresh, 4000);

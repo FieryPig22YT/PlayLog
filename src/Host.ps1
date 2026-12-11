@@ -151,6 +151,12 @@ function Start-PlaylogTray {
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
     $openItem = $menu.Items.Add('Open Playlog')
     $openItem.Add_Click({ Open-PlaylogWindow }.GetNewClosure())
+    $restartItem = $menu.Items.Add('Restart Playlog')
+    $restartItem.Add_Click({
+        try {
+            Invoke-RestMethod -Uri 'http://127.0.0.1:48123/api/restart' -Method POST -TimeoutSec 4 | Out-Null
+        } catch {}
+    }.GetNewClosure())
     $bootItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Start with Windows'
     $bootItem.CheckOnClick = $true
     $bootItem.Checked = $wantStartup

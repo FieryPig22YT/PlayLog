@@ -137,11 +137,14 @@ function Update-Tracking {
         if (-not $matched) { continue }
         $runningIds.Add([string]$game.id)
         if ($hasForeground) { $active = $game }
-        elseif (-not $active) { $active = $game }
         if ($whole -gt 0) { Add-RunningTime $game $whole $now }
     }
 
     $changed = Close-OpenSessions $runningIds $now
+    if ($changed) {
+        try { Sync-LauncherPlaytime | Out-Null } catch {}
+        $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
+    }
     if (Update-StalePlaying $runningIds) { $changed = $true }
     if ($whole -gt 0 -and $runningIds.Count -gt 0) { $changed = $true }
     if ($changed) {
@@ -156,6 +159,10 @@ function Update-Tracking {
 function Update-TrackingIfDue {
     if ((Get-Date) -lt $script:NextPoll) { return }
     $script:NextPoll = (Get-Date).AddSeconds(5)
+    if (-not $script:NextPlaytimeSync -or (Get-Date) -ge $script:NextPlaytimeSync) {
+        $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
+        try { Sync-LauncherPlaytime | Out-Null } catch {}
+    }
     try { Update-Tracking } catch {
         Write-Host ("Tracking error: " + $_.Exception.Message)
     }

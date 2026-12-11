@@ -12,12 +12,14 @@ $script:StopServer = $false
 . (Join-Path $script:Root 'src\Server.ps1')
 
 function Initialize-Playlog {
+    param([switch]$Quick)
     Initialize-Native
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
     Load-Catalog
     Initialize-Store (Join-Path $script:Root 'data')
-    Repair-Library
     Close-DanglingSessions
+    if ($Quick) { return }
+    Repair-Library
     try {
         Build-Index
         Link-InstalledGames
@@ -27,7 +29,8 @@ function Initialize-Playlog {
 
 if ($args -contains '-server') {
     try { $Host.UI.RawUI.WindowTitle = 'Playlog' } catch {}
-    Initialize-Playlog
+    if ($args -contains '-quick') { Initialize-Playlog -Quick }
+    else { Initialize-Playlog }
     Start-PlaylogServer -Port 48123 -Silent
     exit
 }
