@@ -251,6 +251,62 @@ function Search-EpicCovers {
     return $list
 }
 
+function Test-CoverTitleMatch {
+    param([string]$Query, [string]$HitName)
+    $needle = Normalize-GameName $Query
+    $hitKey = Normalize-GameName $HitName
+    if (-not $needle -or -not $hitKey) { return $false }
+    if ($hitKey -eq $needle) { return $true }
+
+    $queryTokens = @([regex]::Matches(([string]$Query).ToLowerInvariant(), '[a-z0-9]+') | ForEach-Object { $_.Value })
+    $hitTokens = @([regex]::Matches(([string]$HitName).ToLowerInvariant(), '[a-z0-9]+') | ForEach-Object { $_.Value })
+    if ($queryTokens.Count -eq 0 -or $hitTokens.Count -eq 0) { return $false }
+
+    $ignore = @{
+        'the' = $true; 'a' = $true; 'of' = $true; 'and' = $true
+        'game' = $true; 'edition' = $true; 'goty' = $true; 'definitive' = $true
+        'remastered' = $true; 'remake' = $true; 'deluxe' = $true; 'ultimate' = $true
+        'complete' = $true; 'enhanced' = $true; 'anniversary' = $true; 'video' = $true
+    }
+    $queryCore = @($queryTokens | Where-Object { -not $ignore.ContainsKey($_) })
+    $hitCore = @($hitTokens | Where-Object { -not $ignore.ContainsKey($_) })
+    if ($queryCore.Count -eq 0) { $queryCore = $queryTokens }
+    if ($hitCore.Count -eq 0) { $hitCore = $hitTokens }
+
+    $hitSet = @{}
+    foreach ($token in $hitCore) { $hitSet[$token] = $true }
+    $querySet = @{}
+    foreach ($token in $queryCore) { $querySet[$token] = $true }
+
+    $missing = 0
+    foreach ($token in $queryCore) {
+        if (-not $hitSet.ContainsKey($token)) { $missing++ }
+    }
+    $extra = 0
+    foreach ($token in $hitCore) {
+        if (-not $querySet.ContainsKey($token)) { $extra++ }
+    }
+    # Require the same core tokens. Edition words are already stripped above.
+    if ($missing -eq 0 -and $extra -eq 0) { return $true }
+    return $false
+}
+
+function Add-WebCoverHit {
+    param($List, $Seen, [string]$Name, [string]$Image, [int]$Cap)
+    if (-not $Image) { return }
+    if ($Image.StartsWith('//')) { $Image = 'https:' + $Image }
+    if ($Image -notmatch '^https://') { return }
+    $key = 'web:' + $Image
+    if ($Seen.ContainsKey($key)) { return }
+    $Seen[$key] = $true
+    $List.Add([ordered]@{
+        name = $Name
+        appId = ''
+        image = $Image
+        source = 'web'
+    })
+}
+
 function Search-WebCoverTerm {
     param([string]$Query, $List, $Seen, [int]$TimeoutSec = 8, [int]$Cap = 12)
     $query = $(if ($Query) { $Query.Trim() } else { '' })
@@ -267,22 +323,55 @@ function Search-WebCoverTerm {
         try {
             $response = Invoke-RestMethod -Uri $url -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
         } catch { continue }
+        $pageTitle = $query
+        if ($response.title) { $pageTitle = [string]$response.title }
+        # FiveM redirects to "Grand Theft Auto modding"; do not accept that unrelated screenshot.
+        if (-not (Test-CoverTitleMatch $query $pageTitle) -and -not (Test-CoverTitleMatch $title $pageTitle)) { continue }
         $image = ''
         if ($response.originalimage -and $response.originalimage.source) { $image = [string]$response.originalimage.source }
         elseif ($response.thumbnail -and $response.thumbnail.source) { $image = [string]$response.thumbnail.source }
-        if (-not $image -or $image -notmatch '^https://') { continue }
-        $key = 'web:' + $image
-        if ($Seen.ContainsKey($key)) { continue }
-        $name = $query
-        if ($response.title) { $name = [string]$response.title }
-        $Seen[$key] = $true
-        $List.Add([ordered]@{
-            name = $name
-            appId = ''
-            image = $image
-            source = 'web'
-        })
+        if ($image) { Add-WebCoverHit $List $Seen $pageTitle $image $Cap }
+        if ($List.Count -ge $Cap) { break }
+
+        # Summaries for Fortnite / Minecraft often have no lead image. Use the page media list.
+        try {
+            $mediaUrl = 'https://en.wikipedia.org/api/rest_v1/page/media-list/' + [Uri]::EscapeDataString($pageTitle.Replace(' ', '_'))
+            $media = Invoke-RestMethod -Uri $mediaUrl -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
+            foreach ($item in @($media.items)) {
+                if ($List.Count -ge $Cap) { break }
+                if (-not $item) { continue }
+                $src = ''
+                try { $src = [string](@($item.srcset)[0].src) } catch { $src = '' }
+                if (-not $src) { continue }
+                $fileTitle = [string]$item.title
+                if ($fileTitle -match '(?i)\.(svg)$' -and $src -notmatch '(?i)\.(png|jpg|jpeg|webp)(\?|$)') { continue }
+                if ($src -match '(?i)(icon|flag|commons-logo|wiki\.png|edit-icon)') { continue }
+                Add-WebCoverHit $List $Seen $(if ($fileTitle) { $fileTitle } else { $pageTitle }) $src $Cap
+            }
+        } catch {}
     }
+
+    if ($List.Count -ge $Cap) { return }
+    try {
+        $commons = 'https://commons.wikimedia.org/w/api.php?action=query&list=search&srnamespace=6&srlimit=8&format=json&srsearch=' + [Uri]::EscapeDataString($query + ' logo')
+        $found = Invoke-RestMethod -Uri $commons -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
+        foreach ($hit in @($found.query.search)) {
+            if ($List.Count -ge $Cap) { break }
+            $fileTitle = [string]$hit.title
+            if (-not $fileTitle) { continue }
+            $plain = $fileTitle -replace '^File:', ''
+            if (-not (Test-CoverTitleMatch $query $plain) -and $plain -notmatch [regex]::Escape($query)) { continue }
+            $infoUrl = 'https://commons.wikimedia.org/w/api.php?action=query&prop=imageinfo&iiprop=url|mime&format=json&titles=' + [Uri]::EscapeDataString($fileTitle)
+            $info = Invoke-RestMethod -Uri $infoUrl -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
+            foreach ($page in @($info.query.pages.PSObject.Properties.Value)) {
+                $row = @($page.imageinfo)[0]
+                if (-not $row) { continue }
+                $mime = [string]$row.mime
+                if ($mime -and $mime -notmatch '(?i)image/(png|jpeg|jpg|gif|webp)') { continue }
+                Add-WebCoverHit $List $Seen $plain ([string]$row.url) $Cap
+            }
+        }
+    } catch {}
 }
 
 function Search-WebCovers {
@@ -396,6 +485,11 @@ function Set-RemoteCover {
         if ($saved -match '^https://' -and -not $remoteFallback) { $remoteFallback = $saved }
     }
     if (-not $cached) { $cached = $remoteFallback }
+    if (-not $cached) {
+        foreach ($candidate in $candidates) {
+            if (Test-CoverUrlReachable $candidate) { $cached = $candidate; break }
+        }
+    }
     if (-not $cached) { throw 'That image could not be saved.' }
     $Game.cover = $cached
     if ($AppId -and -not $Game.appId) { $Game.appId = [string]$AppId }
@@ -408,21 +502,61 @@ function Pick-CoverSearchHit {
     if (-not $needle) { return $null }
     $exact = $null
     $fuzzy = $null
-    $first = $null
+    $firstTrusted = $null
     foreach ($hit in @($Hits)) {
         if (-not $hit -or -not $hit.image -or [string]$hit.image -notmatch '^https://') { continue }
-        if (-not $first) { $first = $hit }
-        $hitKey = Normalize-GameName ([string]$hit.name)
+        $source = [string]$hit.source
+        if (-not $firstTrusted -and ($source -eq 'epic' -or $source -eq 'web' -or $source -eq 'alias')) { $firstTrusted = $hit }
+        $hitName = [string]$hit.name
+        $hitKey = Normalize-GameName $hitName
         if (-not $hitKey) { continue }
         if ($hitKey -eq $needle) { $exact = $hit; break }
-        if (-not $fuzzy -and $hitKey.Length -ge 4 -and ($hitKey.Contains($needle) -or $needle.Contains($hitKey))) {
-            $fuzzy = $hit
-        }
+        if (-not $fuzzy -and (Test-CoverTitleMatch $Name $hitName)) { $fuzzy = $hit }
     }
     if ($exact) { return $exact }
     if ($fuzzy) { return $fuzzy }
-    # Epic product pages / StopOnFirst can return one good image with a section slug title.
-    if ($first -and ([string]$first.source -eq 'epic' -or [string]$first.source -eq 'web')) { return $first }
+    # Epic product pages can return one good image with a section slug title.
+    if ($firstTrusted -and ([string]$firstTrusted.source -eq 'epic' -or [string]$firstTrusted.source -eq 'alias')) { return $firstTrusted }
+    return $null
+}
+
+function Get-KnownCoverOverride {
+    param([string]$Name, [string]$AppId, [string]$Platform)
+    $name = $(if ($Name) { $Name.Trim() } else { '' })
+    $appId = $(if ($AppId) { [string]$AppId } else { '' })
+    $key = Normalize-GameName $name
+
+    if ($appId -eq '730' -or $key -eq 'counterstrike2' -or $key -eq 'cs2') {
+        return [ordered]@{ name = 'Counter-Strike 2'; appId = '730'; image = (Get-SteamCoverUrl '730'); source = 'alias' }
+    }
+    if ($appId -eq '218' -or $key -eq 'sourcesdkbase2007' -or $name -match '(?i)source sdk base 2007') {
+        # App 218 has no store art (appdetails success=false, CDN header 404). Half-Life 2 is the SDK's base game.
+        return [ordered]@{ name = 'Source SDK Base 2007'; appId = '218'; image = (Get-SteamPresenceUrl '220'); source = 'alias' }
+    }
+    if ($key -eq 'fivem' -or $name -match '(?i)^fivem\b') {
+        return [ordered]@{
+            name = 'FiveM'
+            appId = ''
+            image = 'https://commons.wikimedia.org/wiki/Special:FilePath/FiveM-Logo.png'
+            source = 'alias'
+        }
+    }
+    if ($key -eq 'fortnite' -or $name -match '(?i)^fortnite') {
+        return [ordered]@{
+            name = 'Fortnite'
+            appId = ''
+            image = 'https://cdn2.unrealengine.com/en-fn-og-42-10-c1sx-egs-launcher-blade-1200x1600-1200x1600-6e74a083a5cd.jpg'
+            source = 'alias'
+        }
+    }
+    if ($key -eq 'minecraft' -or $name -match '(?i)^minecraft$') {
+        return [ordered]@{
+            name = 'Minecraft'
+            appId = ''
+            image = 'https://commons.wikimedia.org/wiki/Special:FilePath/Minecraft_Key-art.png'
+            source = 'alias'
+        }
+    }
     return $null
 }
 
@@ -431,7 +565,10 @@ function Test-GameCoverPresent {
     if (Test-GameCoverReady $Game) { return $true }
     if (-not $Game -or -not $Game.cover) { return $false }
     $cover = [string]$Game.cover
-    return [bool]($cover -match '^https://')
+    if ($cover.StartsWith('/covers/')) { return $false }
+    if ($cover -notmatch '^https://') { return $false }
+    # A stored remote URL only counts when it still returns an image.
+    return (Test-CoverUrlReachable $cover)
 }
 
 function Get-CoverMissKey {
@@ -459,6 +596,19 @@ function Set-CoverMissCached {
     $script:CoverMissCache[$Key] = Get-Date
 }
 
+function Test-GameCoverUsable {
+    param($Game)
+    if (Test-GameCoverReady $Game) { return $true }
+    if (-not $Game -or -not $Game.cover) { return $false }
+    $cover = [string]$Game.cover
+    if ($cover -notmatch '^https://') { return $false }
+    if (-not $script:CoverReachCache) { $script:CoverReachCache = @{} }
+    if ($script:CoverReachCache.ContainsKey($cover)) { return [bool]$script:CoverReachCache[$cover] }
+    $ok = Test-CoverUrlReachable $cover
+    $script:CoverReachCache[$cover] = $ok
+    return $ok
+}
+
 function Fill-MissingCovers {
     param(
         [int]$Limit = 0,
@@ -471,12 +621,18 @@ function Fill-MissingCovers {
     $remaining = 0
     $started = Get-Date
     $pending = New-Object System.Collections.Generic.List[object]
+    if (-not $script:CoverQuickTried) { $script:CoverQuickTried = @{} }
 
     foreach ($game in @($script:Store.games)) {
-        # Local cache or an existing remote URL already counts; avoid re-downloading every Steam header on boot.
-        if (Test-GameCoverPresent $game) { continue }
+        # Local cache is done. Remote URLs still get a cache/repair pass because some stored Steam links 404.
+        if (Test-GameCoverReady $game) { continue }
         $missKey = Get-CoverMissKey $game
-        if (Test-CoverMissCached $missKey) { $skipped++; continue }
+        $cover = ''
+        try { $cover = [string]$game.cover } catch { $cover = '' }
+        $needsRepair = (-not $cover) -or $cover.StartsWith('/covers/') -or ($cover -match '^https://')
+        if (-not $needsRepair) { continue }
+        if ($Quick -and $script:CoverQuickTried.ContainsKey($missKey)) { $skipped++; continue }
+        if ((-not $cover) -and (Test-CoverMissCached $missKey)) { $skipped++; continue }
         [void]$pending.Add($game)
     }
     $remaining = $pending.Count
@@ -486,42 +642,68 @@ function Fill-MissingCovers {
         if ($BudgetMs -gt 0 -and ((Get-Date) - $started).TotalMilliseconds -ge $BudgetMs) { break }
 
         $considered++
-        $remaining--
         $missKey = Get-CoverMissKey $game
+        if ($Quick) { $script:CoverQuickTried[$missKey] = $true }
         $applied = $false
         $appId = ''
         if ($game.appId) { $appId = [string]$game.appId }
-        if ($appId -match '^\d+$') {
-            try {
-                Set-RemoteCover $game (Get-SteamCoverUrl $appId) $appId
-                $applied = $true
-                $filled++
-            } catch { $applied = $false }
-        }
-        if ($applied) { continue }
-
         $platform = ''
         try { $platform = [string]$game.platform } catch { $platform = '' }
+
+        if ($game.cover -and ([string]$game.cover -match '^https://')) {
+            try {
+                $cached = Cache-CoverFile ([string]$game.cover) ([string]$game.id)
+                if ($cached -and $cached.StartsWith('/covers/')) {
+                    $game.cover = $cached
+                    $applied = $true
+                    $filled++
+                }
+            } catch { $applied = $false }
+        }
+
+        if (-not $applied -and $appId -match '^\d+$') {
+            foreach ($steamUrl in @(
+                (Get-SteamCoverUrl $appId),
+                (Get-SteamPresenceUrl $appId),
+                ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg")
+            )) {
+                if (-not $steamUrl) { continue }
+                try {
+                    Set-RemoteCover $game $steamUrl $appId
+                    $applied = $true
+                    $filled++
+                    break
+                } catch { $applied = $false }
+            }
+        }
+
+        if (-not $applied) {
+            $alias = Get-KnownCoverOverride ([string]$game.name) $appId $platform
+            if ($alias -and $alias.image) {
+                try {
+                    $aliasApp = ''
+                    if ($alias.appId) { $aliasApp = [string]$alias.appId }
+                    Set-RemoteCover $game ([string]$alias.image) $aliasApp
+                    $applied = $true
+                    $filled++
+                } catch { $applied = $false }
+            }
+        }
+
+        if ($applied) { continue }
+
         $hits = @()
         try {
+            # Do not StopOnFirst: a Steam miss-hit (FiveM → Five More Minutes) used to hide later sources.
             if ($Quick) {
-                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform -Quick -StopOnFirst)
+                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform -Quick)
             } else {
-                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform -StopOnFirst)
+                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform)
             }
         } catch { $hits = @() }
         $chosen = Pick-CoverSearchHit ([string]$game.name) $hits
-        if (-not $chosen -and ([string]$game.name) -match '(?i)^fortnite') {
-            # Last-resort Epic CDN portrait when store-content parsing still misses.
-            $chosen = [ordered]@{
-                name = 'Fortnite'
-                appId = ''
-                image = 'https://cdn2.unrealengine.com/en-fn-og-42-10-c1sx-egs-launcher-blade-1200x1600-1200x1600-6e74a083a5cd.jpg'
-                source = 'epic'
-            }
-        }
         if (-not $chosen) {
-            # Quick mode skips Wikipedia and short-circuits — do not remember those soft misses for 12h.
+            # Quick mode skips Wikipedia — do not remember those soft misses for 12h.
             if (-not $Quick) { Set-CoverMissCached $missKey }
             $skipped++
             continue
@@ -535,7 +717,23 @@ function Fill-MissingCovers {
             if (-not $Quick) { Set-CoverMissCached $missKey }
             $skipped++
         }
+        try { Start-Sleep -Milliseconds 80 } catch {}
     }
+    $untried = 0
+    $unresolved = 0
+    foreach ($game in @($script:Store.games)) {
+        if (Test-GameCoverUsable $game) { continue }
+        $unresolved++
+        $missKey = Get-CoverMissKey $game
+        if ($Quick) {
+            if (-not $script:CoverQuickTried.ContainsKey($missKey)) { $untried++ }
+        } else {
+            $cover = ''
+            try { $cover = [string]$game.cover } catch { $cover = '' }
+            if ($cover -or -not (Test-CoverMissCached $missKey)) { $untried++ }
+        }
+    }
+    $remaining = $untried
     if ($filled -gt 0) { Save-Store }
-    [ordered]@{ filled = $filled; skipped = $skipped; remaining = $remaining; considered = $considered }
+    [ordered]@{ filled = $filled; skipped = $skipped; remaining = $remaining; unresolved = $unresolved; considered = $considered }
 }

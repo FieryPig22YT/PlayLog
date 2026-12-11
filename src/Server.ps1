@@ -491,9 +491,16 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
+        $script:CoverQuickTried = @{}
         $result = Fill-MissingCovers -Limit 12 -BudgetMs 8000
         try {
-            if ($result -and [int]$result.remaining -gt 0) { $script:NeedsCoverFill = $true }
+            $left = 0
+            if ($result -and $null -ne $result.unresolved) { $left = [int]$result.unresolved }
+            elseif ($result) { $left = [int]$result.remaining }
+            if ($left -gt 0) {
+                $script:NeedsCoverFill = $true
+                $script:CoverFillFullPass = $true
+            }
         } catch {}
         Send-Snapshot $Stream 200 $result
         return

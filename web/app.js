@@ -2082,7 +2082,7 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam. Open a game to search for a different cover if the saved one is wrong.</p>
+      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Open a game to search for a different cover if the saved one is wrong.</p>
       <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
     <section class="panel">

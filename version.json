@@ -1,7 +1,9 @@
 {
-  "version": "1.4.24",
+  "version": "1.4.25",
   "notes": [
-    "A thin loading bar along the bottom of the window shows when refresh, Online, covers, library sync, and other slow actions are still working",
-    "The bar waits a moment before appearing so instant clicks do not flash, and overlapping requests keep it visible until the last one finishes"
+    "Missing covers now keep looking after a dead Steam header, a wrong store hit, or a quick boot pass that skipped Wikipedia",
+    "Fortnite, FiveM, Counter-Strike 2, Source SDK Base 2007, and Minecraft get known fallback art when store search misses",
+    "Cover matching no longer treats FiveM as Five More Minutes or Minecraft as Minecraft Dungeons",
+    "Broken remote cover URLs are repaired instead of being treated as already saved"
   ]
 }

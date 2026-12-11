@@ -66,6 +66,8 @@ function Complete-PlaylogWarmup {
     }
     # Cover fan-out and Epic API sync are stepped in the server loop so polls stay responsive.
     $script:NeedsCoverFill = $true
+    $script:CoverFillFullPass = $false
+    $script:CoverQuickTried = @{}
     $script:NeedsEpicSync = $true
 }
 
@@ -86,12 +88,30 @@ function Step-PlaylogBackgroundWork {
     }
     if ($script:NeedsCoverFill) {
         try {
-            $result = Fill-MissingCovers -Limit 2 -BudgetMs 1200 -Quick
+            $quick = -not [bool]$script:CoverFillFullPass
+            if ($quick) {
+                $result = Fill-MissingCovers -Limit 2 -BudgetMs 1200 -Quick
+            } else {
+                # Full pass includes Wikipedia/Commons after the cheap Steam/Epic/GOG slice.
+                $result = Fill-MissingCovers -Limit 1 -BudgetMs 2500
+            }
             $remaining = 0
+            $unresolved = 0
             try { $remaining = [int]$result.remaining } catch { $remaining = 0 }
-            if ($remaining -le 0) { $script:NeedsCoverFill = $false }
+            try { $unresolved = [int]$result.unresolved } catch { $unresolved = $remaining }
+            if ($unresolved -le 0) {
+                $script:NeedsCoverFill = $false
+                $script:CoverFillFullPass = $false
+            } elseif ($quick -and $remaining -le 0) {
+                # Cheap Steam/Epic/GOG/alias pass finished; Wikipedia/Commons still needed.
+                $script:CoverFillFullPass = $true
+            } elseif (-not $quick -and $remaining -le 0) {
+                $script:NeedsCoverFill = $false
+                $script:CoverFillFullPass = $false
+            }
         } catch {
-            $script:NeedsCoverFill = $false
+            if (-not $script:CoverFillFullPass) { $script:CoverFillFullPass = $true }
+            else { $script:NeedsCoverFill = $false }
         }
     }
 }

@@ -101,8 +101,22 @@ function Get-SteamCoverUrl {
 
 function Get-SteamAppIdFromCoverUrl {
     param([string]$Url)
-    if ($Url -match '/steam/apps/(\d+)/') { return $Matches[1] }
+    if ($Url -match '/(?:steam/apps|apps)/(\d+)/') { return $Matches[1] }
     return ''
+}
+
+function Test-CoverUrlReachable {
+    param([string]$Url)
+    if (-not $Url -or $Url -notmatch '^https://') { return $false }
+    try {
+        $response = Invoke-WebRequest -Uri $Url -TimeoutSec 8 -UseBasicParsing -MaximumRedirection 4
+        $type = ''
+        try { $type = [string]$response.Headers['Content-Type'] } catch { $type = '' }
+        if ($type -and $type -notmatch '(?i)image/(jpeg|jpg|png|gif|webp)') { return $false }
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Test-LegacySteamCoverUrl {
@@ -1486,6 +1500,36 @@ function Get-CoverFileExtension {
     return '.jpg'
 }
 
+function Get-CoverImageExtensionFromFile {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $buf = New-Object byte[] 12
+        $read = $stream.Read($buf, 0, 12)
+    } finally { $stream.Close() }
+    if ($read -ge 3 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xD8) { return '.jpg' }
+    if ($read -ge 4 -and $buf[0] -eq 0x89 -and $buf[1] -eq 0x50 -and $buf[2] -eq 0x4E -and $buf[3] -eq 0x47) { return '.png' }
+    if ($read -ge 3 -and $buf[0] -eq 0x47 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46) { return '.gif' }
+    if ($read -ge 12 -and $buf[0] -eq 0x52 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46 -and $buf[3] -eq 0x46) { return '.webp' }
+    return ''
+}
+
+function Move-CoverFileToDetectedExtension {
+    param([string]$Path, [string]$Id)
+    $actual = Get-CoverImageExtensionFromFile $Path
+    if (-not $actual) { return $Path }
+    $current = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($current -eq $actual) { return $Path }
+    $dir = [System.IO.Path]::GetDirectoryName($Path)
+    $dest = Join-Path $dir ($Id + $actual)
+    if ((Test-Path -LiteralPath $dest) -and ($dest -ne $Path)) {
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    }
+    Move-Item -LiteralPath $Path -Destination $dest -Force
+    return $dest
+}
+
 function Test-CoverImageFile {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
@@ -1527,27 +1571,39 @@ function Cache-CoverFile {
     $urls = New-Object System.Collections.Generic.List[string]
     $urls.Add($Url)
     $appId = Get-SteamAppIdFromCoverUrl $Url
-    if ($appId -and (Test-LegacySteamCoverUrl $Url)) {
+    if ($appId) {
         $info = Get-SteamAppDetails $appId
         if ($info -and $info.cover) {
             $resolved = [string]$info.cover
             if ($resolved -and $resolved -ne $Url -and -not (Test-LegacySteamCoverUrl $resolved)) { $urls.Insert(0, $resolved) }
         }
-        # Also try the CDN header and library capsule when store details are unavailable.
-        $header = Get-SteamCoverUrl $appId
-        if ($header -and -not $urls.Contains($header)) { [void]$urls.Add($header) }
-        $capsule = Get-SteamPresenceUrl $appId
-        if ($capsule -and -not $urls.Contains($capsule)) { [void]$urls.Add($capsule) }
+        # Generic header.jpg 404s for some Steam tools (Source SDK Base 2007 / 218).
+        # Keep trying hashed store art, the library portrait, and the wide capsule.
+        foreach ($extra in @(
+            (Get-SteamCoverUrl $appId),
+            (Get-SteamPresenceUrl $appId),
+            ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg"),
+            ("https://shared.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg")
+        )) {
+            if ($extra -and -not $urls.Contains($extra)) { [void]$urls.Add($extra) }
+        }
     }
     foreach ($candidate in $urls) {
         $ext = Get-CoverFileExtension $candidate
         $destName = ($Id + $ext)
         $dest = Join-Path $dir $destName
-        if (Test-CoverImageFile $dest) { return "/covers/$destName" }
-        if (Save-RemoteCoverFile $candidate $dest) { return "/covers/$destName" }
+        if (Test-CoverImageFile $dest) {
+            $fixed = Move-CoverFileToDetectedExtension $dest $Id
+            return ('/covers/' + [System.IO.Path]::GetFileName($fixed))
+        }
+        if (Save-RemoteCoverFile $candidate $dest) {
+            $fixed = Move-CoverFileToDetectedExtension $dest $Id
+            return ('/covers/' + [System.IO.Path]::GetFileName($fixed))
+        }
     }
-    # Keep a usable remote URL so the UI still shows art when the local download fails.
-    return $Url
+    # A dead Steam/CDN URL must not be stored as a "cover" — the UI then shows a blank tile.
+    if (Test-CoverUrlReachable $Url) { return $Url }
+    return ''
 }
 
 function Import-LocalCover {
@@ -1579,12 +1635,10 @@ function New-GameFromCandidate {
     $id = New-PlaylogId 'g'
     $cover = ''
     $remote = [string]$candidate.cover
-    if ($KeepRemoteCover -and $remote -match '^https://') {
-        # Prefer a local cache, but never drop a working remote cover on download failure.
-        $cover = Cache-CoverFile $remote $id
-        if (-not $cover) { $cover = $remote }
-    } else {
-        $cover = Cache-CoverFile $remote $id
+    $cover = Cache-CoverFile $remote $id
+    if ((-not $cover) -and $KeepRemoteCover -and $remote -match '^https://' -and (Test-CoverUrlReachable $remote)) {
+        # Prefer a local cache, but keep a live remote image when the download itself failed.
+        $cover = $remote
     }
     if (-not $Status) {
         $hasTarget = $candidate.exePath -or $candidate.installDir -or $Item.installed
@@ -1753,6 +1807,10 @@ function Link-InstalledGames {
             }
             if ($match.exeNames -and (@($game.exeNames).Count -eq 0)) {
                 $game.exeNames = @(Convert-StringArray $match.exeNames)
+                $changed = $true
+            }
+            if ($match.cover -and -not $game.cover) {
+                $game.cover = [string]$match.cover
                 $changed = $true
             }
         }
