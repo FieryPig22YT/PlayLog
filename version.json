@@ -1,6 +1,6 @@
 {
-  "version": "1.1.6",
+  "version": "1.1.7",
   "notes": [
-    "Missing Steam covers use the current store image"
+    "Search for missing covers saves the first Steam match on every game without art"
   ]
 }

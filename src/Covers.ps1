@@ -53,18 +53,6 @@ function Search-SteamCovers {
     return $list
 }
 
-function Test-CoverNameMatch {
-    param([string]$Wanted, [string]$Found)
-    $left = Normalize-GameName $Wanted
-    $right = Normalize-GameName $Found
-    if (-not $left -or -not $right) { return $false }
-    if ($left -eq $right) { return $true }
-    if ($left.Length -ge 5 -and $right.StartsWith($left)) { return $true }
-    if ($right.Length -ge 5 -and $left.StartsWith($right)) { return $true }
-    if ($left.Length -ge 6 -and $right.Length -ge 6 -and ($left.Contains($right) -or $right.Contains($left))) { return $true }
-    return $false
-}
-
 function Set-RemoteCover {
     param($Game, [string]$Url, [string]$AppId)
     if (-not $Game) { throw 'Not found' }
@@ -90,11 +78,8 @@ function Set-RemoteCover {
 function Fill-MissingCovers {
     $filled = 0
     $skipped = 0
-    $checked = 0
     foreach ($game in @($script:Store.games)) {
         if ($game.cover) { continue }
-        if ($checked -ge 40) { break }
-        $checked++
         $url = ''
         $appId = ''
         if ($game.appId) { $appId = [string]$game.appId }
@@ -110,17 +95,12 @@ function Fill-MissingCovers {
             }
         }
         if (-not $url) {
-            try {
-                $hits = Search-SteamCovers ([string]$game.name)
-            } catch { $hits = $null }
-            if ($hits) {
-                foreach ($hit in $hits) {
-                    if (Test-CoverNameMatch ([string]$game.name) ([string]$hit.name)) {
-                        $url = [string]$hit.image
-                        $appId = [string]$hit.appId
-                        break
-                    }
-                }
+            $hits = @()
+            try { $hits = @(Search-SteamCovers ([string]$game.name)) } catch { $hits = @() }
+            $hit = $hits | Select-Object -First 1
+            if ($hit -and $hit.image) {
+                $url = [string]$hit.image
+                if ($hit.appId) { $appId = [string]$hit.appId }
             }
         }
         if (-not $url) { $skipped++; continue }
