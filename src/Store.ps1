@@ -107,7 +107,7 @@ function Convert-RawStore {
         }
     }
     if ($Raw.settings -and $Raw.settings.theme) { $store.settings.theme = [string]$Raw.settings.theme }
-    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel')) {
+    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel', 'libraryPushRevision', 'stats')) {
         if ($Raw.settings -and $Raw.settings.PSObject.Properties[$key]) {
             Set-NoteProperty $store.settings $key $Raw.settings.$key
         }
@@ -125,30 +125,77 @@ function Convert-RawStore {
     return $store
 }
 
-function Load-Store {
+function Read-StoreFileText {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
     $utf8 = New-Object System.Text.UTF8Encoding $false
+    try {
+        $text = [System.IO.File]::ReadAllText($Path, $utf8)
+        if ($text -and $text.Trim().Length -gt 0) { return $text }
+    } catch {}
+    return $null
+}
+
+function Convert-StoreText {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    try {
+        $raw = $Text | ConvertFrom-Json
+        if ($null -eq $raw) { return $null }
+        return $raw
+    } catch {
+        return $null
+    }
+}
+
+function Move-CorruptStoreFile {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $dest = $Path + '.corrupt-' + $stamp
+    try { Move-Item -LiteralPath $Path -Destination $dest -Force } catch {}
+}
+
+function Load-Store {
     $path = $script:StorePath
     $bak = $path + '.bak'
-    $rawText = $null
-    if (Test-Path -LiteralPath $path) {
-        try { $rawText = [System.IO.File]::ReadAllText($path, $utf8) } catch { $rawText = $null }
+    $good = $path + '.good'
+    $candidates = @($path, $bak, $good)
+    $loaded = $null
+    $loadedFrom = $null
+    foreach ($candidate in $candidates) {
+        $text = Read-StoreFileText $candidate
+        if (-not $text) { continue }
+        $raw = Convert-StoreText $text
+        if ($null -eq $raw) { continue }
+        $loaded = $raw
+        $loadedFrom = $candidate
+        break
     }
-    if (-not $rawText -and (Test-Path -LiteralPath $bak)) {
-        try { $rawText = [System.IO.File]::ReadAllText($bak, $utf8) } catch { $rawText = $null }
-    }
-    if (-not $rawText) {
+    if ($null -eq $loaded) {
+        # Do not Save-Store over a corrupt file: File.Replace would copy the bad JSON onto .bak
+        # and wipe the last good backup. Quarantine unreadable copies and start empty only
+        # when nothing recoverable remains.
+        foreach ($candidate in $candidates) {
+            if ((Test-Path -LiteralPath $candidate) -and -not (Convert-StoreText (Read-StoreFileText $candidate))) {
+                Move-CorruptStoreFile $candidate
+            }
+        }
         $script:Store = New-EmptyStore
         Ensure-TrackerLists
-        Save-Store
+        if (-not (Test-Path -LiteralPath $path)) { Save-Store }
         return
     }
     try {
-        $script:Store = Convert-RawStore ($rawText | ConvertFrom-Json)
+        $script:Store = Convert-RawStore $loaded
         Ensure-TrackerLists
+        if ($loadedFrom -and $loadedFrom -ne $path) {
+            # Restore the recovered copy as the live library without touching a still-good .bak/.good.
+            Save-Store
+        }
     } catch {
         $script:Store = New-EmptyStore
         Ensure-TrackerLists
-        Save-Store
     }
 }
 
@@ -164,7 +211,9 @@ function Write-StoreDisk {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
+    try { Update-PlayStats } catch {}
     $json = $script:Store | ConvertTo-Json -Depth 12
+    if (-not $json -or $json.Trim().Length -lt 2) { return }
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $tmp = $script:StorePath + '.tmp'
     [System.IO.File]::WriteAllText($tmp, $json, $utf8)
@@ -173,6 +222,9 @@ function Write-StoreDisk {
     } else {
         [System.IO.File]::Move($tmp, $script:StorePath)
     }
+    try {
+        Copy-Item -LiteralPath $script:StorePath -Destination ($script:StorePath + '.good') -Force
+    } catch {}
     $script:StoreDirty = $false
     $script:StoreSaveDue = $null
 }
@@ -537,6 +589,146 @@ function Format-Session {
     return $row
 }
 
+function Get-PlaylogDayKey {
+    param([datetime]$When)
+    return ([string]$When.Year + '-' + [string]$When.Month + '-' + [string]$When.Day)
+}
+
+function Get-SessionOverlapSeconds {
+    param($Session, [datetime]$Start, [datetime]$End)
+    if (-not $Session -or [string]$Session.source -eq 'import' -or -not $Session.startedAt) { return 0 }
+    try {
+        $began = [datetime]::Parse([string]$Session.startedAt)
+    } catch {
+        return 0
+    }
+    $sec = 0
+    try { $sec = [Math]::Max(0, [int]$Session.seconds) } catch { $sec = 0 }
+    $finished = $began.AddSeconds($sec)
+    $overlapStart = $began
+    if ($Start -gt $overlapStart) { $overlapStart = $Start }
+    $overlapEnd = $finished
+    if ($End -lt $overlapEnd) { $overlapEnd = $End }
+    $span = ($overlapEnd - $overlapStart).TotalSeconds
+    if ($span -gt 0) { return [int][Math]::Floor($span) }
+    return 0
+}
+
+function Get-PlayStats {
+    $now = Get-Date
+    $todayStart = $now.Date
+    $todayEnd = $todayStart.AddDays(1)
+    $weekStart = $todayStart.AddDays(-6)
+    $dayTotals = @{}
+    $played = New-Object 'System.Collections.Generic.HashSet[string]'
+    $todaySeconds = 0
+    $weekSeconds = 0
+    $totalSeconds = 0
+    foreach ($game in @($script:Store.games)) {
+        if (-not $game -or $game.hidden) { continue }
+        try { $totalSeconds += [Math]::Max(0, [int]$game.playtimeSeconds) } catch {}
+    }
+    $horizon = $todayStart.AddDays(-399)
+    foreach ($session in @($script:Store.sessions)) {
+        if (-not $session -or [string]$session.source -eq 'import' -or -not $session.startedAt) { continue }
+        try { $began = [datetime]::Parse([string]$session.startedAt) } catch { continue }
+        $sec = 0
+        try { $sec = [Math]::Max(0, [int]$session.seconds) } catch { $sec = 0 }
+        if ($sec -le 0) { continue }
+        $finished = $began.AddSeconds($sec)
+        $cursor = $began.Date
+        if ($cursor -lt $horizon) { $cursor = $horizon }
+        $lastDay = $finished.Date
+        if ($finished -eq $lastDay -and $sec -gt 0) { $lastDay = $lastDay.AddDays(-1) }
+        while ($cursor -le $lastDay -and $cursor -le $todayStart) {
+            $overlap = Get-SessionOverlapSeconds $session $cursor $cursor.AddDays(1)
+            if ($overlap -gt 0) {
+                $key = Get-PlaylogDayKey $cursor
+                $prev = 0
+                if ($dayTotals.ContainsKey($key)) { $prev = [int]$dayTotals[$key] }
+                $dayTotals[$key] = $prev + $overlap
+            }
+            $cursor = $cursor.AddDays(1)
+        }
+    }
+    $days = [ordered]@{}
+    for ($i = 0; $i -lt 400; $i++) {
+        $day = $todayStart.AddDays(-$i)
+        $key = Get-PlaylogDayKey $day
+        $sum = 0
+        if ($dayTotals.ContainsKey($key)) { $sum = [int]$dayTotals[$key] }
+        if ($sum -gt 0) { $days[$key] = $sum }
+        if ($i -eq 0) { $todaySeconds = $sum }
+        if ($day -ge $weekStart) { $weekSeconds += $sum }
+    }
+    foreach ($session in @($script:Store.sessions)) {
+        if (-not $session -or [string]$session.source -eq 'import' -or -not $session.startedAt) { continue }
+        $sec = 0
+        try { $sec = [int]$session.seconds } catch { $sec = 0 }
+        if ($sec -lt 60) { continue }
+        try {
+            $when = [datetime]::Parse([string]$session.startedAt)
+            [void]$played.Add((Get-PlaylogDayKey $when.Date))
+        } catch {}
+    }
+    $streak = 0
+    $cursor = $todayStart
+    if (-not $played.Contains((Get-PlaylogDayKey $cursor))) { $cursor = $cursor.AddDays(-1) }
+    while ($played.Contains((Get-PlaylogDayKey $cursor))) {
+        $streak++
+        $cursor = $cursor.AddDays(-1)
+    }
+    $best = 0
+    $run = 0
+    $prev = $null
+    $orderedDays = @($played | ForEach-Object {
+        try { [datetime]::ParseExact($_, 'yyyy-M-d', [cultureinfo]::InvariantCulture) } catch { $null }
+    } | Where-Object { $_ } | Sort-Object)
+    foreach ($day in $orderedDays) {
+        if ($null -eq $prev) {
+            $run = 1
+        } elseif (($day - $prev).TotalDays -eq 1) {
+            $run++
+        } else {
+            $run = 1
+        }
+        if ($run -gt $best) { $best = $run }
+        $prev = $day
+    }
+    $savedBest = 0
+    try {
+        if ($script:Store.settings.PSObject.Properties['stats'] -and $script:Store.settings.stats) {
+            $savedBest = [int]$script:Store.settings.stats.bestStreak
+        }
+    } catch { $savedBest = 0 }
+    if ($savedBest -gt $best) { $best = $savedBest }
+    return [ordered]@{
+        dayKey = (Get-PlaylogDayKey $todayStart)
+        todaySeconds = [int]$todaySeconds
+        weekSeconds = [int]$weekSeconds
+        totalSeconds = [int]$totalSeconds
+        streak = [int]$streak
+        bestStreak = [int]$best
+        sessionCount = @($script:Store.sessions).Count
+        days = $days
+        updatedAt = $now.ToString('o')
+    }
+}
+
+function Update-PlayStats {
+    Ensure-TrackerLists
+    $stats = Get-PlayStats
+    Set-NoteProperty $script:Store.settings 'stats' $stats
+    return $stats
+}
+
+function Set-LibraryPushRevision {
+    param([string]$Revision)
+    if (-not $Revision) { return }
+    Ensure-TrackerLists
+    Set-NoteProperty $script:Store.settings 'libraryPushRevision' ([string]$Revision)
+}
+
 function Get-SnapshotObject {
     $games = New-Object System.Collections.Generic.List[object]
     foreach ($game in @($script:Store.games)) { $games.Add((Format-Game $game)) }
@@ -544,6 +736,14 @@ function Get-SnapshotObject {
     foreach ($session in @($script:Store.sessions)) { $sessions.Add((Format-Session $session)) }
     $active = $null
     if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
+    $stats = $null
+    try { $stats = Get-PlayStats } catch { $stats = $null }
+    $pushRev = ''
+    try {
+        if ($script:Store.settings.PSObject.Properties['libraryPushRevision'] -and $script:Store.settings.libraryPushRevision) {
+            $pushRev = [string]$script:Store.settings.libraryPushRevision
+        }
+    } catch { $pushRev = '' }
     [ordered]@{
         games = $games
         sessions = $sessions
@@ -551,6 +751,8 @@ function Get-SnapshotObject {
         serverTime = (Get-Date).ToString('o')
         theme = $(if ($script:Store.settings.theme) { [string]$script:Store.settings.theme } else { 'ink' })
         trackers = (Get-TrackerSnapshot)
+        stats = $stats
+        libraryPushRevision = $pushRev
         discord = (Get-DiscordConfig)
     }
 }

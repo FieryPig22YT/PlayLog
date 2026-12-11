@@ -61,7 +61,9 @@ const ui = {
     libraryConflictToasted: false,
     libraryAutosyncStatus: "",
     libraryAutosyncError: "",
-    libraryPushRevision: null
+    libraryPushRevision: null,
+    libraryRestorePending: false,
+    libraryRestoreInFlight: false
   },
   theme: "ink",
   themeHold: "",
@@ -645,12 +647,9 @@ function applyOnlineBundle(data) {
   if (data.live !== undefined) ui.online.live = arr(data.live);
   if (data.sync !== undefined) {
     ui.online.sync = data.sync || null;
-    if (
-      ui.online.libraryPushRevision == null &&
-      data.sync &&
-      data.sync.libraryRevision != null
-    ) {
-      ui.online.libraryPushRevision = String(data.sync.libraryRevision);
+    if (ui.online.libraryPushRevision == null) {
+      const localRev = snapshotLibraryPushRevision();
+      if (localRev) ui.online.libraryPushRevision = localRev;
     }
   }
   cacheOnlineState();
@@ -802,6 +801,7 @@ async function refreshOnline(force, opts) {
     if (tab === "ranks") scheduleRanksPrefetch();
     syncLiveActivity(!!force);
     ensureLibraryAutosyncLoop();
+    await maybeRestoreCloudLibrary();
     if (tab === "account" || force) scheduleLibraryAutosync("online-ready");
     if (onlineRefreshQueued) {
       const next = onlineRefreshQueued;
@@ -904,15 +904,40 @@ function sanitizeGameForCloud(game) {
   };
 }
 
-function sanitizeSettingsForCloud(settings) {
+function sanitizeStatsForCloud(stats) {
+  if (!stats || typeof stats !== "object") return null;
+  const days = {};
+  const srcDays = stats.days && typeof stats.days === "object" ? stats.days : {};
+  Object.keys(srcDays).slice(0, 400).forEach((key) => {
+    days[String(key).slice(0, 16)] = Math.max(0, Math.floor(Number(srcDays[key]) || 0));
+  });
+  return {
+    dayKey: String(stats.dayKey || "").slice(0, 16),
+    todaySeconds: Math.max(0, Math.floor(Number(stats.todaySeconds) || 0)),
+    weekSeconds: Math.max(0, Math.floor(Number(stats.weekSeconds) || 0)),
+    totalSeconds: Math.max(0, Math.floor(Number(stats.totalSeconds) || 0)),
+    streak: Math.max(0, Math.floor(Number(stats.streak) || 0)),
+    bestStreak: Math.max(0, Math.floor(Number(stats.bestStreak) || 0)),
+    sessionCount: Math.max(0, Math.floor(Number(stats.sessionCount) || 0)),
+    days,
+    updatedAt: stats.updatedAt ? String(stats.updatedAt).slice(0, 64) : null
+  };
+}
+
+function sanitizeSettingsForCloud(settings, snap) {
   const src = settings || {};
+  const trackers = (snap && snap.trackers) || {};
   const out = {
-    theme: String(src.theme || "ink").slice(0, 32),
+    theme: String(src.theme || (snap && snap.theme) || "ink").slice(0, 32),
     ignored: arr(src.ignored).map((name) => String(name).toLowerCase()).filter(Boolean).slice(0, 500)
   };
   ["goals", "missions", "achievements", "records", "counters", "dismissed"].forEach((key) => {
-    out[key] = arr(src[key]).slice(0, 500);
+    const fromSettings = arr(src[key]);
+    const fromTrackers = arr(trackers[key]);
+    out[key] = (fromSettings.length ? fromSettings : fromTrackers).slice(0, 500);
   });
+  const stats = sanitizeStatsForCloud(src.stats || (snap && snap.stats));
+  if (stats) out.stats = stats;
   return out;
 }
 
@@ -935,7 +960,8 @@ async function buildLibraryCloudPayload() {
         achievements: ((ui.snap && ui.snap.trackers) || {}).achievements || [],
         records: ((ui.snap && ui.snap.trackers) || {}).records || [],
         counters: ((ui.snap && ui.snap.trackers) || {}).counters || [],
-        dismissed: ((ui.snap && ui.snap.trackers) || {}).dismissed || []
+        dismissed: ((ui.snap && ui.snap.trackers) || {}).dismissed || [],
+        stats: (ui.snap && ui.snap.stats) || null
       }
     };
   }
@@ -970,7 +996,7 @@ async function buildLibraryCloudPayload() {
     version: 1,
     games: cloudGames.slice(0, 2000),
     sessions: cloudSessions.slice(0, 20000),
-    settings: sanitizeSettingsForCloud(raw.settings)
+    settings: sanitizeSettingsForCloud(raw.settings, ui.snap)
   };
 }
 
@@ -1083,6 +1109,7 @@ async function runLibraryAutosync(reason) {
   if (!libraryAutosyncEnabled()) return null;
   if (ui.online.libraryAutosyncPaused) return null;
   if (ui.online.libraryAutosyncConflict) return null;
+  if (ui.online.libraryRestorePending) return null;
   if (ui.online.libraryAutosyncInFlight || ui.onlineBusy) {
     scheduleLibraryAutosync("retry");
     return null;
@@ -1139,6 +1166,88 @@ function markLibrarySyncedLocally(syncMeta) {
   ui.online.libraryAutosyncError = "";
   if (syncMeta && syncMeta.libraryRevision != null) {
     ui.online.libraryPushRevision = String(syncMeta.libraryRevision);
+    persistLibraryPushRevision(ui.online.libraryPushRevision);
+  }
+}
+
+function snapshotLibraryPushRevision() {
+  if (!ui.snap) return "";
+  if (ui.snap.libraryPushRevision) return String(ui.snap.libraryPushRevision);
+  return "";
+}
+
+async function persistLibraryPushRevision(revision) {
+  if (!revision) return;
+  try {
+    const snap = await api("/api/library/sync-revision", {
+      method: "POST",
+      body: { libraryPushRevision: String(revision) },
+      quiet: true
+    });
+    if (snap && snap.games) apply(snap, false);
+    else if (ui.snap) ui.snap.libraryPushRevision = String(revision);
+  } catch (_) {
+    if (ui.snap) ui.snap.libraryPushRevision = String(revision);
+  }
+}
+
+function localLooksUnrestored() {
+  const tracked = sessions().filter((session) => session && session.source !== "import" && (Number(session.seconds) || 0) > 0);
+  const board = trackers();
+  const boardCount = ["goals", "missions", "achievements", "records", "counters"]
+    .reduce((sum, key) => sum + arr(board[key]).length, 0);
+  return tracked.length === 0 && boardCount === 0;
+}
+
+function cloudLooksRicherThanLocal() {
+  const sync = ui.online.sync || {};
+  const cloudSessions = Math.max(0, Math.floor(Number(sync.sessionCount) || 0));
+  const localSessions = sessions().length;
+  if (cloudSessions > localSessions + 2) return true;
+  const cloudHas = !!(sync.hasLibrary || (Number(sync.gameCount) || 0) > 0 || cloudSessions > 0);
+  return cloudHas && localLooksUnrestored();
+}
+
+async function maybeRestoreCloudLibrary() {
+  if (!libraryAutosyncEnabled()) return false;
+  if (ui.online.libraryRestoreInFlight) return false;
+  const localRev = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision || "");
+  if (localRev) {
+    ui.online.libraryPushRevision = localRev;
+    ui.online.libraryRestorePending = false;
+    return false;
+  }
+  const sync = ui.online.sync;
+  if (!sync) return false;
+  const cloudHas = !!(sync.hasLibrary || (Number(sync.gameCount) || 0) > 0 || (Number(sync.sessionCount) || 0) > 0);
+  if (!cloudHas) {
+    ui.online.libraryRestorePending = false;
+    return false;
+  }
+  if (!cloudLooksRicherThanLocal()) {
+    // Existing install after this update: keep the local library and remember the cloud revision.
+    if (sync.libraryRevision != null) {
+      ui.online.libraryPushRevision = String(sync.libraryRevision);
+      await persistLibraryPushRevision(ui.online.libraryPushRevision);
+    }
+    ui.online.libraryRestorePending = false;
+    return false;
+  }
+  ui.online.libraryRestoreInFlight = true;
+  ui.online.libraryRestorePending = true;
+  ui.online.libraryAutosyncPaused = true;
+  try {
+    await pullLibraryOnline();
+    toast("Restored library, records, and playtime from Online");
+    return true;
+  } catch (error) {
+    ui.online.libraryAutosyncConflict = true;
+    ui.online.libraryAutosyncError = (error && error.message) || "Could not restore cloud library";
+    return false;
+  } finally {
+    ui.online.libraryRestoreInFlight = false;
+    ui.online.libraryRestorePending = false;
+    ui.online.libraryAutosyncPaused = false;
   }
 }
 
@@ -1146,9 +1255,10 @@ function libraryBaseRevision() {
   if (ui.online.libraryPushRevision != null && ui.online.libraryPushRevision !== "") {
     return String(ui.online.libraryPushRevision);
   }
-  if (ui.online.sync && ui.online.sync.libraryRevision != null) {
-    return String(ui.online.sync.libraryRevision);
-  }
+  const localRev = snapshotLibraryPushRevision();
+  if (localRev) return localRev;
+  // Never adopt the server revision for a first PUT on a fresh install — that
+  // would overwrite the cloud copy with an empty/local-only library.
   return "0";
 }
 
@@ -1340,6 +1450,9 @@ function apply(snap, force) {
   const cloudFp = cloudLibraryFingerprint(snap);
   const cloudChanged = !!(cloudFp && cloudFp !== ui.online.libraryCloudFp);
   ui.snap = snap;
+  if (snap.libraryPushRevision && ui.online.libraryPushRevision == null) {
+    ui.online.libraryPushRevision = String(snap.libraryPushRevision);
+  }
   ui.liveAnchorAt = Date.now();
   rebuildGameIndex();
   ui.offline = false;
@@ -1515,6 +1628,15 @@ function last7() {
   for (let i = 6; i >= 0; i -= 1) days.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
   return days;
 }
+function savedStats() {
+  return (ui.snap && ui.snap.stats) || null;
+}
+function statsSessionsIncomplete() {
+  const stats = savedStats();
+  if (!stats) return false;
+  const saved = Math.max(0, Math.floor(Number(stats.sessionCount) || 0));
+  return saved > 0 && sessions().length < saved;
+}
 function secondsOnDay(day) {
   const start = day.getTime();
   const end = start + 86400000;
@@ -1526,10 +1648,22 @@ function secondsOnDay(day) {
     const overlap = Math.min(finished, end) - Math.max(began, start);
     if (overlap > 0) total += overlap / 1000;
   });
+  const stats = savedStats();
+  const key = dayKey(day);
+  if (statsSessionsIncomplete() && stats && stats.days && stats.days[key] != null) {
+    total = Math.max(total, Math.max(0, Number(stats.days[key]) || 0));
+  } else if (stats && stats.dayKey === key && Number(stats.todaySeconds) > total && statsSessionsIncomplete()) {
+    total = Number(stats.todaySeconds) || total;
+  }
   return total;
 }
 function weekSeconds() {
-  return last7().reduce((sum, day) => sum + secondsOnDay(day), 0);
+  const live = last7().reduce((sum, day) => sum + secondsOnDay(day), 0);
+  const stats = savedStats();
+  if (statsSessionsIncomplete() && stats && stats.dayKey === dayKey(new Date())) {
+    return Math.max(live, Math.max(0, Number(stats.weekSeconds) || 0));
+  }
+  return live;
 }
 function streak() {
   const played = new Set();
@@ -1545,10 +1679,23 @@ function streak() {
     count += 1;
     cursor.setDate(cursor.getDate() - 1);
   }
+  const stats = savedStats();
+  if (statsSessionsIncomplete() && stats) {
+    const today = dayKey(new Date());
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = dayKey(yesterdayDate);
+    if (stats.dayKey === today || stats.dayKey === yesterday) {
+      count = Math.max(count, Math.max(0, Math.floor(Number(stats.streak) || 0)));
+    }
+  }
   return count;
 }
 function totalSeconds() {
-  return games().filter((game) => !game.hidden).reduce((sum, game) => sum + (game.playtimeSeconds || 0), 0);
+  const live = games().filter((game) => !game.hidden).reduce((sum, game) => sum + (game.playtimeSeconds || 0), 0);
+  const stats = savedStats();
+  if (statsSessionsIncomplete() && stats) return Math.max(live, Math.max(0, Number(stats.totalSeconds) || 0));
+  return live;
 }
 function openSession(id) {
   return sessions().find((session) => session.gameId === id && session.source === "auto" && !session.endedAt) || null;
@@ -1644,6 +1791,10 @@ function bestStreak() {
     if (run > best) best = run;
     prev = time;
   });
+  const stats = savedStats();
+  if (statsSessionsIncomplete() && stats) {
+    best = Math.max(best, Math.max(0, Math.floor(Number(stats.bestStreak) || 0)));
+  }
   return best;
 }
 function trackers() {

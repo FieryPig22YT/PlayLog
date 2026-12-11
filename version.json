@@ -1,9 +1,9 @@
 {
-  "version": "1.4.25",
+  "version": "1.4.26",
   "notes": [
-    "Missing covers now keep looking after a dead Steam header, a wrong store hit, or a quick boot pass that skipped Wikipedia",
-    "Fortnite, FiveM, Counter-Strike 2, Source SDK Base 2007, and Minecraft get known fallback art when store search misses",
-    "Cover matching no longer treats FiveM as Five More Minutes or Minecraft as Minecraft Dungeons",
-    "Broken remote cover URLs are repaired instead of being treated as already saved"
+    "Records, achievements, goals, missions, counters, lifetime hours, today and this-week playtime, and day streak now save with the library and survive restart and in-app updates",
+    "Signed-in Online libraries restore those board items and playtime stats after a reinstall instead of letting a fresh local library overwrite the cloud copy",
+    "A damaged library.json falls back to the last good backup instead of wiping games, sessions, and board items",
+    "Cloud snapshots keep session seed time and a compact stats block so today, week, streak, and lifetime hours can come back with the library"
   ]
 }

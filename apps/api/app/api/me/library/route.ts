@@ -237,7 +237,7 @@ export async function PUT(request: Request) {
         gameCount: snapshot.games.length,
         sessionCount: snapshot.sessions.length,
         schemaVersion: 1,
-        hasLibrary: snapshot.games.length > 0,
+        hasLibrary: snapshot.games.length > 0 || snapshot.sessions.length > 0,
         updatedAt: now,
       }),
       playtimeUpserted,

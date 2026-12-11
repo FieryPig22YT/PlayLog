@@ -17,6 +17,7 @@ const SETTINGS_ALLOW = new Set([
   "records",
   "counters",
   "dismissed",
+  "stats",
 ]);
 
 function asString(value: unknown, max = 500) {
@@ -106,13 +107,43 @@ function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>) 
   if (!id || !gameId || !knownGames.has(gameId)) return null;
   const startedAt = asString(raw.startedAt, 64);
   if (!startedAt) return null;
-  return {
+  const seconds = asInt(raw.seconds, 0, 1_000_000_000);
+  const row: Record<string, unknown> = {
     id,
     gameId,
     startedAt,
     endedAt: asString(raw.endedAt, 64) || null,
-    seconds: asInt(raw.seconds, 0, 1_000_000_000),
+    seconds,
     source: asString(raw.source, 32) || "manual",
+  };
+  const seed = asInt(raw.seedSeconds, 0, seconds);
+  if (seed > 0) row.seedSeconds = seed;
+  return row;
+}
+
+function sanitizeStats(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const daysIn =
+    src.days && typeof src.days === "object" && !Array.isArray(src.days)
+      ? (src.days as Record<string, unknown>)
+      : {};
+  const days: Record<string, number> = {};
+  for (const key of Object.keys(daysIn).slice(0, 400)) {
+    const stamp = asString(key, 16).trim();
+    if (!stamp) continue;
+    days[stamp] = asInt(daysIn[key], 0, 1_000_000_000);
+  }
+  return {
+    dayKey: asString(src.dayKey, 16),
+    todaySeconds: asInt(src.todaySeconds, 0, 1_000_000_000),
+    weekSeconds: asInt(src.weekSeconds, 0, 1_000_000_000),
+    totalSeconds: asInt(src.totalSeconds, 0, 1_000_000_000),
+    streak: asInt(src.streak, 0, 100000),
+    bestStreak: asInt(src.bestStreak, 0, 100000),
+    sessionCount: asInt(src.sessionCount, 0, MAX_SESSIONS),
+    days,
+    updatedAt: asString(src.updatedAt, 64) || null,
   };
 }
 
@@ -129,6 +160,11 @@ function sanitizeSettings(raw: unknown) {
     }
     if (key === "ignored") {
       out.ignored = asTags(value).map((name) => name.toLowerCase()).slice(0, 500);
+      continue;
+    }
+    if (key === "stats") {
+      const stats = sanitizeStats(value);
+      if (stats) out.stats = stats;
       continue;
     }
     if (Array.isArray(value)) {

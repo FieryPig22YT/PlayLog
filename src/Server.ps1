@@ -538,6 +538,18 @@ function Invoke-Route {
         Send-Json $Stream 200 @{ ok = $true }
         return
     }
+    if ($method -eq 'POST' -and $path -eq '/api/library/sync-revision') {
+        $revision = ''
+        if ($Request.Body -and $Request.Body.libraryPushRevision) {
+            $revision = [string]$Request.Body.libraryPushRevision
+        }
+        if ($revision) {
+            Set-LibraryPushRevision $revision
+            Save-Store
+        }
+        Send-Json $Stream 200 @{ ok = $true; libraryPushRevision = $revision }
+        return
+    }
     if ($method -eq 'POST' -and $path -eq '/api/startup') {
         $enabled = $true
         if ($Request.Body -and $null -ne $Request.Body.enabled) { $enabled = [bool]$Request.Body.enabled }
@@ -781,6 +793,9 @@ function Apply-CloudSettings {
         }
         Set-NoteProperty $script:Store.settings $key $bucket
     }
+    if ($RemoteSettings.PSObject.Properties['stats'] -and $RemoteSettings.stats) {
+        Set-NoteProperty $script:Store.settings 'stats' $RemoteSettings.stats
+    }
 }
 
 function Restore-Backup {
@@ -900,7 +915,18 @@ function Restore-Backup {
 
     $ids = @{}
     foreach ($game in @($script:Store.games)) { $ids[[string]$game.id] = $true }
-    foreach ($id in @($ids.Keys)) { Update-GameTotals $id }
+    foreach ($id in @($ids.Keys)) {
+        $game = Find-Game $id
+        $kept = 0
+        try { if ($game -and $game.playtimeSeconds) { $kept = [int]$game.playtimeSeconds } } catch { $kept = 0 }
+        Update-GameTotals $id
+        $game = Find-Game $id
+        if ($game -and $kept -gt [int]$game.playtimeSeconds) {
+            # Sessions can be missing after a partial restore; never drop stored lifetime hours.
+            Set-NoteProperty $game 'playtimeSeconds' $kept
+        }
+    }
+    try { Update-PlayStats } catch {}
     return @{
         added = $addedGames
         updated = $updatedGames
