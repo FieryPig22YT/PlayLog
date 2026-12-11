@@ -314,6 +314,12 @@ function Invoke-Route {
         return
     }
 
+    # Tiny ready probe for the WinForms host — must stay cheaper than snapshot / index.html.
+    if ($method -eq 'GET' -and $path -eq '/api/ready') {
+        Send-Json $Stream 200 @{ ok = $true; ready = $true }
+        return
+    }
+
     if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream -Request $Request; return }
     if ($method -eq 'GET' -and $path -eq '/api/changes') {
         Send-Json $Stream 200 @{ version = (Get-PlaylogLocalVersion); notes = (Get-PlaylogLocalNotes) }

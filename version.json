@@ -1,8 +1,8 @@
 {
-  "version": "1.4.20",
+  "version": "1.4.21",
   "notes": [
-    "Boot no longer leaves a blank WebView after a missed update or restart — locked profiles rotate and failed navigations keep a visible status or fall back to Edge",
-    "Apply-Update and Restart kill every Playlog host plus WebView2/Edge helpers, then start the tracker before reopening the window",
-    "Second launch recovers when a stuck host holds the tray mutex with a dead tracker"
+    "Opening splash shows the Playlog logo again (embedded mark in the host splash, not a fragile file:// image)",
+    "Splash no longer gets stuck when handing off to the UI — cancelled splash navigations are ignored, the host waits for /api/ready, and a watchdog retries a hung WebView load",
+    "Tracker exposes a lightweight GET /api/ready for the desktop host before navigating to the app"
   ]
 }

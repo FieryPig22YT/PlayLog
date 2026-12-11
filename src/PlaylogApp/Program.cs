@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -76,15 +77,7 @@ namespace Playlog
 
         static bool PortOpen()
         {
-            TcpClient client = null;
-            try
-            {
-                client = new TcpClient();
-                client.Connect("127.0.0.1", 48123);
-                return true;
-            }
-            catch { return false; }
-            finally { if (client != null) client.Close(); }
+            return PlaylogWindow.PortOpen();
         }
 
         static void KillOtherPlaylogHosts()
@@ -125,7 +118,9 @@ namespace Playlog
         bool trackerKickoff;
         bool exitAnimating;
         bool webViewHooked;
+        bool appPainted;
         int appNavTries;
+        int navWatchGen;
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -284,9 +279,9 @@ namespace Playlog
                 status.BringToFront();
                 await StartWebViewWithFallback();
                 HookWebView();
-                // Always paint an in-memory splash first. file:// boot-host.html can fail after
-                // a partial update and leave a blank WebView with the status label already hidden.
-                view.CoreWebView2.NavigateToString(InlineSplashHtml());
+                // In-memory splash (boot-host HTML + embedded mark). Avoid file:// so a missing
+                // favicon or locked profile cannot leave a blank WebView after status is hidden.
+                view.CoreWebView2.NavigateToString(BuildSplashHtml());
                 ThreadPool.QueueUserWorkItem(delegate { WaitForTrackerThenNavigate(); });
             }
             catch
@@ -313,9 +308,14 @@ namespace Playlog
                 {
                     // Only hide the label once something actually painted.
                     status.Visible = false;
+                    if (appNavigated) appPainted = true;
                     return;
                 }
-                if (appNavigated)
+                // Leaving the host splash for http://127.0.0.1 cancels the splash navigation.
+                // That must not be treated as an app-load failure or we re-Navigate forever.
+                if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
+                    return;
+                if (appNavigated && !appPainted)
                 {
                     // App URL failed (connection reset / blank document) — retry then Edge.
                     if (appNavTries < 3)
@@ -324,7 +324,7 @@ namespace Playlog
                         ThreadPool.QueueUserWorkItem(delegate
                         {
                             Thread.Sleep(350);
-                            BeginInvoke(new Action(NavigateToApp));
+                            try { BeginInvoke(new Action(NavigateToApp)); } catch { }
                         });
                         return;
                     }
@@ -458,12 +458,14 @@ namespace Playlog
                 if (!PortOpen()) StartTracker();
                 for (int i = 0; i < 150 && !PortOpen(); i++) Thread.Sleep(100);
                 if (!PortOpen()) throw new Exception("Playlog could not start its tracker. Quit from the tray, then open Playlog again.");
-                // Brief HTTP probe so we do not navigate into a refused connection (blank WebView).
-                for (int i = 0; i < 40; i++)
+                // Require a real HTTP ready probe — never navigate into a refused connection.
+                bool ready = false;
+                for (int i = 0; i < 80; i++)
                 {
-                    if (HttpReady()) break;
+                    if (HttpReady()) { ready = true; break; }
                     Thread.Sleep(100);
                 }
+                if (!ready) throw new Exception("Playlog tracker opened its port but did not answer. Quit from the tray, then open Playlog again.");
                 BeginInvoke(new Action(NavigateToApp));
             }
             catch (Exception ex)
@@ -476,7 +478,7 @@ namespace Playlog
         {
             try
             {
-                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/");
+                System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/ready");
                 request.Method = "GET";
                 request.Timeout = 400;
                 request.ReadWriteTimeout = 400;
@@ -497,8 +499,16 @@ namespace Playlog
                     FallBackToEdgeOrError();
                     return;
                 }
+                if (appPainted) return;
                 appNavigated = true;
+                int gen = ++navWatchGen;
                 view.CoreWebView2.Navigate("http://127.0.0.1:48123/");
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    Thread.Sleep(5000);
+                    try { BeginInvoke(new Action(delegate { OnNavWatchdog(gen); })); }
+                    catch { }
+                });
             }
             catch
             {
@@ -506,17 +516,76 @@ namespace Playlog
             }
         }
 
-        static string InlineSplashHtml()
+        void OnNavWatchdog(int gen)
         {
+            if (gen != navWatchGen || appPainted || quitting) return;
+            if (appNavTries < 3)
+            {
+                appNavTries++;
+                status.Text = "Still opening Playlog…";
+                status.Visible = true;
+                status.BringToFront();
+                NavigateToApp();
+                return;
+            }
+            FallBackToEdgeOrError();
+        }
+
+        string BuildSplashHtml()
+        {
+            string mark = SplashMarkDataUri();
+            string host = Path.Combine(root, "web", "boot-host.html");
+            if (File.Exists(host))
+            {
+                try
+                {
+                    string html = File.ReadAllText(host);
+                    html = html.Replace("src=\"favicon.svg\"", "src=\"" + mark + "\"");
+                    html = html.Replace("src='favicon.svg'", "src='" + mark + "'");
+                    return html;
+                }
+                catch { }
+            }
+            return InlineSplashHtml(mark);
+        }
+
+        string SplashMarkDataUri()
+        {
+            try
+            {
+                string path = Path.Combine(root, "web", "favicon.svg");
+                if (File.Exists(path))
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(File.ReadAllText(path));
+                    return "data:image/svg+xml;base64," + Convert.ToBase64String(bytes);
+                }
+            }
+            catch { }
+            // Lime mark fallback so the splash never opens without a logo.
+            const string fallback = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"16\" fill=\"#DFF25A\"/><path d=\"M25 16.5c-.9 0-1.6.7-1.6 1.6v24.2c0 1.4 1.6 2.2 2.7 1.4L45.2 31.2c1-.7 1-2.2 0-2.9L26.1 16.7c-.3-.2-.7-.2-1.1-.2z\" fill=\"#17190F\"/><rect x=\"22\" y=\"49\" width=\"22\" height=\"5\" rx=\"2.5\" fill=\"#17190F\"/></svg>";
+            return "data:image/svg+xml;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(fallback));
+        }
+
+        static string InlineSplashHtml(string markDataUri)
+        {
+            if (string.IsNullOrEmpty(markDataUri)) markDataUri = "";
             return "<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><style>"
-                + "html,body{margin:0;height:100%;background:#060a18;color:#eef3ff;font-family:Segoe UI,sans-serif}"
+                + "html,body{margin:0;height:100%;background:#060a18;color:#eef3ff;font-family:Segoe UI,sans-serif;overflow:hidden}"
                 + ".boot{display:grid;place-items:center;height:100%;background:radial-gradient(520px 320px at 42% 40%,rgba(92,225,255,.22),transparent 62%),#060a18}"
-                + ".card{padding:36px 40px;border-radius:28px;background:rgba(21,32,72,.55);border:1px solid rgba(170,210,255,.18);text-align:center}"
-                + "strong{display:block;font-size:34px}em{display:block;margin-top:8px;color:#a8b8d4;font-style:normal;letter-spacing:.12em;text-transform:uppercase;font-size:12px}"
+                + ".card{padding:36px 40px 30px;border-radius:28px;background:rgba(21,32,72,.55);border:1px solid rgba(170,210,255,.18);text-align:center;"
+                + "box-shadow:0 28px 70px rgba(2,6,24,.55),0 0 60px rgba(92,225,255,.12)}"
+                + ".mark{width:88px;height:88px;margin:0 auto 14px;border-radius:26px;overflow:hidden;"
+                + "box-shadow:0 0 0 1px rgba(92,225,255,.35),0 0 42px rgba(92,225,255,.28);animation:logo .9s cubic-bezier(.22,1,.36,1) both}"
+                + ".mark img{width:100%;height:100%;display:block;border-radius:inherit}"
+                + "strong{display:block;font-size:34px;font-weight:700;letter-spacing:-.02em}"
+                + "em{display:block;margin-top:8px;color:#a8b8d4;font-style:normal;letter-spacing:.12em;text-transform:uppercase;font-size:12px}"
                 + ".dots{display:flex;gap:8px;justify-content:center;margin-top:18px}.dots span{width:7px;height:7px;border-radius:50%;background:#5ce1ff;"
                 + "animation:b .9s infinite cubic-bezier(.28,.84,.42,1)}.dots span:nth-child(2){animation-delay:.14s}.dots span:nth-child(3){animation-delay:.28s}"
+                + "@keyframes logo{from{opacity:0;transform:scale(.78) translateY(12px) rotate(-6deg)}65%{opacity:1;transform:scale(1.04) translateY(-2px)}to{opacity:1;transform:none}}"
                 + "@keyframes b{0%,100%{transform:translateY(0);opacity:.55}35%{transform:translateY(-9px);opacity:1}}"
-                + "</style></head><body><div class=\"boot\"><div class=\"card\"><strong>Playlog</strong><em>Local game library</em>"
+                + "</style></head><body><div class=\"boot\"><div class=\"card\">"
+                + "<div class=\"mark\"><img src=\"" + markDataUri + "\" alt=\"\" /></div>"
+                + "<strong>Playlog</strong><em>Local game library</em>"
                 + "<div class=\"dots\"><span></span><span></span><span></span></div></div></div></body></html>";
         }
 
@@ -530,17 +599,26 @@ namespace Playlog
             Process.Start(edge, "--app=http://127.0.0.1:48123/ --user-data-dir=\"" + profile + "\" --no-first-run --disable-extensions --disable-sync");
         }
 
-        static bool PortOpen()
+        internal static bool PortOpen()
         {
             TcpClient client = null;
             try
             {
                 client = new TcpClient();
-                client.Connect("127.0.0.1", 48123);
-                return true;
+                IAsyncResult ar = client.BeginConnect("127.0.0.1", 48123, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(250, false))
+                {
+                    try { client.Close(); } catch { }
+                    return false;
+                }
+                client.EndConnect(ar);
+                return client.Connected;
             }
             catch { return false; }
-            finally { if (client != null) client.Close(); }
+            finally
+            {
+                if (client != null) try { client.Close(); } catch { }
+            }
         }
 
         void StartTracker()

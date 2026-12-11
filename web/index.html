@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.20</span>
+        <span id="app-version" class="app-version">1.4.21</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -134,11 +134,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.20</h2>
+  <h2 id="changes-version">1.4.21</h2>
   <ul id="changes-notes">
-    <li>Boot no longer leaves a blank WebView after a missed update or restart — locked profiles rotate and failed navigations keep a visible status or fall back to Edge</li>
-    <li>Apply-Update and Restart kill every Playlog host plus WebView2/Edge helpers, then start the tracker before reopening the window</li>
-    <li>Second launch recovers when a stuck host holds the tray mutex with a dead tracker</li>
+    <li>Opening splash shows the Playlog logo again (embedded mark in the host splash, not a fragile file:// image)</li>
+    <li>Splash no longer gets stuck when handing off to the UI — cancelled splash navigations are ignored, the host waits for /api/ready, and a watchdog retries a hung WebView load</li>
+    <li>Tracker exposes a lightweight GET /api/ready for the desktop host before navigating to the app</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>
