@@ -160,6 +160,7 @@ export const playtimeAggregates = pgTable(
     uniqueIndex("playtime_user_game_uidx").on(t.userId, t.gameKey),
     index("playtime_user_id_idx").on(t.userId),
     index("playtime_total_seconds_idx").on(t.totalSeconds),
+    index("playtime_user_total_idx").on(t.userId, t.totalSeconds),
   ],
 );
 
@@ -185,6 +186,8 @@ export const friendships = pgTable(
     index("friendships_requester_idx").on(t.requesterId),
     index("friendships_addressee_idx").on(t.addresseeId),
     index("friendships_status_idx").on(t.status),
+    index("friendships_status_requester_idx").on(t.status, t.requesterId),
+    index("friendships_status_addressee_idx").on(t.status, t.addresseeId),
   ],
 );
 
@@ -202,6 +205,7 @@ export const activityEvents = pgTable(
   (t) => [
     index("activity_user_id_idx").on(t.userId),
     index("activity_created_at_idx").on(t.createdAt),
+    index("activity_user_created_idx").on(t.userId, t.createdAt),
   ],
 );
 

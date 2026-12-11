@@ -3,6 +3,9 @@ import { db } from "./db";
 import { profiles } from "./schema";
 
 const TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+/** Skip DB reads when this warm instance recently decided no update was needed. */
+const recentTouchCheck = new Map<string, number>();
+const TOUCH_CHECK_CACHE_MS = 5 * 60 * 1000;
 
 function firstForwardedIp(value: string | null) {
   if (!value) return null;
@@ -37,6 +40,11 @@ export async function touchLastSeen(
     return;
   }
 
+  const cachedAt = recentTouchCheck.get(userId) || 0;
+  if (!force && Date.now() - cachedAt < TOUCH_CHECK_CACHE_MS) {
+    return;
+  }
+
   const profile = await db.query.profiles.findFirst({
     where: eq(profiles.userId, userId),
   });
@@ -49,7 +57,10 @@ export async function touchLastSeen(
     (presence.city && presence.city !== profile.lastSeenCity) ||
     (presence.country && presence.country !== profile.lastSeenCountry);
 
-  if (!force && !stale && !changed) return;
+  if (!force && !stale && !changed) {
+    recentTouchCheck.set(userId, Date.now());
+    return;
+  }
 
   await db
     .update(profiles)
@@ -60,6 +71,7 @@ export async function touchLastSeen(
       lastSeenAt: new Date(),
     })
     .where(eq(profiles.userId, userId));
+  recentTouchCheck.set(userId, Date.now());
 }
 
 /** Public-facing profile fields — never include IP or exact network data. */

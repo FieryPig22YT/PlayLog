@@ -45,11 +45,14 @@ const ui = {
   },
   theme: "ink",
   queue: [],
-  panes: Object.create(null)
+  panes: Object.create(null),
+  structFp: "",
+  gameIndex: Object.create(null)
 };
 
 const coverWarm = new Map();
 const COVER_WARM_LIMIT = 240;
+const ONLINE_CACHE_MS = 45000;
 
 const THEMES = [
   { id: "ink", name: "Flow" },
@@ -144,8 +147,58 @@ function arr(value) {
 }
 function games() { return ui.snap ? arr(ui.snap.games) : []; }
 function sessions() { return ui.snap ? arr(ui.snap.sessions) : []; }
-function gameById(id) { return games().find((game) => game.id === id) || null; }
+function rebuildGameIndex() {
+  const index = Object.create(null);
+  games().forEach((game) => {
+    if (game && game.id) index[game.id] = game;
+  });
+  ui.gameIndex = index;
+}
+function gameById(id) {
+  if (!id) return null;
+  if (ui.gameIndex && ui.gameIndex[id]) return ui.gameIndex[id];
+  return games().find((game) => game.id === id) || null;
+}
 function selected() { return ui.selectedId ? gameById(ui.selectedId) : null; }
+function structureFingerprint(snap) {
+  if (!snap) return "";
+  const gamePart = arr(snap.games).map((game) => [
+    game.id,
+    game.name,
+    game.status,
+    game.favorite ? 1 : 0,
+    game.pinned ? 1 : 0,
+    game.hidden ? 1 : 0,
+    game.rating || 0,
+    game.cover || "",
+    game.goalHours || "",
+    (game.tags || []).join(","),
+    game.exePath || "",
+    game.installDir || "",
+    game.exeExists ? 1 : 0,
+    game.installExists ? 1 : 0,
+    // Live playtime ticks via patchLive; keep fingerprint structural.
+    game.lastPlayed || "",
+    game.platform || ""
+  ].join("~")).join("|");
+  const sessionPart = arr(snap.sessions).map((session) => [
+    session.id,
+    session.gameId,
+    session.endedAt || "open",
+    session.endedAt ? Math.floor((session.seconds || 0) / 60) : "live",
+    session.source || ""
+  ].join(":")).join(",");
+  const discord = snap.discord || {};
+  return [
+    snap.theme || "",
+    snap.activeGameId || "",
+    discord.enabled ? 1 : 0,
+    discord.connected ? 1 : 0,
+    discord.error || "",
+    gamePart,
+    sessionPart
+  ].join("§");
+}
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -283,23 +336,27 @@ function playtimePayload() {
   });
 }
 
+function paintOnlineIfVisible(force) {
+  if (ui.view === "online" && !editingText("#view")) render(!!force);
+}
+
 async function refreshOnline(force) {
   if (!ui.online.token) return false;
   if (ui.onlineBusy) return false;
-  if (!force && ui.online.loadedAt && Date.now() - ui.online.loadedAt < 20000 && ui.online.user) return true;
+  if (!force && ui.online.loadedAt && Date.now() - ui.online.loadedAt < ONLINE_CACHE_MS && ui.online.user) return true;
   ui.onlineBusy = true;
   ui.onlineError = "";
   try {
     const me = await onlineApi("/api/me/profile");
     ui.online.user = me.user || null;
     ui.online.profile = me.profile || null;
-    const [privacy, prefs, friends, board, feed, ofFriends, sync] = await Promise.all([
+    // Core Online payload first; of-friends is deferred so the tab paints sooner.
+    const [privacy, prefs, friends, board, feed, sync] = await Promise.all([
       onlineApi("/api/me/privacy"),
       onlineApi("/api/me/preferences"),
       onlineApi("/api/friends"),
       onlineApi("/api/leaderboards/playtime?scope=" + encodeURIComponent(ui.onlineScope || "global") + "&limit=50"),
       onlineApi("/api/activity/feed"),
-      onlineApi("/api/friends/of-friends"),
       onlineApi("/api/me/sync")
     ]);
     ui.online.privacy = privacy.privacy || null;
@@ -308,14 +365,18 @@ async function refreshOnline(force) {
     ui.online.pending = arr(friends.pending);
     ui.online.leaderboard = arr(board.leaderboard);
     ui.online.feed = arr(feed.feed);
-    ui.online.ofFriends = arr(ofFriends.ofFriends);
     ui.online.sync = sync.sync || sync || null;
     ui.online.loadedAt = Date.now();
-    if (ui.view === "online" && !editingText("#view")) render(true);
+    ui.onlineBusy = false;
+    paintOnlineIfVisible(false);
+    onlineApi("/api/friends/of-friends").then((ofFriends) => {
+      ui.online.ofFriends = arr(ofFriends.ofFriends);
+      paintOnlineIfVisible(false);
+    }).catch(() => {});
     return true;
   } catch (error) {
     ui.onlineError = error.message || "Online unavailable";
-    if (ui.view === "online" && !editingText("#view")) render(true);
+    paintOnlineIfVisible(false);
     return false;
   } finally {
     ui.onlineBusy = false;
@@ -456,16 +517,26 @@ function apply(snap, force) {
   if (!snap || !snap.games) return;
   snap.games = arr(snap.games).map((game) => ({ ...game, tags: arr(game.tags), exeNames: arr(game.exeNames) }));
   snap.sessions = arr(snap.sessions);
+  const nextFp = structureFingerprint(snap);
+  const sameStructure = !force && nextFp && nextFp === ui.structFp;
   ui.snap = snap;
+  rebuildGameIndex();
   ui.offline = false;
   if (ui.themeHold) {
     if (snap.theme === ui.themeHold) ui.themeHold = "";
     paintThemes();
   } else if (snap.theme && snap.theme !== ui.theme) {
     applyTheme(snap.theme);
-  } else {
+  } else if (!sameStructure) {
     paintThemes();
   }
+  if (sameStructure) {
+    // Live clocks / week totals only — skip full HTML rebuilds on quiet polls.
+    patchLive();
+    syncDrawer(false);
+    return;
+  }
+  ui.structFp = nextFp;
   noteUnlocks();
   warmLibraryCovers();
   render(!!force);
@@ -731,16 +802,18 @@ function viewKey(viewName) {
   if (view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
   if (view === "online") {
     const o = ui.online;
+    const privacy = o.privacy || {};
     return [
       "online",
       ui.onlineTab,
       ui.onlineScope,
       ui.onlineAuthMode,
-      ui.onlineBusy ? 1 : 0,
       ui.onlineError || "",
       o.token ? 1 : 0,
       o.user && o.user.id || "",
       o.profile && o.profile.username || "",
+      o.profile && o.profile.displayName || "",
+      o.profile && o.profile.avatarUrl || "",
       o.friends.length,
       o.pending.length,
       o.ofFriends.length,
@@ -748,7 +821,12 @@ function viewKey(viewName) {
       o.feed.length,
       o.lookedUp && o.lookedUp.profile && o.lookedUp.profile.username || "",
       o.lastSyncAt || "",
-      o.loadedAt || 0
+      o.sync && o.sync.libraryRevision || "",
+      privacy.showPlaytime ? 1 : 0,
+      privacy.showLibrary ? 1 : 0,
+      privacy.showActivity ? 1 : 0,
+      privacy.showOnLeaderboards ? 1 : 0,
+      privacy.allowFriendRequests ? 1 : 0
     ].join("|");
   }
   if (view === "board") {

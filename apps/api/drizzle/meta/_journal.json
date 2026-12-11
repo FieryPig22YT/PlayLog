@@ -15,6 +15,13 @@
       "when": 1797000000000,
       "tag": "0001_presence_avatar",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797003000000,
+      "tag": "0002_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

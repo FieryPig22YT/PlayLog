@@ -1,8 +1,8 @@
 {
-  "version": "1.3.4",
+  "version": "1.3.5",
   "notes": [
-    "Keep game covers warm when switching Library, Board, and Activity",
-    "Prefetch cover images into memory and reuse tab panes to avoid refetch flicker",
-    "Cache local /covers/ files in the WebView with mtime cache-busting when art changes"
+    "Cut Online API N+1 lookups on leaderboards, friends, feed, and of-friends",
+    "Bulk-upsert playtime sync and add composite DB indexes for hot paths",
+    "Skip full library rebuilds on quiet polls; soften Online refresh and large-grid paint"
   ]
 }

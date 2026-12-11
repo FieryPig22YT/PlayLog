@@ -80,7 +80,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.3.4</span>
+        <span id="app-version" class="app-version">1.3.5</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -128,11 +128,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.3.4</h2>
+  <h2 id="changes-version">1.3.5</h2>
   <ul id="changes-notes">
-    <li>Keep game covers warm when switching Library, Board, and Activity</li>
-    <li>Prefetch cover images into memory and reuse tab panes to avoid refetch flicker</li>
-    <li>Cache local /covers/ files in the WebView with mtime cache-busting when art changes</li>
+    <li>Cut Online API N+1 lookups on leaderboards, friends, feed, and of-friends</li>
+    <li>Bulk-upsert playtime sync and add composite DB indexes for hot paths</li>
+    <li>Skip full library rebuilds on quiet polls; soften Online refresh and large-grid paint</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

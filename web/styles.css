@@ -494,6 +494,14 @@ img { max-width: 100%; }
 .list > .row-card,
 .continue > .mini {
   animation: card-in 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 280px;
+}
+.list > .row-card {
+  contain-intrinsic-size: auto 76px;
+}
+.continue > .mini {
+  contain-intrinsic-size: auto 88px;
 }
 .grid > .card:nth-child(1), .list > .row-card:nth-child(1), .continue > .mini:nth-child(1) { animation-delay: 0.02s; }
 .grid > .card:nth-child(2), .list > .row-card:nth-child(2), .continue > .mini:nth-child(2) { animation-delay: 0.05s; }
@@ -834,6 +842,8 @@ body.has-now .view { padding-bottom: 120px; }
   grid-auto-columns: 12px;
   gap: 3px;
   overflow-x: auto;
+  content-visibility: auto;
+  contain-intrinsic-size: 100% 92px;
 }
 .heat i {
   width: 12px;
