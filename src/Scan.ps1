@@ -36,6 +36,11 @@ $script:ToolAppIds = @{
     '2180100' = $true
     '858280' = $true
 }
+# Steam "tool"/helper apps that players still launch (old FiveM used Source SDK Base 2007).
+$script:ForceIncludeAppIds = @{
+    '218' = $true   # Source SDK Base 2007
+    '730' = $true   # Counter-Strike 2
+}
 $script:UtilityExes = @{
     'crosshairx.exe' = $true
     'wallpaper32.exe' = $true
@@ -479,7 +484,6 @@ function Add-SteamGames {
                 if (-not $name -or -not $appId) { continue }
                 if ($script:ToolAppIds.ContainsKey($appId)) { continue }
                 if ($name -match 'Redistributable|Steamworks Common|Proton |Linux Runtime|Dedicated Server') { continue }
-                if (($flags -band 4) -eq 0) { continue }
                 $installDir = ''
                 if ($installRel) {
                     $candidateDir = Join-Path (Join-Path $steamapps 'common') $installRel
@@ -489,6 +493,10 @@ function Add-SteamGames {
                     }
                     $installDir = [string]$candidateDir
                 }
+                $fullyInstalled = (($flags -band 4) -ne 0)
+                $dirPresent = $installDir -and (Test-Path -LiteralPath $installDir)
+                # Accept FullyInstalled, or a present install folder (updating / partial flags used to drop real games).
+                if (-not $fullyInstalled -and -not $dirPresent) { continue }
                 $minutes = 0
                 $last = $null
                 if ($Playtimes.ContainsKey($appId)) {
@@ -508,10 +516,35 @@ function Add-SteamGames {
     }
 }
 
+function Get-FortnitePlaytimeMinutes {
+    $path = Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini'
+    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    try {
+        $text = [System.IO.File]::ReadAllText($path)
+        if ($text -match 'SecondsPlayed=(\d+)') {
+            $seconds = [int64]$Matches[1]
+            if ($seconds -le 0) { return 0 }
+            return [int][Math]::Floor($seconds / 60)
+        }
+    } catch {}
+    return 0
+}
+
+function Get-EpicPlaytimeMap {
+    $map = @{}
+    $minutes = Get-FortnitePlaytimeMinutes
+    if ($minutes -gt 0) {
+        $map['fortnite'] = [pscustomobject]@{ minutes = $minutes; last = $null }
+    }
+    return $map
+}
+
 function Add-EpicGames {
     $root = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
     if (-not (Test-Path -LiteralPath $root)) { return }
     $utf8 = New-Object System.Text.UTF8Encoding $true
+    $epicPlay = @{}
+    try { $epicPlay = Get-EpicPlaytimeMap } catch { $epicPlay = @{} }
     foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.item' -File -ErrorAction SilentlyContinue)) {
         try {
             $item = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
@@ -531,9 +564,154 @@ function Add-EpicGames {
             }
             $catalog = Find-CatalogEntry $name ''
             $tags = @()
-            if ($catalog) { $tags = @(Convert-StringArray $catalog.tags) }
-            Add-IndexGame (New-Candidate -Name $name -Platform 'epic' -AppId ([string]$item.CatalogItemId) -InstallDir $install -ExePath $exe -Tags $tags -LaunchUrl $launch -Installed $true)
+            $exeNames = @()
+            if ($catalog) {
+                $tags = @(Convert-StringArray $catalog.tags)
+                $exeNames = @(Convert-StringArray $catalog.exes)
+            }
+            $minutes = 0
+            if ($name -match '(?i)^fortnite' -and $epicPlay.ContainsKey('fortnite')) {
+                $minutes = [int]$epicPlay['fortnite'].minutes
+            }
+            if ($name -match '(?i)^fortnite' -and $exeNames.Count -eq 0) {
+                $exeNames = @('FortniteClient-Win64-Shipping.exe', 'FortniteClient-Win64-Shipping_EAC_EOS.exe')
+            }
+            Add-IndexGame (New-Candidate -Name $name -Platform 'epic' -AppId ([string]$item.CatalogItemId) -InstallDir $install -ExePath $exe -ExeNames $exeNames -Tags $tags -LaunchUrl $launch -PlaytimeMinutes $minutes -Installed $true)
         } catch {}
+    }
+}
+
+function Add-FortniteFallback {
+    foreach ($candidate in @($script:Index)) {
+        if (([string]$candidate.name) -match '(?i)^fortnite') { return }
+    }
+    $minutes = Get-FortnitePlaytimeMinutes
+    $install = ''
+    foreach ($root in @(
+        (Join-Path $env:ProgramFiles 'Epic Games\Fortnite'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Epic Games\Fortnite'),
+        'D:\Epic Games\Fortnite',
+        'E:\Epic Games\Fortnite'
+    )) {
+        if ($root -and (Test-Path -LiteralPath $root)) { $install = $root; break }
+    }
+    $iniDir = Join-Path $env:LOCALAPPDATA 'FortniteGame'
+    if (-not $install -and $minutes -le 0 -and -not (Test-Path -LiteralPath $iniDir)) { return }
+    $exe = ''
+    if ($install) {
+        $shipping = Join-Path $install 'FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe'
+        if (Test-Path -LiteralPath $shipping) { $exe = $shipping }
+    }
+    $installed = [bool]$install
+    Add-IndexGame (New-Candidate -Name 'Fortnite' -Platform 'epic' -InstallDir $install -ExePath $exe -ExeNames @('FortniteClient-Win64-Shipping.exe', 'FortniteClient-Win64-Shipping_EAC_EOS.exe') -Tags @('battle royale') -LaunchUrl 'com.epicgames.launcher://apps/Fortnite?action=launch' -PlaytimeMinutes $minutes -Installed $installed)
+}
+
+function Add-FiveM {
+    $roots = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    function Add-FiveMRoot {
+        param([string]$Path)
+        if (-not $Path) { return }
+        $full = $Path
+        try { $full = [System.IO.Path]::GetFullPath($Path) } catch { return }
+        $key = $full.TrimEnd('\').ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { return }
+        $exe = Join-Path $full 'FiveM.exe'
+        $app = Join-Path $full 'FiveM.app'
+        if (-not (Test-Path -LiteralPath $exe) -and -not (Test-Path -LiteralPath $app)) { return }
+        $seen[$key] = $true
+        [void]$roots.Add($full)
+    }
+
+    Add-FiveMRoot (Join-Path $env:LOCALAPPDATA 'FiveM')
+    try {
+        $key = Get-ItemProperty 'HKCU:\Software\CitizenFX\FiveM' -ErrorAction SilentlyContinue
+        if ($key) {
+            foreach ($name in @('Last Run Location', 'LastRunLocation', 'TargetExePath', 'InstallFolder')) {
+                $val = $null
+                try { $val = [string]$key.$name } catch { $val = $null }
+                if (-not $val) { continue }
+                if (Test-Path -LiteralPath $val -PathType Leaf) { $val = Split-Path -Parent $val }
+                if ($val -match '(?i)\\FiveM\.app$') { $val = Split-Path -Parent $val }
+                Add-FiveMRoot $val
+            }
+        }
+    } catch {}
+    try {
+        $uninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FiveM' -ErrorAction SilentlyContinue
+        if ($uninstall -and $uninstall.InstallLocation) { Add-FiveMRoot ([string]$uninstall.InstallLocation) }
+    } catch {}
+
+    foreach ($root in $roots) {
+        $exe = Join-Path $root 'FiveM.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { $exe = '' }
+        $exeNames = @(
+            'FiveM.exe',
+            'FiveM_GTAProcess.exe',
+            'FiveM_b2060_GTAProcess.exe',
+            'FiveM_b2189_GTAProcess.exe',
+            'FiveM_b2372_GTAProcess.exe',
+            'FiveM_b2545_GTAProcess.exe',
+            'FiveM_b2612_GTAProcess.exe',
+            'FiveM_b2699_GTAProcess.exe',
+            'FiveM_b2802_GTAProcess.exe',
+            'FiveM_b2944_GTAProcess.exe',
+            'FiveM_b3095_GTAProcess.exe',
+            'FiveM_GameProcess.exe',
+            'FiveM_ChromeBrowser.exe'
+        )
+        Add-IndexGame (New-Candidate -Name 'FiveM' -Platform 'manual' -InstallDir $root -ExePath $exe -ExeNames $exeNames -Tags @('multiplayer', 'mod') -Installed $true)
+    }
+}
+
+function Add-ForcedSteamTitles {
+    param($Playtimes)
+    # Ensure Counter-Strike 2 / Source SDK Base 2007 appear even when Steam labels them oddly or omits type=game.
+    $forced = @(
+        @{ appId = '730'; name = 'Counter-Strike 2'; exes = @('cs2.exe', 'csgo.exe'); tags = @('fps') },
+        @{ appId = '218'; name = 'Source SDK Base 2007'; exes = @('hl2.exe'); tags = @('mod') }
+    )
+    foreach ($entry in $forced) {
+        $appId = [string]$entry.appId
+        $minutes = 0
+        $last = $null
+        if ($Playtimes -and $Playtimes.ContainsKey($appId)) {
+            $minutes = [int]$Playtimes[$appId].minutes
+            $last = $Playtimes[$appId].last
+        }
+        $installDir = ''
+        $installed = $false
+        foreach ($candidate in @($script:Index)) {
+            if ([string]$candidate.appId -eq $appId -and [string]$candidate.platform -eq 'steam') {
+                $installed = [bool]$candidate.installed
+                $installDir = [string]$candidate.installDir
+                break
+            }
+        }
+        if (-not $installed) {
+            foreach ($library in @(Get-SteamLibraryPaths)) {
+                if ($library -isnot [string]) { continue }
+                $manifest = Join-Path (Join-Path $library 'steamapps') ("appmanifest_$appId.acf")
+                if (-not (Test-Path -LiteralPath $manifest)) { continue }
+                try {
+                    $tree = Read-VdfFile $manifest
+                    $state = Get-VdfChild $tree 'AppState'
+                    if ($state -is [System.Collections.IDictionary]) {
+                        $rel = [string]$state['installdir']
+                        if ($rel) {
+                            $dir = Join-Path (Join-Path (Join-Path $library 'steamapps') 'common') $rel
+                            if (Test-Path -LiteralPath $dir) {
+                                $installDir = $dir
+                                $installed = $true
+                            }
+                        }
+                    }
+                } catch {}
+            }
+        }
+        # Include when installed, or when Steam has recorded playtime / ownership interest.
+        if (-not $installed -and $minutes -le 0 -and -not ($Playtimes -and $Playtimes.ContainsKey($appId))) { continue }
+        Add-IndexGame (New-Candidate -Name $entry.name -Platform 'steam' -AppId $appId -InstallDir $installDir -ExeNames $entry.exes -Tags $entry.tags -PlaytimeMinutes $minutes -LastPlayedUnix $last -Installed $installed -Cover (Get-SteamCoverUrl $appId))
     }
 }
 
@@ -631,13 +809,14 @@ function Add-SteamOwnedGames {
     try { $hits = @([Playlog.SteamAppInfo]::Read($infoPath, $ids.ToArray())) } catch { $hits = @() }
     foreach ($hit in $hits) {
         if (-not $hit -or -not $hit.Name) { continue }
+        $appId = [string]$hit.AppId
         $type = ([string]$hit.Type).ToLowerInvariant()
-        if ($type -and $type -ne 'game') { continue }
+        $force = $script:ForceIncludeAppIds.ContainsKey($appId)
+        if ($type -and $type -ne 'game' -and -not $force) { continue }
         $name = ([string]$hit.Name).Trim()
         if (-not $name) { continue }
-        if ($name -match 'Redistributable|Dedicated Server|Proton |Linux Runtime|Steamworks Common|Soundtrack|Server$') { continue }
-        $appId = [string]$hit.AppId
-        if ($script:ToolAppIds.ContainsKey($appId)) { continue }
+        if (-not $force -and ($name -match 'Redistributable|Dedicated Server|Proton |Linux Runtime|Steamworks Common|Soundtrack|Server$')) { continue }
+        if ($script:ToolAppIds.ContainsKey($appId) -and -not $force) { continue }
         $minutes = 0
         $last = $null
         if ($Playtimes -and $Playtimes.ContainsKey($appId)) {
@@ -710,11 +889,14 @@ function Build-Index {
     try { $playtimes = Get-SteamPlaytimes } catch { $playtimes = @{} }
     try { Add-SteamGames $playtimes } catch {}
     try { Add-SteamOwnedGames $playtimes } catch {}
+    try { Add-ForcedSteamTitles $playtimes } catch {}
     try { Add-EpicGames } catch {}
+    try { Add-FortniteFallback } catch {}
     try { Add-LauncherAccountGames } catch {}
     try { Add-GogGames } catch {}
     try { Add-RiotGames } catch {}
     try { Add-XboxFolderGames } catch {}
+    try { Add-FiveM } catch {}
     try { Add-Minecraft } catch {}
 }
 
@@ -1089,6 +1271,11 @@ function Cache-CoverFile {
             $resolved = [string]$info.cover
             if ($resolved -and $resolved -ne $Url -and -not (Test-LegacySteamCoverUrl $resolved)) { $urls.Insert(0, $resolved) }
         }
+        # Also try the CDN header and library capsule when store details are unavailable.
+        $header = Get-SteamCoverUrl $appId
+        if ($header -and -not $urls.Contains($header)) { [void]$urls.Add($header) }
+        $capsule = Get-SteamPresenceUrl $appId
+        if ($capsule -and -not $urls.Contains($capsule)) { [void]$urls.Add($capsule) }
     }
     foreach ($candidate in $urls) {
         $ext = Get-CoverFileExtension $candidate
@@ -1097,7 +1284,8 @@ function Cache-CoverFile {
         if (Test-CoverImageFile $dest) { return "/covers/$destName" }
         if (Save-RemoteCoverFile $candidate $dest) { return "/covers/$destName" }
     }
-    return ''
+    # Keep a usable remote URL so the UI still shows art when the local download fails.
+    return $Url
 }
 
 function Import-LocalCover {
@@ -1128,11 +1316,18 @@ function New-GameFromCandidate {
     $candidate = Resolve-CandidateExe $candidate
     $id = New-PlaylogId 'g'
     $cover = ''
-    if ($KeepRemoteCover -and $candidate.cover -match '^https://') { $cover = [string]$candidate.cover }
-    else { $cover = Cache-CoverFile $candidate.cover $id }
+    $remote = [string]$candidate.cover
+    if ($KeepRemoteCover -and $remote -match '^https://') {
+        # Prefer a local cache, but never drop a working remote cover on download failure.
+        $cover = Cache-CoverFile $remote $id
+        if (-not $cover) { $cover = $remote }
+    } else {
+        $cover = Cache-CoverFile $remote $id
+    }
     if (-not $Status) {
         $hasTarget = $candidate.exePath -or $candidate.installDir -or $Item.installed
-        if (-not $hasTarget -and -not $candidate.exePath) { $Status = 'wishlist' }
+        if (-not $owned) { $Status = 'wishlist' }
+        elseif (-not $hasTarget -and -not $candidate.exePath) { $Status = 'wishlist' }
         elseif ([int]$candidate.playtimeMinutes -gt 0) { $Status = 'playing' }
         else { $Status = 'backlog' }
     }
@@ -1246,13 +1441,15 @@ function Import-AccountGames {
     $added = 0
     foreach ($candidate in @($script:Index)) {
         if (-not $candidate -or -not $candidate.name) { continue }
-        $platform = [string]$candidate.platform
-        $bring = ($platform -eq 'steam' -and -not $candidate.installed) -or ($platform -eq 'ubisoft') -or ($platform -eq 'ea')
-        if (-not $bring) { continue }
+        # Auto-add every detected launcher title (installed + owned), not only uninstalled Steam / EA / Ubisoft.
         if (Test-GameInLibrary $candidate) { continue }
         if (Test-Dismissed $candidate) { continue }
         try { $candidate | Add-Member -NotePropertyName fromScan -NotePropertyValue $true -Force } catch {}
-        New-GameFromCandidate $candidate 'backlog' -KeepRemoteCover | Out-Null
+        $status = ''
+        if (-not [bool]$candidate.installed) { $status = 'wishlist' }
+        elseif ([int]$candidate.playtimeMinutes -gt 0) { $status = 'playing' }
+        else { $status = 'backlog' }
+        New-GameFromCandidate $candidate $status -KeepRemoteCover | Out-Null
         $added++
     }
     if ($added -gt 0) { Save-Store }

@@ -59,7 +59,7 @@ function Test-GameCoverReady {
     $cover = [string]$Game.cover
     if (-not $cover) { return $false }
     if ($cover.StartsWith('/covers/')) {
-        $file = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName($cover))
+        $file = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName(($cover -split '\?', 2)[0]))
         return Test-CoverImageFile $file
     }
     return $false
@@ -76,30 +76,73 @@ function Set-RemoteCover {
             $header = [string]$info.cover
             if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { [void]$candidates.Add($header) }
         }
+        $cdn = Get-SteamCoverUrl $AppId
+        if ($cdn -and -not $candidates.Contains($cdn)) { [void]$candidates.Add($cdn) }
     }
     if (-not $candidates.Contains($Url)) { [void]$candidates.Add($Url) }
     $cached = ''
+    $remoteFallback = ''
     foreach ($candidate in $candidates) {
         $saved = Cache-CoverFile $candidate ([string]$Game.id)
-        if ($saved -and $saved -ne $candidate) { $cached = $saved; break }
+        if ($saved -and $saved.StartsWith('/covers/')) { $cached = $saved; break }
+        if ($saved -match '^https://' -and -not $remoteFallback) { $remoteFallback = $saved }
     }
+    if (-not $cached) { $cached = $remoteFallback }
     if (-not $cached) { throw 'That image could not be saved.' }
     $Game.cover = $cached
     if ($AppId -and -not $Game.appId) { $Game.appId = [string]$AppId }
     if ($AppId -and [string]$Game.platform -eq 'manual') { $Game.platform = 'steam' }
 }
 
+function Pick-CoverSearchHit {
+    param([string]$Name, $Hits)
+    $needle = Normalize-GameName $Name
+    if (-not $needle) { return $null }
+    $exact = $null
+    $fuzzy = $null
+    foreach ($hit in @($Hits)) {
+        if (-not $hit -or -not $hit.image -or [string]$hit.image -notmatch '^https://') { continue }
+        $hitKey = Normalize-GameName ([string]$hit.name)
+        if (-not $hitKey) { continue }
+        if ($hitKey -eq $needle) { $exact = $hit; break }
+        if (-not $fuzzy -and $hitKey.Length -ge 4 -and ($hitKey.Contains($needle) -or $needle.Contains($hitKey))) {
+            $fuzzy = $hit
+        }
+    }
+    if ($exact) { return $exact }
+    return $fuzzy
+}
+
+function Test-GameCoverPresent {
+    param($Game)
+    if (Test-GameCoverReady $Game) { return $true }
+    if (-not $Game -or -not $Game.cover) { return $false }
+    $cover = [string]$Game.cover
+    return [bool]($cover -match '^https://')
+}
+
 function Fill-MissingCovers {
     $filled = 0
     $skipped = 0
     foreach ($game in @($script:Store.games)) {
-        if (Test-GameCoverReady $game) { continue }
+        # Local cache or an existing remote URL already counts; avoid re-downloading every Steam header on boot.
+        if (Test-GameCoverPresent $game) { continue }
+
+        $applied = $false
+        $appId = ''
+        if ($game.appId) { $appId = [string]$game.appId }
+        if ($appId -match '^\d+$') {
+            try {
+                Set-RemoteCover $game (Get-SteamCoverUrl $appId) $appId
+                $applied = $true
+                $filled++
+            } catch { $applied = $false }
+        }
+        if ($applied) { continue }
+
         $hits = @()
         try { $hits = @(Search-SteamCovers ([string]$game.name)) } catch { $hits = @() }
-        $chosen = $null
-        foreach ($hit in $hits) {
-            if ($hit -and $hit.image -and [string]$hit.image -match '^https://') { $chosen = $hit; break }
-        }
+        $chosen = Pick-CoverSearchHit ([string]$game.name) $hits
         if (-not $chosen) { $skipped++; continue }
         try {
             Set-RemoteCover $game ([string]$chosen.image) ([string]$chosen.appId)

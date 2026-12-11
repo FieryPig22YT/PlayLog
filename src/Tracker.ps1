@@ -22,6 +22,10 @@ function Test-ProcessMatch {
     $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($name))
     $gameKey = Normalize-GameName ([string]$Game.name)
     if ($stem.Length -ge 4 -and $stem -eq $gameKey) { return $true }
+    # FiveM spawns versioned host processes (FiveM_b####_GTAProcess.exe) under the install tree.
+    if ($gameKey -eq 'fivem' -and $name -match '(?i)^FiveM(_b\d+)?_') { return $true }
+    # Counter-Strike 2 still briefly exposes csgo.exe on some installs.
+    if ($gameKey -eq 'counterstrike2' -and $name -match '(?i)^(cs2|csgo)\.exe$') { return $true }
     return $false
 }
 

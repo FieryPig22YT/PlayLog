@@ -301,69 +301,78 @@ function Convert-PlaytimeModel {
     return $true
 }
 
+function Apply-LauncherImportMinutes {
+    param($Game, [int]$Minutes, $LastUnix = $null)
+    if (-not $Game -or $Minutes -lt 0) { return $false }
+    $seconds = $Minutes * 60
+    $imports = @()
+    foreach ($session in @(Get-GameSessions ([string]$Game.id))) {
+        if ([string]$session.source -eq 'import') { $imports += $session }
+    }
+    $oldImport = 0
+    if ($imports.Count -gt 0) {
+        try { $oldImport = [int]$imports[0].seconds } catch { $oldImport = 0 }
+    }
+    $changed = $false
+    if ($imports.Count -eq 0) {
+        if ($seconds -le 0) { return $false }
+        $started = Get-Date
+        if ($LastUnix) {
+            try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$LastUnix).LocalDateTime } catch {}
+        }
+        # Seed launcher hours as the baseline only. Local auto/manual stay on top;
+        # overlap is folded later when the launcher total grows (see growth path below).
+        Add-PlaySession -GameId ([string]$Game.id) -Seconds $seconds -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
+        return $true
+    }
+    if ([int]$imports[0].seconds -ne $seconds) {
+        $imports[0].seconds = $seconds
+        $changed = $true
+    }
+    for ($i = 1; $i -lt $imports.Count; $i++) {
+        if ([int]$imports[$i].seconds -ne 0) {
+            $imports[$i].seconds = 0
+            $changed = $true
+        }
+    }
+    # Launcher caught up with play Playlog already counted — fold that overlap out of ended auto only.
+    # Never carve into the open live session; that time stays on top of the launcher baseline.
+    $growth = $seconds - $oldImport
+    if ($growth -gt 0) {
+        if (Reduce-AutoPlaytime -GameId ([string]$Game.id) -Seconds $growth -EndedOnly) { $changed = $true }
+    }
+    return $changed
+}
+
 function Sync-LauncherPlaytime {
     $changed = $false
     try {
         if (Convert-PlaytimeModel) { $changed = $true }
     } catch {}
     $map = @{}
-    try { $map = Get-SteamPlaytimes } catch {
-        if ($changed) {
-            foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
-            Save-Store
+    try { $map = Get-SteamPlaytimes } catch { $map = @{} }
+    if ($map -and $map.Count -gt 0) {
+        foreach ($game in @($script:Store.games)) {
+            if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
+            $key = [string]$game.appId
+            if (-not $map.ContainsKey($key)) { continue }
+            $minutes = 0
+            try { $minutes = [int]$map[$key].minutes } catch { $minutes = 0 }
+            $last = $null
+            if ($map[$key].last) { $last = $map[$key].last }
+            if (Apply-LauncherImportMinutes $game $minutes $last) { $changed = $true }
         }
-        return $changed
     }
-    if (-not $map -or $map.Count -eq 0) {
-        if ($changed) {
-            foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
-            Save-Store
-        }
-        return $changed
-    }
-    foreach ($game in @($script:Store.games)) {
-        if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
-        $key = [string]$game.appId
-        if (-not $map.ContainsKey($key)) { continue }
-        $minutes = 0
-        try { $minutes = [int]$map[$key].minutes } catch { $minutes = 0 }
-        if ($minutes -lt 0) { continue }
-        $seconds = $minutes * 60
-        $imports = @()
-        foreach ($session in @(Get-GameSessions ([string]$game.id))) {
-            if ([string]$session.source -eq 'import') { $imports += $session }
-        }
-        $oldImport = 0
-        if ($imports.Count -gt 0) {
-            try { $oldImport = [int]$imports[0].seconds } catch { $oldImport = 0 }
-        }
-        if ($imports.Count -eq 0) {
-            if ($seconds -le 0) { continue }
-            $started = Get-Date
-            if ($map[$key].last) {
-                try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$map[$key].last).LocalDateTime } catch {}
-            }
-            # Seed launcher hours as the baseline only. Local auto/manual stay on top;
-            # overlap is folded later when the launcher total grows (see growth path below).
-            Add-PlaySession -GameId ([string]$game.id) -Seconds $seconds -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
-            $changed = $true
-        } else {
-            if ([int]$imports[0].seconds -ne $seconds) {
-                $imports[0].seconds = $seconds
-                $changed = $true
-            }
-            for ($i = 1; $i -lt $imports.Count; $i++) {
-                if ([int]$imports[$i].seconds -ne 0) {
-                    $imports[$i].seconds = 0
-                    $changed = $true
-                }
-            }
-            # Launcher caught up with play Playlog already counted — fold that overlap out of ended auto only.
-            # Never carve into the open live session; that time stays on top of the launcher baseline.
-            $growth = $seconds - $oldImport
-            if ($growth -gt 0) {
-                if (Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds $growth -EndedOnly) { $changed = $true }
-            }
+    # Fortnite / Epic: seed from local Fortnite SecondsPlayed when present.
+    $epicMap = @{}
+    try { $epicMap = Get-EpicPlaytimeMap } catch { $epicMap = @{} }
+    if ($epicMap -and $epicMap.ContainsKey('fortnite')) {
+        $fnMinutes = 0
+        try { $fnMinutes = [int]$epicMap['fortnite'].minutes } catch { $fnMinutes = 0 }
+        foreach ($game in @($script:Store.games)) {
+            $isFortnite = ([string]$game.platform -eq 'epic' -or [string]$game.platform -eq 'manual') -and (([string]$game.name) -match '(?i)^fortnite')
+            if (-not $isFortnite) { continue }
+            if (Apply-LauncherImportMinutes $game $fnMinutes $null) { $changed = $true }
         }
     }
     foreach ($game in @($script:Store.games)) {

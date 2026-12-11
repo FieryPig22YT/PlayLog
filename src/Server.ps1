@@ -24,6 +24,7 @@ function Start-PlaylogServer {
 
     while (-not $script:StopServer) {
         try { Complete-PlaylogUpdateLookup } catch {}
+        $handled = $false
         if ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
             try { Handle-Client $client } catch {
@@ -31,14 +32,15 @@ function Start-PlaylogServer {
             } finally {
                 try { $client.Close() } catch {}
             }
-            continue
+            $handled = $true
         }
         # Heavy launcher index/import after first snapshot so boot is not blocked.
+        # Run even after a request — do not wait for an idle gap (polling used to starve this).
         if ($script:NeedsWarmup -and $script:ServedSnapshot) {
             try { Complete-PlaylogWarmup } catch {}
         }
         Update-TrackingIfDue
-        if (-not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
+        if (-not $handled -and -not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
     }
     $listener.Stop()
 }
@@ -320,6 +322,9 @@ function Invoke-Route {
         }
         # Match launcher totals before any local session can start on the new games.
         try { Sync-LauncherPlaytime | Out-Null } catch {}
+        if ($added -gt 0) {
+            try { Fill-MissingCovers | Out-Null } catch {}
+        }
         Save-Store
         Send-Snapshot $Stream 200 @{ added = $added; skipped = $skipped }
         return

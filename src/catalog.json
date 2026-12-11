@@ -1,5 +1,7 @@
 [
-  {"name": "Counter-Strike 2", "appId": "730", "platform": "steam", "exes": ["cs2.exe"], "tags": ["fps"]},
+  {"name": "Counter-Strike 2", "appId": "730", "platform": "steam", "exes": ["cs2.exe", "csgo.exe"], "tags": ["fps"]},
+  {"name": "Source SDK Base 2007", "appId": "218", "platform": "steam", "exes": ["hl2.exe"], "tags": ["mod"]},
+  {"name": "FiveM", "appId": "", "platform": "manual", "exes": ["FiveM.exe", "FiveM_GTAProcess.exe", "FiveM_GameProcess.exe"], "tags": ["multiplayer", "mod"]},
   {"name": "Dota 2", "appId": "570", "platform": "steam", "exes": ["dota2.exe"], "tags": ["moba"]},
   {"name": "Team Fortress 2", "appId": "440", "platform": "steam", "exes": [], "tags": ["fps"]},
   {"name": "Left 4 Dead 2", "appId": "550", "platform": "steam", "exes": ["left4dead2.exe"], "tags": ["co-op", "fps"]},
@@ -88,7 +90,7 @@
   {"name": "Monster Hunter Rise", "appId": "1446780", "platform": "steam", "exes": ["MonsterHunterRise.exe"], "tags": ["action"]},
   {"name": "Marvel Rivals", "appId": "2767030", "platform": "steam", "exes": ["MarvelRivals.exe"], "tags": ["fps"]},
   {"name": "THE FINALS", "appId": "2073850", "platform": "steam", "exes": ["Discovery.exe"], "tags": ["fps"]},
-  {"name": "Fortnite", "appId": "", "platform": "epic", "exes": ["FortniteClient-Win64-Shipping.exe"], "tags": ["battle royale"]},
+  {"name": "Fortnite", "appId": "", "platform": "epic", "exes": ["FortniteClient-Win64-Shipping.exe", "FortniteClient-Win64-Shipping_EAC_EOS.exe"], "tags": ["battle royale"]},
   {"name": "VALORANT", "appId": "", "platform": "riot", "exes": ["VALORANT-Win64-Shipping.exe"], "tags": ["fps"]},
   {"name": "League of Legends", "appId": "", "platform": "riot", "exes": ["League of Legends.exe"], "tags": ["moba"]},
   {"name": "Minecraft", "appId": "", "platform": "manual", "exes": ["Minecraft.Windows.exe", "Minecraft.exe"], "tags": ["sandbox"]},

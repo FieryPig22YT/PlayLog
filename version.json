@@ -1,8 +1,9 @@
 {
-  "version": "1.4.5",
+  "version": "1.4.6",
   "notes": [
-    "Playlog.exe shows the Playlog mark again in Explorer and shortcuts — the ApplicationIcon from playlog.ico is embedded in the WinForms build",
-    "Added PlaylogApp.csproj (ApplicationIcon), AssemblyInfo, and Build-Playlog.ps1 so future rebuilds keep the icon",
-    "File and product version metadata on the desktop host now report 1.4.5"
+    "Auto-adds every detected launcher game (Steam installed + owned, Epic, GOG, Riot, Xbox, FiveM, Minecraft) after boot — not only uninstalled Steam / EA / Ubisoft",
+    "Deferred library warmup always runs after the first snapshot, including after -quick restart, and no longer waits for an idle gap while the UI polls",
+    "Detects Counter-Strike 2, FiveM, and Source SDK Base 2007 (old FiveM); seeds Fortnite hours from local Epic SecondsPlayed and keeps syncing them",
+    "Auto-fetches missing covers after import; failed cover downloads keep a usable remote Steam URL instead of wiping art"
   ]
 }
