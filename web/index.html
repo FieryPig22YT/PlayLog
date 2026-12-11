@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.14</span>
+        <span id="app-version" class="app-version">1.4.15</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -131,11 +131,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.14</h2>
+  <h2 id="changes-version">1.4.15</h2>
   <ul id="changes-notes">
-    <li>Loopback stays for desktop tracking; Online keeps using the hosted API only</li>
-    <li>Faster local server: buffered HTTP, snapshot ETag/304, static file cache, drain polls before background work</li>
-    <li>Live seconds soft-save without thrashing the snapshot cache; leaner process matching</li>
+    <li>Fix in-app update badge: async GitHub lookup no longer loses its result when PowerShell enumerates a Hashtable</li>
+    <li>Force update check falls back to a sync releases/raw probe if the background lookup is stuck or empty</li>
+    <li>Update UI keeps the ! badge when a cached newer release is already known mid-check</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

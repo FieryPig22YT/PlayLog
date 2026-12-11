@@ -4094,6 +4094,38 @@ function maybeShowStartupUpdate() {
   if (!info || !info.available || ui.updateDismissed || bootSplashActive()) return;
   showUpdatePrompt(info);
 }
+function coerceUpdateAvailable(info) {
+  if (!info) return false;
+  const raw = info.available;
+  if (raw === true || raw === 1) return true;
+  if (typeof raw === "string") {
+    const text = raw.trim().toLowerCase();
+    return text === "true" || text === "1" || text === "yes";
+  }
+  return false;
+}
+function applyUpdateInfo(info, force, quiet) {
+  if (!info) return false;
+  const available = coerceUpdateAvailable(info);
+  info.available = available;
+  if (info.current) paintVersion(info);
+  if (available) {
+    ui.pendingUpdate = info;
+    paintUpdateBadge(true);
+    if (force) {
+      ui.updateDismissed = false;
+      showUpdatePrompt(info);
+    } else if (!quiet) {
+      ui.updateDismissed = false;
+      maybeShowStartupUpdate();
+    } else if (!ui.updateDismissed && !bootSplashActive()) {
+      maybeShowStartupUpdate();
+    }
+  } else {
+    paintUpdateBadge(false);
+  }
+  return available;
+}
 async function checkUpdate(force, opts) {
   const quiet = !!(opts && opts.quiet);
   if (!force && !quiet && ui.updateChecked) return;
@@ -4115,8 +4147,9 @@ async function checkUpdate(force, opts) {
         info = await api("/api/update");
       }
     }
-    // Quiet polls: if still checking, leave it; the next interval or a force check finishes it.
+    // Mid-flight: if a prior/cached probe already says available, paint the badge now.
     if (info && info.checking) {
+      if (coerceUpdateAvailable(info)) applyUpdateInfo(info, false, true);
       if (quiet) return;
       if (force) {
         toast("Still checking for updates — try again in a moment");
@@ -4125,30 +4158,15 @@ async function checkUpdate(force, opts) {
       // Boot probe timed out mid-flight: do not freeze as "checked / up to date".
       return;
     }
-    if (info && info.ok === false && !info.available) {
+    const okFlag = info && (info.ok === true || info.ok === 1 || String(info.ok).toLowerCase() === "true");
+    if (info && info.ok != null && !okFlag && !coerceUpdateAvailable(info)) {
       if (force) toast(info.error || "Could not reach GitHub releases");
       return;
     }
-    // Coerce PowerShell/JSON quirks so "False" never counts as available.
-    const available = !!(info && (info.available === true || info.available === 1 || info.available === "true"));
-    if (info) info.available = available;
+    const available = applyUpdateInfo(info, force, quiet);
     ui.updateChecked = true;
     ui.pendingUpdate = info;
-    paintVersion(info);
-    paintUpdateBadge(available);
-    if (available) {
-      if (force) {
-        ui.updateDismissed = false;
-        showUpdatePrompt(info);
-      } else if (!quiet) {
-        // Fresh app start: always offer the prompt once the boot splash is gone.
-        ui.updateDismissed = false;
-        maybeShowStartupUpdate();
-      } else if (!ui.updateDismissed && !bootSplashActive()) {
-        // Quiet recovery: if boot missed the prompt, still offer it once.
-        maybeShowStartupUpdate();
-      }
-    } else if (force) {
+    if (!available && force) {
       toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
     }
   } catch (error) {

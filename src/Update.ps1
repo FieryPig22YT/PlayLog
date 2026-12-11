@@ -365,7 +365,9 @@ function Start-PlaylogUpdateLookup {
             $result.error = $_.Exception.Message
             $result.ok = $false
         }
-        return $result
+        # PSCustomObject must not be a bare Hashtable — pipeline output enumerates
+        # hashtables into DictionaryEntry rows and the cache then looks like a failed probe.
+        return [pscustomobject]$result
     }
     [void]$ps.AddScript($scriptBlock).AddArgument($releaseUrl).AddArgument($rawUrl).AddArgument($Current)
     $script:UpdatePowerShell = $ps
@@ -378,10 +380,29 @@ function Complete-PlaylogUpdateLookup {
     if (-not $script:UpdateHandle.IsCompleted) { return }
     try {
         $rows = @($script:UpdatePowerShell.EndInvoke($script:UpdateHandle))
-        if ($rows.Count -gt 0 -and $rows[0]) {
-            $script:UpdateCache = $rows[0]
+        $row = $null
+        foreach ($item in $rows) {
+            if (-not $item) { continue }
+            # Happy path: PSCustomObject / dictionary with update fields.
+            if ($item -is [System.Collections.IDictionary] -or $item.PSObject.Properties['ok'] -or $item.PSObject.Properties['latest']) {
+                $row = $item
+                break
+            }
+        }
+        # Legacy/buggy path: Hashtable was enumerated into DictionaryEntry rows.
+        if (-not $row -and $rows.Count -gt 0 -and $rows[0] -is [System.Collections.DictionaryEntry]) {
+            $map = @{}
+            foreach ($entry in $rows) {
+                if ($entry -is [System.Collections.DictionaryEntry]) {
+                    $map[[string]$entry.Key] = $entry.Value
+                }
+            }
+            if ($map.Count -gt 0) { $row = [pscustomobject]$map }
+        }
+        if ($row) {
+            $script:UpdateCache = $row
             $script:UpdateCacheAt = Get-Date
-            try { $script:UpdateCacheOk = [bool]$rows[0].ok } catch { $script:UpdateCacheOk = $false }
+            try { $script:UpdateCacheOk = [bool]$row.ok } catch { $script:UpdateCacheOk = $false }
         }
     } catch {}
     try { $script:UpdatePowerShell.Dispose() } catch {}
@@ -432,6 +453,31 @@ function Request-PlaylogUpdate {
         Wait-PlaylogUpdateLookup -TimeoutMs 5500
         $info = Convert-PlaylogUpdateCache $script:UpdateCache
         if ($script:UpdateRunning) { $info.checking = $true }
+        # Last resort: sync probe so a stuck/broken runspace cannot strand the badge forever.
+        $needSync = $false
+        if ($script:UpdateRunning) { $needSync = $true }
+        elseif (-not $info.ok -and -not $info.available) { $needSync = $true }
+        if ($needSync) {
+            try {
+                $sync = Get-PlaylogUpdateInfo
+                $script:UpdateCache = [pscustomobject]@{
+                    current = [string]$sync.current
+                    latest = [string]$sync.latest
+                    available = [bool]$sync.available
+                    notes = @($sync.notes)
+                    tag = [string]$sync.tag
+                    ok = $true
+                    error = ''
+                }
+                $script:UpdateCacheAt = Get-Date
+                $script:UpdateCacheOk = $true
+                $info = Convert-PlaylogUpdateCache $script:UpdateCache
+                $info.checking = $false
+            } catch {
+                if (-not $info.error) { $info.error = $_.Exception.Message }
+                $info.ok = $false
+            }
+        }
         return $info
     }
     $info = Convert-PlaylogUpdateCache $script:UpdateCache

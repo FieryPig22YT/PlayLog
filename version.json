@@ -1,9 +1,8 @@
 {
-  "version": "1.4.14",
+  "version": "1.4.15",
   "notes": [
-    "Loopback stays for desktop tracking (process/library access); Online features keep using playlog-online.vercel.app only — they never replace 127.0.0.1",
-    "Faster local server: buffered HTTP reads, drain pending polls before background work, in-memory static file cache, snapshot ETag/304 for quiet polls",
-    "Tracking soft-saves live seconds (debounced disk) without invalidating the snapshot cache; structural changes still flush immediately",
-    "Leaner tracker pass: one process scan for match + CreationDate, Find-Game index, update totals only for touched games when possible"
+    "Fix in-app update badge: async GitHub lookup no longer loses its result when PowerShell enumerates a Hashtable into DictionaryEntry rows",
+    "Force update check falls back to a sync releases/raw probe if the background lookup is stuck or empty",
+    "Update UI keeps the ! badge when a cached newer release is already known mid-check, and coerces PowerShell True/False quirks"
   ]
 }
