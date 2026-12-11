@@ -2045,7 +2045,7 @@ function drawerHtml(game) {
     </div>
     <div class="stars" role="group" aria-label="Rating">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${star} star">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
     <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(game.playtimeSeconds))}</p>
-    <p class="meta">${esc(formatWhen(game.lastPlayed))}${imported ? " · includes " + esc(formatHoursLong(imported)) + " imported" : ""}</p>
+    <p class="meta">${esc(formatWhen(game.lastPlayed))}${imported ? " · " + esc(formatHoursLong(imported)) + " launcher baseline + Playlog sessions on top" : ""}</p>
     ${infoHtml(game)}
     ${game.goalHours ? `<div class="goal"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
     <div class="actions">

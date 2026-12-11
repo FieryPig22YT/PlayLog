@@ -1,8 +1,8 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "notes": [
-    "Update check from the toolbar is much faster: the server waits on GitHub releases/latest with a 3s cap instead of slow client polling",
-    "Quiet background update probes no longer block the UI for several seconds",
-    "Optimistic checking feedback on the update button while the lookup runs"
+    "Playtime order fixed: on detect/session start, launcher (Steam) totals are matched first as the baseline, then Playlog’s own timer accumulates on top",
+    "First Steam import no longer wipes local session time against the full launcher total; only later launcher growth folds ended overlap",
+    "Adding games seeds launcher hours immediately, and live open sessions are protected from mid-play catch-up folds"
   ]
 }

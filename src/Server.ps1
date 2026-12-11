@@ -313,6 +313,8 @@ function Invoke-Route {
             New-GameFromCandidate $item $status | Out-Null
             $added++
         }
+        # Match launcher totals before any local session can start on the new games.
+        try { Sync-LauncherPlaytime | Out-Null } catch {}
         Save-Store
         Send-Snapshot $Stream 200 @{ added = $added; skipped = $skipped }
         return

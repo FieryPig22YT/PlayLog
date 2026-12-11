@@ -217,7 +217,7 @@ function Update-GameTotals {
 }
 
 function Reduce-AutoPlaytime {
-    param([string]$GameId, [int]$Seconds)
+    param([string]$GameId, [int]$Seconds, [switch]$EndedOnly)
     if ($Seconds -le 0) { return $false }
     $left = [int]$Seconds
     $ended = New-Object System.Collections.Generic.List[object]
@@ -225,9 +225,10 @@ function Reduce-AutoPlaytime {
     foreach ($session in @(Get-GameSessions $GameId)) {
         if ([string]$session.source -ne 'auto') { continue }
         if ($session.endedAt) { [void]$ended.Add($session) }
-        else { [void]$open.Add($session) }
+        elseif (-not $EndedOnly) { [void]$open.Add($session) }
     }
     $changed = $false
+    # Prefer ended sessions so a live open timer is not eaten by launcher catch-up.
     foreach ($session in @($ended + $open)) {
         if ($left -le 0) { break }
         $sec = 0
@@ -320,17 +321,9 @@ function Sync-LauncherPlaytime {
             if ($map[$key].last) {
                 try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$map[$key].last).LocalDateTime } catch {}
             }
+            # Seed launcher hours as the baseline only. Local auto/manual stay on top;
+            # overlap is folded later when the launcher total grows (see growth path below).
             Add-PlaySession -GameId ([string]$game.id) -Seconds $seconds -Source 'import' -StartedAt $started -EndedAt $started | Out-Null
-            # First baseline may already include prior Playlog auto time — fold overlap out of auto.
-            $autoSum = 0
-            foreach ($session in @(Get-GameSessions ([string]$game.id))) {
-                if ([string]$session.source -eq 'auto') {
-                    try { $autoSum += [int]$session.seconds } catch {}
-                }
-            }
-            if ($autoSum -gt 0) {
-                Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds ([Math]::Min($autoSum, $seconds)) | Out-Null
-            }
             $changed = $true
         } else {
             if ([int]$imports[0].seconds -ne $seconds) {
@@ -343,9 +336,11 @@ function Sync-LauncherPlaytime {
                     $changed = $true
                 }
             }
+            # Launcher caught up with play Playlog already counted — fold that overlap out of ended auto only.
+            # Never carve into the open live session; that time stays on top of the launcher baseline.
             $growth = $seconds - $oldImport
             if ($growth -gt 0) {
-                if (Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds $growth) { $changed = $true }
+                if (Reduce-AutoPlaytime -GameId ([string]$game.id) -Seconds $growth -EndedOnly) { $changed = $true }
             }
         }
     }

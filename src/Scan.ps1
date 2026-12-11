@@ -1160,7 +1160,8 @@ function New-GameFromCandidate {
     }
     if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
     [void]$script:Store.games.Add($game)
-    if ([int]$candidate.playtimeMinutes -gt 0 -and $Item.fromScan) {
+    # Seed launcher hours as the baseline as soon as the game enters the library.
+    if ([int]$candidate.playtimeMinutes -gt 0) {
         $started = Get-Date
         if ($Item.lastPlayedUnix) {
             try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$Item.lastPlayedUnix).LocalDateTime } catch { $started = Get-Date }

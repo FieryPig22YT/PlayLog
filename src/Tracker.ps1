@@ -44,6 +44,26 @@ function Close-OpenSessions {
     return $changed
 }
 
+function Test-OpenAutoSession {
+    param([string]$GameId)
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $GameId -and [string]$session.source -eq 'auto' -and -not $session.endedAt) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-ImportSession {
+    param([string]$GameId)
+    foreach ($session in @($script:Store.sessions)) {
+        if ([string]$session.gameId -eq $GameId -and [string]$session.source -eq 'import') {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Add-RunningTime {
     param($Game, [int]$Seconds, $Now)
     $open = $null
@@ -125,6 +145,7 @@ function Update-Tracking {
     try { $foreground = [int][Playlog.WinForeground]::Pid() } catch { $foreground = 0 }
 
     $runningIds = New-Object System.Collections.Generic.List[string]
+    $runningGames = New-Object System.Collections.Generic.List[object]
     $runningSet = @{}
     $focused = $null
     foreach ($game in $trackable) {
@@ -138,10 +159,32 @@ function Update-Tracking {
         if (-not $matched) { continue }
         $id = [string]$game.id
         $runningIds.Add($id)
+        $runningGames.Add($game)
         $runningSet[$id] = $true
         # Credit while the process is alive — focus is only used to prefer which game is "now playing".
         if ($hasForeground) { $focused = $game }
-        if ($whole -gt 0) { Add-RunningTime $game $whole $now }
+    }
+
+    # Launcher baseline FIRST: refresh Steam/import totals before opening or growing a local auto session.
+    $needBaseline = $false
+    foreach ($game in $runningGames) {
+        $id = [string]$game.id
+        if (-not (Test-OpenAutoSession $id)) { $needBaseline = $true; break }
+        if ([string]$game.platform -eq 'steam' -and $game.appId -and -not (Test-ImportSession $id)) {
+            $needBaseline = $true
+            break
+        }
+    }
+    if ($needBaseline) {
+        try { Sync-LauncherPlaytime | Out-Null } catch {}
+        $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
+        foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+    }
+
+    if ($whole -gt 0) {
+        foreach ($game in $runningGames) {
+            Add-RunningTime $game $whole $now
+        }
     }
 
     $changed = Close-OpenSessions $runningIds $now
@@ -151,6 +194,7 @@ function Update-Tracking {
     }
     if (Update-StalePlaying $runningIds) { $changed = $true }
     if ($whole -gt 0 -and $runningIds.Count -gt 0) { $changed = $true }
+    if ($needBaseline) { $changed = $true }
     if ($changed) {
         foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
         Save-Store
