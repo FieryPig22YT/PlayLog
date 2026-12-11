@@ -155,6 +155,51 @@ let inflight = 0;
 let toastTimer = 0;
 let findTimer = 0;
 const fieldTimers = {};
+const BUSY_SHOW_MS = 200;
+let busyCount = 0;
+let busyShowTimer = 0;
+let busyVisible = false;
+let firstSnapshotBusy = true;
+
+function paintBusyBar(on) {
+  const bar = document.getElementById("busy-bar");
+  if (!bar) return;
+  bar.classList.toggle("is-on", !!on);
+  bar.setAttribute("aria-hidden", on ? "false" : "true");
+}
+
+function showBusy() {
+  busyCount += 1;
+  if (busyCount !== 1) return;
+  clearTimeout(busyShowTimer);
+  busyShowTimer = setTimeout(() => {
+    busyShowTimer = 0;
+    if (busyCount > 0 && !ui.exiting) {
+      busyVisible = true;
+      paintBusyBar(true);
+    }
+  }, BUSY_SHOW_MS);
+}
+
+function hideBusy() {
+  if (busyCount <= 0) return;
+  busyCount -= 1;
+  if (busyCount > 0) return;
+  clearTimeout(busyShowTimer);
+  busyShowTimer = 0;
+  if (!busyVisible) return;
+  busyVisible = false;
+  paintBusyBar(false);
+}
+
+async function withBusy(task) {
+  showBusy();
+  try {
+    return await task();
+  } finally {
+    hideBusy();
+  }
+}
 
 function loadUi() {
   try {
@@ -258,46 +303,58 @@ function structureFingerprint(snap) {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    method: opts.method || "GET",
-    headers: opts.body ? { "Content-Type": "application/json" } : undefined,
-    body: opts.body ? JSON.stringify(opts.body) : undefined
-  });
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
-  if (!res.ok) throw new Error((data && (data.error || data.message)) || res.statusText);
-  return data;
+  const quiet = !!opts.quiet;
+  if (!quiet) showBusy();
+  try {
+    const res = await fetch(path, {
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
+    if (!res.ok) throw new Error((data && (data.error || data.message)) || res.statusText);
+    return data;
+  } finally {
+    if (!quiet) hideBusy();
+  }
 }
 
 async function onlineApi(path, opts = {}) {
-  const headers = Object.assign({}, opts.headers || {});
-  const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
-  if (opts.body !== undefined && !isForm && !opts.rawBody) headers["Content-Type"] = "application/json";
-  if (ui.online.token) headers.Authorization = "Bearer " + ui.online.token;
-  const res = await fetch(ONLINE_API + path, {
-    method: opts.method || "GET",
-    headers,
-    signal: opts.signal,
-    body: opts.body === undefined
-      ? undefined
-      : isForm || opts.rawBody
-        ? opts.body
-        : JSON.stringify(opts.body)
-  });
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
-  if (!res.ok) {
-    if (res.status === 401 && ui.online.token && !opts.keepSession) {
-      clearOnlineSession();
+  const quiet = !!opts.quiet;
+  if (!quiet) showBusy();
+  try {
+    const headers = Object.assign({}, opts.headers || {});
+    const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
+    if (opts.body !== undefined && !isForm && !opts.rawBody) headers["Content-Type"] = "application/json";
+    if (ui.online.token) headers.Authorization = "Bearer " + ui.online.token;
+    const res = await fetch(ONLINE_API + path, {
+      method: opts.method || "GET",
+      headers,
+      signal: opts.signal,
+      body: opts.body === undefined
+        ? undefined
+        : isForm || opts.rawBody
+          ? opts.body
+          : JSON.stringify(opts.body)
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
+    if (!res.ok) {
+      if (res.status === 401 && ui.online.token && !opts.keepSession) {
+        clearOnlineSession();
+      }
+      const err = new Error((data && (data.error || data.message)) || res.statusText);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
-    const err = new Error((data && (data.error || data.message)) || res.statusText);
-    err.status = res.status;
-    err.data = data;
-    throw err;
+    return data;
+  } finally {
+    if (!quiet) hideBusy();
   }
-  return data;
 }
 
 function clearOnlineSession() {
@@ -551,7 +608,8 @@ function scheduleRanksPrefetch() {
     onlineApi(
       "/api/online/bundle?parts=leaderboard&scope=" + encodeURIComponent(ui.onlineScope || "global") +
       "&kind=" + encodeURIComponent(next) +
-      "&limit=50"
+      "&limit=50",
+      { quiet: true }
     ).then((extra) => {
       if (!extra) return;
       const kind = extra.kind || next;
@@ -636,7 +694,7 @@ async function syncLiveActivity(force) {
   try {
     if (!payload) {
       if (ui.online.liveSyncedKey) {
-        await onlineApi("/api/me/live", { method: "DELETE" });
+        await onlineApi("/api/me/live", { method: "DELETE", quiet: true });
         ui.online.liveSyncedKey = "";
         ui.online.liveSyncAt = now;
         ui.online.live = arr(ui.online.live).filter((item) => !item.isSelf);
@@ -644,7 +702,7 @@ async function syncLiveActivity(force) {
       }
       return;
     }
-    const data = await onlineApi("/api/me/live", { method: "PUT", body: payload });
+    const data = await onlineApi("/api/me/live", { method: "PUT", body: payload, quiet: true });
     ui.online.liveSyncedKey = key;
     ui.online.liveSyncAt = now;
     if (data && data.live) {
@@ -731,7 +789,7 @@ async function refreshOnline(force, opts) {
       "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
       "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
       "&limit=50";
-    const data = await onlineApi(query, { signal });
+    const data = await onlineApi(query, { signal, quiet: background });
     applyOnlineBundle(data);
     if (parts.indexOf("ofFriends") >= 0) onlineOfFriendsAt = Date.now();
     ui.online.loadedAt = Date.now();
@@ -862,7 +920,7 @@ async function buildLibraryCloudPayload() {
   // Prefer raw export so sessions + settings match library.json; fall back to live snapshot.
   let raw = null;
   try {
-    const res = await fetch("/api/export");
+    const res = await withBusy(() => fetch("/api/export"));
     if (res.ok) raw = await res.json();
   } catch (_) {}
   if (!raw || !arr(raw.games).length) {
@@ -1320,6 +1378,11 @@ function apply(snap, force) {
 
 async function refresh() {
   if (inflight || ui.exiting) return;
+  const showBar = firstSnapshotBusy;
+  if (showBar) {
+    firstSnapshotBusy = false;
+    showBusy();
+  }
   try {
     const headers = {};
     if (snapshotEtag) headers["If-None-Match"] = snapshotEtag;
@@ -1344,6 +1407,8 @@ async function refresh() {
     markBootReady();
   } catch (_) {
     if (!ui.snap) setBanner("Playlog stopped responding. Keep the Playlog window open.");
+  } finally {
+    if (showBar) hideBusy();
   }
 }
 
@@ -1364,7 +1429,7 @@ async function mutate(path, opts) {
 }
 
 function mutateBackground(path, opts) {
-  return mutate(path, opts).catch(() => null);
+  return mutate(path, Object.assign({}, opts || {}, { quiet: true })).catch(() => null);
 }
 
 function privacyValueOn(privacy, key) {
@@ -3240,7 +3305,7 @@ async function onClick(event) {
       if (snap && ui.themeHold === def.id) ui.themeHold = "";
     });
     if (ui.online.token) {
-      onlineApi("/api/me/preferences", { method: "PATCH", body: { theme: def.id } }).then((data) => {
+      onlineApi("/api/me/preferences", { method: "PATCH", body: { theme: def.id }, quiet: true }).then((data) => {
         if (data && data.preferences) ui.online.preferences = data.preferences;
       }).catch(() => {});
     }
@@ -3414,7 +3479,7 @@ async function onClick(event) {
     ui.online.privacy = Object.assign({}, ui.online.privacy, { [key]: next });
     ui.privacyHold = Object.assign({}, ui.privacyHold || {}, { [key]: next });
     paintPrivacySwitches();
-    onlineApi("/api/me/privacy", { method: "PATCH", body: { [key]: next } }).then((data) => {
+    onlineApi("/api/me/privacy", { method: "PATCH", body: { [key]: next }, quiet: true }).then((data) => {
       ui.online.privacy = data.privacy || Object.assign({}, ui.online.privacy, { [key]: next });
       if (ui.privacyHold) {
         delete ui.privacyHold[key];
@@ -3440,7 +3505,7 @@ async function onClick(event) {
     target.classList.toggle("on", next);
     target.setAttribute("aria-pressed", next ? "true" : "false");
     paintOnlineIfVisible(false);
-    onlineApi("/api/me/preferences", { method: "PATCH", body: { syncEnabled: next } }).then((data) => {
+    onlineApi("/api/me/preferences", { method: "PATCH", body: { syncEnabled: next }, quiet: true }).then((data) => {
       ui.online.preferences = data.preferences || Object.assign({}, ui.online.preferences, { syncEnabled: next });
       if (next) {
         ensureLibraryAutosyncLoop();
@@ -3780,14 +3845,16 @@ async function onClick(event) {
   }
   if (act === "refresh-page") {
     toast("Refreshing page");
+    showBusy();
     location.reload();
     return;
   }
   if (act === "restart-client") {
     if (!window.confirm("Restart Playlog?\n\nThe app will close briefly and reopen. Open games keep tracking after restart.")) return;
     toast("Restarting Playlog");
+    showBusy();
     try { await api("/api/restart", { method: "POST", body: {} }); }
-    catch (error) { toast(error.message); }
+    catch (error) { toast(error.message); hideBusy(); }
     return;
   }
   if (act === "show-changes") {
@@ -3859,11 +3926,13 @@ async function onClick(event) {
     button.textContent = "Updating…";
     await new Promise((resolve) => setTimeout(resolve, 30));
     try {
+      showBusy();
       await api("/api/update", { method: "POST" });
       document.getElementById("update-title").textContent = "Playlog is updating";
       document.getElementById("update-from").textContent = "It will close and open again. Your games stay on this PC.";
       document.getElementById("update-notes").innerHTML = "";
     } catch (error) {
+      hideBusy();
       button.disabled = false;
       button.textContent = "Update";
       toast(error.message);
@@ -4107,7 +4176,7 @@ document.getElementById("q").addEventListener("input", (event) => {
 document.getElementById("backdrop").addEventListener("click", closeDrawer);
 document.getElementById("btn-data").addEventListener("click", () => api("/api/open-data", { method: "POST" }).catch((error) => toast(error.message)));
 document.getElementById("btn-export").addEventListener("click", async () => {
-  const res = await fetch("/api/export");
+  const res = await withBusy(() => fetch("/api/export"));
   const blob = await res.blob();
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
@@ -4251,18 +4320,19 @@ async function checkUpdate(force, opts) {
   ui.updateChecking = true;
   try {
     // Force: server waits on GitHub (~5s cap). Quiet: one non-blocking probe.
+    const probe = { quiet };
     const path = force ? "/api/update?force=1" : "/api/update";
-    let info = await api(path);
+    let info = await api(path, probe);
     if (force) {
       for (let i = 0; i < 24 && info && info.checking; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         // Keep force=1 so a cold/negative cache cannot strand the poll as "checking".
-        info = await api("/api/update?force=1");
+        info = await api("/api/update?force=1", probe);
       }
     } else if (!quiet && info && info.checking) {
       for (let i = 0; i < 40 && info && info.checking; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        info = await api("/api/update");
+        info = await api("/api/update", probe);
       }
     }
     // Mid-flight: if a prior/cached probe already says available, paint the badge now.

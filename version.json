@@ -1,9 +1,7 @@
 {
-  "version": "1.4.23",
+  "version": "1.4.24",
   "notes": [
-    "Reinstalling 1.4.22 still launched the old 1.4.20 Playlog.exe from the release zip, which never left the host splash",
-    "Desktop host now waits for the tracker, then opens the library UI directly instead of swapping a host splash document",
-    "Updates keep a newer local Playlog.exe and can install a Windows-built host from the GitHub Release when that file is attached",
-    "Tracker binds 127.0.0.1:48123 before native compile and store load, logs start failures to data/tracker-start.log, and the host waits for that port instead of giving up after 15 seconds"
+    "A thin loading bar along the bottom of the window shows when refresh, Online, covers, library sync, and other slow actions are still working",
+    "The bar waits a moment before appearing so instant clicks do not flash, and overlapping requests keep it visible until the last one finishes"
   ]
 }

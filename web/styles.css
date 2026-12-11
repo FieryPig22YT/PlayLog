@@ -1455,6 +1455,37 @@ article.card.is-live > button.card,
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 body.has-now #toast { bottom: 84px; }
+#busy-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  z-index: 58;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  background: color-mix(in srgb, var(--lime) 18%, transparent);
+  box-shadow: 0 -10px 22px color-mix(in srgb, var(--glow) 42%, transparent);
+  transition: opacity 0.16s ease;
+}
+#busy-bar.is-on { opacity: 1; }
+#busy-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, var(--lime), var(--lime-2), color-mix(in srgb, var(--pink) 80%, var(--lime)), transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--lime) 72%, transparent);
+  animation: busy-slide 1.15s ease-in-out infinite;
+}
+@keyframes busy-slide {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(340%); }
+}
+body.exiting #busy-bar { opacity: 0; }
 .update-layer {
   position: fixed;
   inset: 0;
@@ -1775,6 +1806,11 @@ body.has-now #toast { bottom: 84px; }
     transform: none;
     opacity: 1;
   }
+  #busy-bar::before {
+    width: 100%;
+    transform: none;
+    opacity: 0.88;
+  }
   .boot-flow,
   .boot-glass,
   .boot-glass::before,
@@ -1805,7 +1841,8 @@ body.has-now #toast { bottom: 84px; }
   body.exiting #backdrop,
   body.exiting #toast,
   body.exiting #update,
-  body.exiting #changes {
+  body.exiting #changes,
+  #busy-bar {
     animation: none !important;
   }
   .exit.show {
