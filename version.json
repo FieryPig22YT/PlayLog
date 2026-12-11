@@ -1,8 +1,7 @@
 {
-  "version": "1.4.8",
+  "version": "1.4.9",
   "notes": [
-    "Discord Rich Presence elapsed time now matches the in-app session clock",
-    "Presence timestamps.start uses the open auto session startedAt (including mid-session process CreationDate seeding)",
-    "If the session start is corrected after attach, Discord presence is refreshed so the timer stays in sync"
+    "Added a root README that explains how Playlog fits together: desktop shell, loopback server, tracking, Online, updates, and Discord Rich Presence",
+    "Documented quick start, privacy boundaries (local vs Online), and the version.json release checklist for in-app updates"
   ]
 }
