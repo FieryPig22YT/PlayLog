@@ -1,3 +1,6 @@
+const ONLINE_API = "https://playlog-online.vercel.app";
+const ONLINE_TOKEN_KEY = "playlog-online-token";
+
 const ui = {
   view: "library",
   query: "",
@@ -19,6 +22,27 @@ const ui = {
   processes: [],
   scanning: false,
   board: "records",
+  onlineTab: "account",
+  onlineScope: "global",
+  onlineBusy: false,
+  onlineError: "",
+  onlineAuthMode: "sign-in",
+  online: {
+    token: "",
+    user: null,
+    profile: null,
+    privacy: null,
+    preferences: null,
+    friends: [],
+    pending: [],
+    ofFriends: [],
+    leaderboard: [],
+    feed: [],
+    lookedUp: null,
+    sync: null,
+    lastSyncAt: "",
+    loadedAt: 0
+  },
   theme: "ink",
   queue: []
 };
@@ -72,10 +96,15 @@ const fieldTimers = {};
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem("playlog-ui") || "{}");
-    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board"].forEach((key) => {
+    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board", "onlineTab", "onlineScope"].forEach((key) => {
       if (saved[key] !== undefined) ui[key] = saved[key];
     });
   } catch (_) {}
+  try {
+    ui.online.token = localStorage.getItem(ONLINE_TOKEN_KEY) || "";
+  } catch (_) {
+    ui.online.token = "";
+  }
 }
 function saveUi() {
   localStorage.setItem("playlog-ui", JSON.stringify({
@@ -86,8 +115,17 @@ function saveUi() {
     onlyFav: ui.onlyFav,
     onlyOff: ui.onlyOff,
     showHidden: ui.showHidden,
-    board: ui.board
+    board: ui.board,
+    onlineTab: ui.onlineTab,
+    onlineScope: ui.onlineScope
   }));
+}
+function saveOnlineToken(token) {
+  ui.online.token = token || "";
+  try {
+    if (token) localStorage.setItem(ONLINE_TOKEN_KEY, token);
+    else localStorage.removeItem(ONLINE_TOKEN_KEY);
+  } catch (_) {}
 }
 
 function esc(value) {
@@ -114,7 +152,179 @@ async function api(path, opts = {}) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
-  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  if (!res.ok) throw new Error((data && (data.error || data.message)) || res.statusText);
+  return data;
+}
+
+async function onlineApi(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (ui.online.token) headers.Authorization = "Bearer " + ui.online.token;
+  const res = await fetch(ONLINE_API + path, {
+    method: opts.method || "GET",
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
+  if (!res.ok) {
+    if (res.status === 401 && ui.online.token && !opts.keepSession) {
+      clearOnlineSession();
+    }
+    throw new Error((data && (data.error || data.message)) || res.statusText);
+  }
+  return data;
+}
+
+function clearOnlineSession() {
+  saveOnlineToken("");
+  ui.online.user = null;
+  ui.online.profile = null;
+  ui.online.privacy = null;
+  ui.online.preferences = null;
+  ui.online.friends = [];
+  ui.online.pending = [];
+  ui.online.ofFriends = [];
+  ui.online.leaderboard = [];
+  ui.online.feed = [];
+  ui.online.lookedUp = null;
+  ui.online.sync = null;
+  ui.online.lastSyncAt = "";
+  ui.online.loadedAt = 0;
+}
+
+function onlineSignedIn() {
+  return !!(ui.online.token && ui.online.user);
+}
+
+function onlineAvatar(user, size) {
+  const name = (user && (user.displayName || user.username || user.name)) || "?";
+  const letter = esc((name || "?").trim().charAt(0).toUpperCase() || "?");
+  const url = user && user.avatarUrl;
+  const img = url ? `<img alt="" src="${esc(url)}" onerror="this.remove()" />` : "";
+  return `<div class="cover${size === "tiny" ? " tiny" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${img}</div>`;
+}
+
+function gameKeyFor(game) {
+  if (!game) return "";
+  if (game.platform === "steam" && game.appId) return "steam:" + game.appId;
+  return (game.platform || "manual") + ":" + (game.id || game.name || "game");
+}
+
+function playtimePayload() {
+  return games().filter((game) => !game.hidden).slice(0, 2000).map((game) => {
+    const played = sessions().filter((session) => session.gameId === game.id && session.source !== "import");
+    let lastPlayedAt = null;
+    if (game.lastPlayed) {
+      const date = new Date(game.lastPlayed);
+      if (!Number.isNaN(date.getTime())) lastPlayedAt = date.toISOString();
+    }
+    return {
+      gameKey: gameKeyFor(game),
+      gameName: game.name || "Game",
+      steamAppId: game.platform === "steam" && game.appId ? String(game.appId) : null,
+      totalSeconds: Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0)),
+      sessionCount: played.length,
+      lastPlayedAt
+    };
+  });
+}
+
+async function refreshOnline(force) {
+  if (!ui.online.token) return false;
+  if (ui.onlineBusy) return false;
+  if (!force && ui.online.loadedAt && Date.now() - ui.online.loadedAt < 20000 && ui.online.user) return true;
+  ui.onlineBusy = true;
+  ui.onlineError = "";
+  try {
+    const me = await onlineApi("/api/me/profile");
+    ui.online.user = me.user || null;
+    ui.online.profile = me.profile || null;
+    const [privacy, prefs, friends, board, feed, ofFriends, sync] = await Promise.all([
+      onlineApi("/api/me/privacy"),
+      onlineApi("/api/me/preferences"),
+      onlineApi("/api/friends"),
+      onlineApi("/api/leaderboards/playtime?scope=" + encodeURIComponent(ui.onlineScope || "global") + "&limit=50"),
+      onlineApi("/api/activity/feed"),
+      onlineApi("/api/friends/of-friends"),
+      onlineApi("/api/me/sync")
+    ]);
+    ui.online.privacy = privacy.privacy || null;
+    ui.online.preferences = prefs.preferences || null;
+    ui.online.friends = arr(friends.friends);
+    ui.online.pending = arr(friends.pending);
+    ui.online.leaderboard = arr(board.leaderboard);
+    ui.online.feed = arr(feed.feed);
+    ui.online.ofFriends = arr(ofFriends.ofFriends);
+    ui.online.sync = sync.sync || sync || null;
+    ui.online.loadedAt = Date.now();
+    if (ui.view === "online" && !editingText("#view")) render(true);
+    return true;
+  } catch (error) {
+    ui.onlineError = error.message || "Online unavailable";
+    if (ui.view === "online" && !editingText("#view")) render(true);
+    return false;
+  } finally {
+    ui.onlineBusy = false;
+  }
+}
+
+async function onlineSignIn(email, password) {
+  const data = await onlineApi("/api/auth/sign-in/email", {
+    method: "POST",
+    body: { email, password },
+    keepSession: true
+  });
+  if (!data || !data.token) throw new Error("No session token returned");
+  saveOnlineToken(data.token);
+  ui.online.user = data.user || null;
+  await refreshOnline(true);
+}
+
+async function onlineSignUp(name, email, password) {
+  const data = await onlineApi("/api/auth/sign-up/email", {
+    method: "POST",
+    body: { name, email, password },
+    keepSession: true
+  });
+  if (!data || !data.token) throw new Error("No session token returned");
+  saveOnlineToken(data.token);
+  ui.online.user = data.user || null;
+  await refreshOnline(true);
+}
+
+async function onlineSignOut() {
+  try {
+    if (ui.online.token) {
+      await onlineApi("/api/auth/sign-out", { method: "POST", body: {}, keepSession: true });
+    }
+  } catch (_) {}
+  clearOnlineSession();
+  render(true);
+}
+
+async function syncPlaytimeOnline() {
+  const gamesPayload = playtimePayload();
+  const data = await onlineApi("/api/me/playtime", {
+    method: "PUT",
+    body: { games: gamesPayload }
+  });
+  try {
+    const prior = ui.online.sync && ui.online.sync.libraryRevision != null
+      ? String(ui.online.sync.libraryRevision)
+      : "0";
+    const next = String((Number(prior) || 0) + 1);
+    await onlineApi("/api/me/sync", {
+      method: "PATCH",
+      body: {
+        libraryRevision: next,
+        deviceLabel: "Playlog desktop"
+      }
+    });
+  } catch (_) {}
+  ui.online.lastSyncAt = new Date().toISOString();
+  await refreshOnline(true);
   return data;
 }
 
@@ -429,6 +639,28 @@ function matchesQuery(text) {
 function viewKey() {
   if (ui.view === "add") return "add";
   if (ui.view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
+  if (ui.view === "online") {
+    const o = ui.online;
+    return [
+      "online",
+      ui.onlineTab,
+      ui.onlineScope,
+      ui.onlineAuthMode,
+      ui.onlineBusy ? 1 : 0,
+      ui.onlineError || "",
+      o.token ? 1 : 0,
+      o.user && o.user.id || "",
+      o.profile && o.profile.username || "",
+      o.friends.length,
+      o.pending.length,
+      o.ofFriends.length,
+      o.leaderboard.length,
+      o.feed.length,
+      o.lookedUp && o.lookedUp.profile && o.lookedUp.profile.username || "",
+      o.lastSyncAt || "",
+      o.loadedAt || 0
+    ].join("|");
+  }
   if (ui.view === "board") {
     const pack = trackers();
     const blob = ["goals", "missions", "achievements", "records", "counters"].map((key) => (
@@ -783,6 +1015,225 @@ function settingsHtml() {
       <p>Missing art is looked up on Steam. Open a game to search for a different cover if the saved one is wrong.</p>
       <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
+    <section class="panel">
+      <h2>Online</h2>
+      <p>Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC.</p>
+      <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? "Open online account" : "Sign in online"}</button>
+    </section>
+  </div>`;
+}
+
+function privacyToggle(key, label, on) {
+  return `<button type="button" class="switch${on ? " on" : ""}" data-act="online-privacy" data-key="${esc(key)}" aria-pressed="${on ? "true" : "false"}"><span>${esc(label)}</span></button>`;
+}
+
+function onlineAuthHtml() {
+  const mode = ui.onlineAuthMode === "sign-up" ? "sign-up" : "sign-in";
+  const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
+  if (mode === "sign-up") {
+    return `<div class="online-auth panel">
+      <h2>Create account</h2>
+      <p>Email and password for PlayLog Online. Sessions use a bearer token stored only on this PC.</p>
+      ${err}
+      <label class="field"><span>Display name</span><input id="online-name" autocomplete="nickname" /></label>
+      <label class="field"><span>Email</span><input id="online-email" type="email" autocomplete="email" /></label>
+      <label class="field"><span>Password</span><input id="online-password" type="password" autocomplete="new-password" /></label>
+      <div class="actions">
+        <button type="button" class="primary" data-act="online-signup" ${ui.onlineBusy ? "disabled" : ""}>Create account</button>
+        <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-in">Have an account?</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="online-auth panel">
+    <h2>Sign in</h2>
+    <p>Connect this Playlog window to PlayLog Online. Local library tracking keeps working either way.</p>
+    ${err}
+    <label class="field"><span>Email</span><input id="online-email" type="email" autocomplete="email" /></label>
+    <label class="field"><span>Password</span><input id="online-password" type="password" autocomplete="current-password" /></label>
+    <div class="actions">
+      <button type="button" class="primary" data-act="online-signin" ${ui.onlineBusy ? "disabled" : ""}>Sign in</button>
+      <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-up">Create account</button>
+    </div>
+  </div>`;
+}
+
+function onlineAccountHtml() {
+  if (!onlineSignedIn()) return onlineAuthHtml();
+  const profile = ui.online.profile || {};
+  const privacy = ui.online.privacy || {};
+  const user = ui.online.user || {};
+  const sync = ui.online.sync || {};
+  const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
+  const last = ui.online.lastSyncAt || sync.lastSyncedAt;
+  return `<div class="online-grid">
+    <section class="panel">
+      <div class="online-head">${onlineAvatar(profile, "tiny")}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p></div></div>
+      ${err}
+      <label class="field"><span>Username</span><input id="online-username" value="${esc(profile.username || "")}" /></label>
+      <label class="field"><span>Display name</span><input id="online-display" value="${esc(profile.displayName || "")}" /></label>
+      <label class="field"><span>Bio</span><textarea id="online-bio" rows="3">${esc(profile.bio || "")}</textarea></label>
+      <div class="actions">
+        <button type="button" class="primary" data-act="online-save-profile" ${ui.onlineBusy ? "disabled" : ""}>Save profile</button>
+        <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>Refresh</button>
+        <button type="button" class="ghost" data-act="online-signout">Sign out</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Privacy</h2>
+      <p>Control what friends and leaderboards can see.</p>
+      ${privacyToggle("showPlaytime", "Show playtime on profile", privacy.showPlaytime !== false)}
+      ${privacyToggle("showLibrary", "Show library to friends", !!privacy.showLibrary)}
+      ${privacyToggle("showActivity", "Show activity in feed", privacy.showActivity !== false)}
+      ${privacyToggle("showOnLeaderboards", "Appear on leaderboards", privacy.showOnLeaderboards !== false)}
+      ${privacyToggle("allowFriendRequests", "Allow friend requests", privacy.allowFriendRequests !== false)}
+    </section>
+    <section class="panel">
+      <h2>Sync playtime</h2>
+      <p>Upload aggregate hours from this PC. Install paths and notes stay local.</p>
+      <p class="meta">${esc(playtimePayload().length + " games ready")} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"}</p>
+      <div class="actions">
+        <button type="button" class="primary" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>Sync now</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Find a player</h2>
+      <p>Look up a public profile by username.</p>
+      <label class="field"><span>Username</span><input id="online-lookup" placeholder="username" /></label>
+      <div class="actions"><button type="button" class="ghost" data-act="online-lookup">View profile</button></div>
+      ${onlineLookedUpHtml()}
+    </section>
+  </div>`;
+}
+
+function onlineLookedUpHtml() {
+  const data = ui.online.lookedUp;
+  if (!data || !data.profile) return "";
+  const profile = data.profile;
+  const play = data.playtime;
+  const games = play && arr(play.topGames).length
+    ? `<div class="stack">${arr(play.topGames).slice(0, 5).map((game) => `<div class="tile online-tile"><strong>${esc(game.gameName)}</strong><span class="meta">${esc(formatHours(game.totalSeconds))}</span></div>`).join("")}</div>`
+    : `<p class="muted">Playtime hidden or empty.</p>`;
+  return `<div class="online-lookup">
+    <div class="online-head">${onlineAvatar(profile, "tiny")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p></div></div>
+    ${profile.bio ? `<p>${esc(profile.bio)}</p>` : ""}
+    ${play ? `<p class="meta">${esc(formatHours(play.totalSeconds))} across ${esc(String(play.gameCount))} games</p>` : ""}
+    ${games}
+    ${data.relation === "other" ? `<div class="actions"><button type="button" class="primary" data-act="online-friend-request" data-username="${esc(profile.username)}">Add friend</button></div>` : ""}
+  </div>`;
+}
+
+function onlinePersonRow(user, actions) {
+  if (!user) return "";
+  return `<article class="online-row">
+    ${onlineAvatar(user, "tiny")}
+    <div class="grow"><strong>${esc(user.displayName || user.username || "Player")}</strong><p class="meta">@${esc(user.username || "")}</p></div>
+    <div class="actions">${actions || ""}</div>
+  </article>`;
+}
+
+function onlineFriendsHtml() {
+  if (!onlineSignedIn()) return onlineAuthHtml();
+  const friends = ui.online.friends;
+  const pending = ui.online.pending;
+  const incoming = pending.filter((item) => item.direction === "incoming");
+  const outgoing = pending.filter((item) => item.direction === "outgoing");
+  const suggestions = ui.online.ofFriends;
+  const friendRows = friends.length
+    ? friends.map((item) => onlinePersonRow(item.user, `
+        <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user && item.user.username || "")}">Profile</button>
+        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Remove</button>`)).join("")
+    : `<p class="muted">No friends yet. Send a request by username.</p>`;
+  const incomingRows = incoming.length
+    ? incoming.map((item) => onlinePersonRow(item.user, `
+        <button type="button" class="primary" data-act="online-friend-accept" data-id="${esc(item.id)}">Accept</button>
+        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Decline</button>`)).join("")
+    : "";
+  const outgoingRows = outgoing.length
+    ? outgoing.map((item) => onlinePersonRow(item.user, `
+        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Cancel</button>`)).join("")
+    : "";
+  const suggestRows = suggestions.length
+    ? suggestions.map((user) => onlinePersonRow(user, `
+        <span class="meta">${esc(String(user.mutualFriendCount || 0))} mutual</span>
+        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
+    : `<p class="muted">No suggestions yet.</p>`;
+  return `<div class="online-grid">
+    <section class="panel">
+      <h2>Add friend</h2>
+      <label class="field"><span>Username</span><input id="online-friend-user" placeholder="username" /></label>
+      <div class="actions"><button type="button" class="primary" data-act="online-friend-request">Send request</button></div>
+    </section>
+    <section class="panel">
+      <h2>Friends</h2>
+      <div class="stack">${friendRows}</div>
+    </section>
+    ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
+    <section class="panel">
+      <h2>People you may know</h2>
+      <div class="stack">${suggestRows}</div>
+    </section>
+  </div>`;
+}
+
+function onlineRanksHtml() {
+  if (!onlineSignedIn()) return onlineAuthHtml();
+  const rows = ui.online.leaderboard;
+  const list = rows.length
+    ? rows.map((row) => `<article class="online-row${row.isSelf ? " self" : ""}">
+        <span class="online-rank">${esc(String(row.rank))}</span>
+        ${onlineAvatar(row, "tiny")}
+        <div class="grow"><strong>${esc(row.displayName || row.username)}</strong><p class="meta">@${esc(row.username)} · ${esc(String(row.gameCount))} games</p></div>
+        <em>${esc(formatHours(row.totalSeconds))}</em>
+        <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">Open</button>
+      </article>`).join("")
+    : `<p class="muted">No ranked playtime yet. Sync from Account to appear.</p>`;
+  return `<div class="online-board">
+    <div class="board-nav">
+      <button type="button" data-act="online-scope" data-scope="global" class="${ui.onlineScope === "global" ? "on" : ""}">Global</button>
+      <button type="button" data-act="online-scope" data-scope="friends" class="${ui.onlineScope === "friends" ? "on" : ""}">Friends</button>
+    </div>
+    <section class="panel"><div class="stack">${list}</div></section>
+  </div>`;
+}
+
+function onlineFeedLabel(item) {
+  const who = item.user ? (item.user.displayName || item.user.username) : "Someone";
+  const payload = item.payload || {};
+  if (item.type === "playtime_sync") return who + " synced " + (payload.gameCount || 0) + " games";
+  if (item.type === "friend_request_sent") return who + " sent a friend request" + (payload.username ? " to @" + payload.username : "");
+  if (item.type === "friend_accepted") return who + " accepted a friend request";
+  return who + " · " + (item.type || "activity");
+}
+
+function onlineFeedHtml() {
+  if (!onlineSignedIn()) return onlineAuthHtml();
+  const feed = ui.online.feed;
+  const rows = feed.length
+    ? feed.map((item) => `<article class="online-row">
+        ${onlineAvatar(item.user, "tiny")}
+        <div class="grow"><strong>${esc(onlineFeedLabel(item))}</strong><p class="meta">${esc(formatWhen(item.createdAt))}</p></div>
+        ${item.user && item.user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user.username)}">Profile</button>` : ""}
+      </article>`).join("")
+    : `<p class="muted">No online activity yet. Sync playtime or add friends to fill the feed.</p>`;
+  return `<section class="panel"><div class="stack">${rows}</div></section>`;
+}
+
+function onlineHtml() {
+  const tabs = [
+    ["account", "Account"],
+    ["friends", "Friends"],
+    ["ranks", "Ranks"],
+    ["feed", "Feed"]
+  ];
+  const body = {
+    account: onlineAccountHtml,
+    friends: onlineFriendsHtml,
+    ranks: onlineRanksHtml,
+    feed: onlineFeedHtml
+  }[ui.onlineTab] || onlineAccountHtml;
+  return `<div class="online board">
+    <div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="online-tab" data-tab="${id}" class="${ui.onlineTab === id ? "on" : ""}">${label}</button>`).join("")}</div>
+    ${body()}
   </div>`;
 }
 
@@ -1197,12 +1648,14 @@ function updateChrome() {
     library: ["Library", "Your games"],
     board: ["Board", "Records & goals"],
     activity: ["Activity", "Recent sessions"],
+    online: ["Online", onlineSignedIn() ? ("@" + ((ui.online.profile && ui.online.profile.username) || "account")) : "Accounts & friends"],
     add: ["Add", "Grow the library"],
     settings: ["Settings", "Presence & covers"]
   };
-  document.getElementById("kicker").textContent = titles[ui.view][0];
-  document.getElementById("title").textContent = titles[ui.view][1];
-  document.getElementById("search-wrap").hidden = ui.view === "add" || ui.view === "settings";
+  const title = titles[ui.view] || titles.library;
+  document.getElementById("kicker").textContent = title[0];
+  document.getElementById("title").textContent = title[1];
+  document.getElementById("search-wrap").hidden = ui.view === "add" || ui.view === "settings" || ui.view === "online";
   document.querySelectorAll(".nav-links button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === ui.view);
   });
@@ -1230,7 +1683,7 @@ function render(force) {
   const changed = ui.builtView !== ui.view || (ui.view !== "add" && key !== ui.builtKey);
   if ((force || !editingText("#view")) && (force || changed)) {
     const top = view.scrollTop;
-    const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, add: addHtml, settings: settingsHtml };
+    const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, online: onlineHtml, add: addHtml, settings: settingsHtml };
     view.innerHTML = (pages[ui.view] || libraryHtml)();
     if (ui.builtView === ui.view) view.scrollTop = top;
     ui.builtView = ui.view;
@@ -1358,6 +1811,7 @@ function setView(view) {
     page.classList.add("view-in");
   }
   if (view === "add") loadProcesses();
+  if (view === "online" && ui.online.token) refreshOnline(false);
   render(true);
 }
 function finishBoot() {
@@ -1505,6 +1959,178 @@ async function onClick(event) {
     ui.board = target.dataset.board || "records";
     saveUi();
     render(true);
+    return;
+  }
+  if (act === "goto-online") {
+    setView("online");
+    return;
+  }
+  if (act === "online-tab") {
+    ui.onlineTab = target.dataset.tab || "account";
+    saveUi();
+    render(true);
+    return;
+  }
+  if (act === "online-scope") {
+    ui.onlineScope = target.dataset.scope === "friends" ? "friends" : "global";
+    saveUi();
+    ui.online.loadedAt = 0;
+    refreshOnline(true);
+    render(true);
+    return;
+  }
+  if (act === "online-auth-mode") {
+    ui.onlineAuthMode = target.dataset.mode === "sign-up" ? "sign-up" : "sign-in";
+    ui.onlineError = "";
+    render(true);
+    return;
+  }
+  if (act === "online-signin" || act === "online-signup") {
+    const email = (document.getElementById("online-email") || {}).value || "";
+    const password = (document.getElementById("online-password") || {}).value || "";
+    const name = (document.getElementById("online-name") || {}).value || "";
+    if (!email.trim() || !password) {
+      toast("Email and password are required");
+      return;
+    }
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      if (act === "online-signup") {
+        if (!name.trim()) throw new Error("Display name is required");
+        await onlineSignUp(name.trim(), email.trim(), password);
+        toast("Account created");
+      } else {
+        await onlineSignIn(email.trim(), password);
+        toast("Signed in");
+      }
+      ui.onlineTab = "account";
+    } catch (error) {
+      ui.onlineError = error.message || "Sign-in failed";
+      toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-signout") {
+    await onlineSignOut();
+    toast("Signed out");
+    return;
+  }
+  if (act === "online-refresh") {
+    await refreshOnline(true);
+    toast(ui.onlineError || "Online refreshed");
+    return;
+  }
+  if (act === "online-save-profile") {
+    const username = ((document.getElementById("online-username") || {}).value || "").trim();
+    const displayName = ((document.getElementById("online-display") || {}).value || "").trim();
+    const bio = ((document.getElementById("online-bio") || {}).value || "").trim();
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      const body = {};
+      if (username) body.username = username;
+      if (displayName) body.displayName = displayName;
+      body.bio = bio;
+      const data = await onlineApi("/api/me/profile", { method: "PATCH", body });
+      ui.online.profile = data.profile || ui.online.profile;
+      toast("Profile saved");
+      await refreshOnline(true);
+    } catch (error) {
+      ui.onlineError = error.message || "Could not save profile";
+      toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-privacy") {
+    const key = target.dataset.key;
+    if (!key || !ui.online.privacy) return;
+    const next = !ui.online.privacy[key];
+    try {
+      const data = await onlineApi("/api/me/privacy", { method: "PATCH", body: { [key]: next } });
+      ui.online.privacy = data.privacy || Object.assign({}, ui.online.privacy, { [key]: next });
+      render(true);
+      toast("Privacy updated");
+    } catch (error) {
+      toast(error.message || "Could not update privacy");
+    }
+    return;
+  }
+  if (act === "online-sync") {
+    ui.onlineBusy = true;
+    ui.onlineError = "";
+    render(true);
+    try {
+      const data = await syncPlaytimeOnline();
+      toast("Synced " + (data && data.upserted != null ? data.upserted : playtimePayload().length) + " games");
+    } catch (error) {
+      ui.onlineError = error.message || "Sync failed";
+      toast(ui.onlineError);
+    } finally {
+      ui.onlineBusy = false;
+      render(true);
+    }
+    return;
+  }
+  if (act === "online-friend-request") {
+    const typed = ((document.getElementById("online-friend-user") || {}).value || "").trim();
+    const username = (target.dataset.username || typed || "").trim().toLowerCase();
+    if (!username) {
+      toast("Enter a username");
+      return;
+    }
+    try {
+      await onlineApi("/api/friends/request", { method: "POST", body: { username } });
+      toast("Friend request sent");
+      await refreshOnline(true);
+    } catch (error) {
+      toast(error.message || "Could not send request");
+    }
+    return;
+  }
+  if (act === "online-friend-accept") {
+    try {
+      await onlineApi("/api/friends/" + encodeURIComponent(id) + "/accept", { method: "POST", body: {} });
+      toast("Friend added");
+      await refreshOnline(true);
+    } catch (error) {
+      toast(error.message || "Could not accept");
+    }
+    return;
+  }
+  if (act === "online-friend-remove") {
+    try {
+      await onlineApi("/api/friends/" + encodeURIComponent(id) + "/remove", { method: "POST", body: {} });
+      toast("Updated");
+      await refreshOnline(true);
+    } catch (error) {
+      toast(error.message || "Could not update friendship");
+    }
+    return;
+  }
+  if (act === "online-lookup" || act === "online-lookup-user") {
+    const typed = ((document.getElementById("online-lookup") || {}).value || "").trim();
+    const username = (target.dataset.username || typed || "").trim().toLowerCase();
+    if (!username) {
+      toast("Enter a username");
+      return;
+    }
+    try {
+      ui.online.lookedUp = await onlineApi("/api/users/" + encodeURIComponent(username));
+      ui.onlineTab = "account";
+      saveUi();
+      render(true);
+    } catch (error) {
+      toast(error.message || "User not found");
+    }
     return;
   }
   if (act === "tracker-add") {
@@ -1955,8 +2581,11 @@ function maybeShowStartupUpdate() {
   if (!info || !info.available || ui.updateDismissed || bootSplashActive()) return;
   showUpdatePrompt(info);
 }
-async function checkUpdate(force) {
-  if (!force && ui.updateChecked) return;
+async function checkUpdate(force, opts) {
+  const quiet = !!(opts && opts.quiet);
+  if (!force && !quiet && ui.updateChecked) return;
+  if (ui.updateChecking) return;
+  ui.updateChecking = true;
   try {
     let info = await api("/api/update");
     for (let i = 0; i < 24 && info && info.checking; i += 1) {
@@ -1971,16 +2600,19 @@ async function checkUpdate(force) {
       if (force) {
         ui.updateDismissed = false;
         showUpdatePrompt(info);
-      } else {
+      } else if (!quiet) {
         // Fresh app start: always offer the prompt once the boot splash is gone.
         ui.updateDismissed = false;
         maybeShowStartupUpdate();
       }
+      // Quiet polls only refresh the badge; they do not reopen the prompt.
     } else if (force) {
       toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
     }
   } catch (error) {
     if (force) toast(error.message || "Could not check for updates");
+  } finally {
+    ui.updateChecking = false;
   }
 }
 window.checkPlaylogUpdate = function () {
@@ -1992,7 +2624,10 @@ window.checkPlaylogUpdate = function () {
 loadUi();
 ui.updateDismissed = false;
 ui.updateChecked = false;
+ui.updateChecking = false;
 refresh();
 checkUpdate();
+if (ui.online.token) refreshOnline(true);
 setTimeout(finishBoot, 2200);
 setInterval(refresh, 4000);
+setInterval(function () { checkUpdate(false, { quiet: true }); }, 10000);

@@ -1,8 +1,11 @@
 {
-  "version": "1.3.1",
+  "version": "1.3.2",
   "notes": [
-    "Opening boot splash has bouncing loading dots",
-    "Smoother logo and wordmark entrance on launch",
-    "Boot motion respects reduced-motion preferences"
+    "Add Online view for PlayLog Online accounts with bearer sessions",
+    "Sign in / sign up, edit profile, and privacy toggles from the desktop UI",
+    "Friends requests, accept/remove, and of-friends suggestions",
+    "Global and friends playtime leaderboards plus the light activity feed",
+    "Sync aggregate playtime to the online API without leaving local tracking",
+    "Poll for updates every 10 seconds so the badge appears without restarting"
   ]
 }

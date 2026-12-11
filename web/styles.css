@@ -1626,3 +1626,84 @@ body.has-now #toast { bottom: 84px; }
     box-shadow: none;
   }
 }
+
+.online { display: flex; flex-direction: column; gap: 18px; }
+.online-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.online-grid .panel h2,
+.online-auth h2 {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 28px;
+  letter-spacing: -0.015em;
+  margin: 0 0 6px;
+}
+.online-auth .field:last-of-type { margin-bottom: 14px; }
+.online-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.online-head strong {
+  display: block;
+  font-family: var(--display);
+  font-size: 22px;
+  letter-spacing: -0.015em;
+}
+.online-head .meta { margin-top: 2px; }
+.online-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  background: var(--glass, color-mix(in srgb, var(--card) 58%, transparent));
+  backdrop-filter: blur(var(--blur, 20px)) saturate(1.1);
+  -webkit-backdrop-filter: blur(var(--blur, 20px)) saturate(1.1);
+}
+.online-row.self {
+  border-color: color-mix(in srgb, var(--lime) 42%, var(--line));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lime) 18%, transparent);
+}
+.online-row .grow { min-width: 0; flex: 1; }
+.online-row .grow strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.online-row em {
+  font-style: normal;
+  font-family: var(--display);
+  font-weight: 650;
+  color: var(--lime-2);
+  white-space: nowrap;
+}
+.online-rank {
+  width: 28px;
+  text-align: center;
+  font-family: var(--display);
+  font-weight: 700;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.online-error {
+  margin: 0 0 12px;
+  color: var(--rose);
+  font-size: 13px;
+}
+.online-lookup { margin-top: 14px; }
+.online-tile {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+}
+.online .panel .switch { width: 100%; margin: 0 0 10px; }
+.online-board { display: flex; flex-direction: column; gap: 14px; }
