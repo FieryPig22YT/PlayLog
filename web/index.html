@@ -17,11 +17,16 @@
   <span class="blob blob-b"></span>
   <span class="blob blob-c"></span>
 </div>
-<div id="boot" class="boot">
+<div id="boot" class="boot" role="status" aria-live="polite" aria-label="Loading Playlog">
   <div class="boot-lockup">
     <span class="boot-mark"><img src="/favicon.svg" alt="" /></span>
     <strong>Playlog</strong>
     <em>Local game library</em>
+    <div class="boot-dots" aria-hidden="true">
+      <span></span>
+      <span></span>
+      <span></span>
+    </div>
   </div>
 </div>
 <div id="shell">
@@ -74,7 +79,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.3.0</span>
+        <span id="app-version" class="app-version">1.3.1</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -122,13 +127,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.3.0</h2>
+  <h2 id="changes-version">1.3.1</h2>
   <ul id="changes-notes">
-    <li>Add PlayLog Online backend under apps/api on Vercel with Neon Postgres and Better Auth</li>
-    <li>Ship accounts, profiles, preferences, privacy flags, playtime sync aggregates, and sync state APIs</li>
-    <li>Add friends request/accept/remove, friends-of-friends, leaderboards with usernames, and a light activity feed</li>
-    <li>Desktop Playlog.exe stays local; online service is separate at https://playlog-online.vercel.app</li>
-    <li>Neon schema migrated for production; DATABASE_URL wired for production and preview</li>
+    <li>Opening boot splash has bouncing loading dots</li>
+    <li>Smoother logo and wordmark entrance on launch</li>
+    <li>Boot motion respects reduced-motion preferences</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

@@ -1994,5 +1994,5 @@ ui.updateDismissed = false;
 ui.updateChecked = false;
 refresh();
 checkUpdate();
-setTimeout(finishBoot, 1800);
+setTimeout(finishBoot, 2200);
 setInterval(refresh, 4000);
