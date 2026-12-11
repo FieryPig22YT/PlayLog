@@ -20,10 +20,6 @@ Playlog is a local Windows app that tracks game playtime on this PC. It stays on
 
 **Themes.** Eighteen themes are available. Some unlock from hours, a streak, finished games, a weekly goal, or playing several games in a week. Shift and Tide fade between two colors. Swatches show each theme’s background and accent. Bars, the game drawer, goal meters, status labels, and stars follow the theme accent.
 
-## Removed
-
-In-game kill and death popups were added, then removed. The kill and death counters on each game were removed as well. Playlog does not read game memory.
-
 ## Not in this commit
 
 `data/` is ignored. That folder holds the library, cover cache, and the app window profile, including install paths and the Discord application ID.
