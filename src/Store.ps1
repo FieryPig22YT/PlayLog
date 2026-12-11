@@ -152,13 +152,18 @@ function Load-Store {
     }
 }
 
-function Save-Store {
+function Invalidate-StoreCache {
+    $script:StoreRevision = [int]$script:StoreRevision + 1
+    $script:SnapshotBytes = $null
+    $script:SnapshotKey = $null
+    $script:GameIndex = $null
+}
+
+function Write-StoreDisk {
     $dir = Split-Path -Parent $script:StorePath
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    $script:StoreRevision = [int]$script:StoreRevision + 1
-    $script:SnapshotBytes = $null
     $json = $script:Store | ConvertTo-Json -Depth 12
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $tmp = $script:StorePath + '.tmp'
@@ -168,13 +173,49 @@ function Save-Store {
     } else {
         [System.IO.File]::Move($tmp, $script:StorePath)
     }
+    $script:StoreDirty = $false
+    $script:StoreSaveDue = $null
+}
+
+function Save-Store {
+    # Structural / user mutation: bump revision (invalidates snapshot ETag) and persist now.
+    Invalidate-StoreCache
+    Write-StoreDisk
+}
+
+function Save-StoreSoft {
+    # Live second ticks only: keep the cached snapshot/ETag so polls can 304.
+    # The UI advances open clocks locally; disk write is debounced.
+    $script:StoreDirty = $true
+    $due = (Get-Date).AddSeconds(12)
+    if (-not $script:StoreSaveDue -or $due -lt $script:StoreSaveDue) {
+        $script:StoreSaveDue = $due
+    }
+}
+
+function Flush-StoreIfDue {
+    param([switch]$Force)
+    if (-not $script:StoreDirty) { return }
+    if (-not $Force) {
+        if ($script:StoreSaveDue -and (Get-Date) -lt $script:StoreSaveDue) { return }
+    }
+    Write-StoreDisk
+}
+
+function Ensure-GameIndex {
+    if ($script:GameIndex) { return }
+    $map = @{}
+    foreach ($game in @($script:Store.games)) {
+        if ($game -and $game.id) { $map[[string]$game.id] = $game }
+    }
+    $script:GameIndex = $map
 }
 
 function Find-Game {
     param([string]$Id)
-    foreach ($game in @($script:Store.games)) {
-        if ([string]$game.id -eq $Id) { return $game }
-    }
+    if (-not $Id) { return $null }
+    Ensure-GameIndex
+    if ($script:GameIndex.ContainsKey($Id)) { return $script:GameIndex[$Id] }
     return $null
 }
 

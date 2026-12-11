@@ -204,16 +204,26 @@ function Update-Tracking {
     foreach ($game in $trackable) {
         $matched = $false
         $hasForeground = $false
+        $earliest = $null
         foreach ($proc in $procs) {
             if (-not (Test-ProcessMatch $game $proc)) { continue }
             $matched = $true
             if ([int]$proc.ProcessId -eq $foreground) { $hasForeground = $true }
+            # Capture CreationDate in the same pass (avoids a second full process scan per game).
+            try {
+                if ($null -ne $proc.CreationDate) {
+                    $started = $null
+                    if ($proc.CreationDate -is [datetime]) { $started = [datetime]$proc.CreationDate }
+                    else { $started = [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$proc.CreationDate) }
+                    if ($started -and (-not $earliest -or $started -lt $earliest)) { $earliest = $started }
+                }
+            } catch {}
         }
         if (-not $matched) { continue }
         $id = [string]$game.id
         $runningIds.Add($id)
         $runningGames.Add($game)
-        $runningStarts[$id] = (Get-MatchedProcessStart $game $procs)
+        $runningStarts[$id] = $earliest
         $runningSet[$id] = $true
         # Credit while the process is alive — focus is only used to prefer which game is "now playing".
         if ($hasForeground) { $focused = $game }
@@ -232,34 +242,48 @@ function Update-Tracking {
     if ($needBaseline) {
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
-        foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+        foreach ($game in $runningGames) { Update-GameTotals ([string]$game.id) }
     }
 
-    $openedOrGrew = $false
+    $opened = $false
+    $grew = $false
+    $touchIds = @{}
     foreach ($game in $runningGames) {
         $id = [string]$game.id
         $procStart = $null
         if ($runningStarts.ContainsKey($id)) { $procStart = $runningStarts[$id] }
         if (-not (Test-OpenAutoSession $id)) {
             Add-RunningTime $game 0 $now $procStart
-            $openedOrGrew = $true
+            $opened = $true
+            $touchIds[$id] = $true
         } elseif ($whole -gt 0) {
             Add-RunningTime $game $whole $now $null
-            $openedOrGrew = $true
+            $grew = $true
+            $touchIds[$id] = $true
         }
     }
 
-    $changed = Close-OpenSessions $runningIds $now
-    if ($changed) {
+    $closed = Close-OpenSessions $runningIds $now
+    if ($closed) {
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
     }
-    if (Update-StalePlaying $runningIds) { $changed = $true }
-    if ($openedOrGrew) { $changed = $true }
-    if ($needBaseline) { $changed = $true }
-    if ($changed) {
-        foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
-        Save-Store
+    $stale = Update-StalePlaying $runningIds
+    $structural = [bool]($opened -or $closed -or $stale -or $needBaseline)
+    if ($structural -or $grew) {
+        if ($structural) {
+            # Session open/close / status / baseline — invalidate snapshot ETag and persist.
+            if ($closed -or $stale -or $needBaseline) {
+                foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
+            } else {
+                foreach ($id in @($touchIds.Keys)) { Update-GameTotals $id }
+            }
+            Save-Store
+        } else {
+            # Pure live-second growth: update totals for running games, debounce disk, keep snapshot cache.
+            foreach ($id in @($touchIds.Keys)) { Update-GameTotals $id }
+            Save-StoreSoft
+        }
     }
 
     # Steam-like: keep the active session while the game process runs, even if tabbed out.

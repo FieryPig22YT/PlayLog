@@ -24,21 +24,26 @@ function Start-PlaylogServer {
 
     while (-not $script:StopServer) {
         try { Complete-PlaylogUpdateLookup } catch {}
-        $handled = $false
-        if ($listener.Pending()) {
+        try { Flush-StoreIfDue } catch {}
+        $handled = 0
+        # Drain a small burst of pending clients before any background work so polls never queue behind covers/Epic.
+        while ($listener.Pending() -and $handled -lt 8) {
             $client = $listener.AcceptTcpClient()
             try { Handle-Client $client } catch {
                 Write-Host ("Request error: " + $_.Exception.Message)
             } finally {
                 try { $client.Close() } catch {}
             }
-            $handled = $true
+            $handled++
         }
-        # Heavy launcher work after first snapshot — one slice at a time so polls stay snappy.
-        try { Step-PlaylogBackgroundWork } catch {}
-        Update-TrackingIfDue
-        if (-not $handled -and -not $listener.Pending()) { Start-Sleep -Milliseconds 40 }
+        if ($handled -eq 0) {
+            # Heavy launcher work after first snapshot — one slice at a time so polls stay snappy.
+            try { Step-PlaylogBackgroundWork } catch {}
+            Update-TrackingIfDue
+            if (-not $listener.Pending()) { Start-Sleep -Milliseconds 25 }
+        }
     }
+    try { Flush-StoreIfDue -Force } catch {}
     $listener.Stop()
 }
 
@@ -59,18 +64,27 @@ function Handle-Client {
 
 function Read-HttpRequest {
     param($Stream)
-    $header = New-Object System.Collections.Generic.List[byte]
-    while ($header.Count -lt 65536) {
-        $byte = $Stream.ReadByte()
-        if ($byte -lt 0) { break }
-        $header.Add([byte]$byte)
-        $count = $header.Count
-        if ($count -ge 4 -and $header[$count - 4] -eq 13 -and $header[$count - 3] -eq 10 -and $header[$count - 2] -eq 13 -and $header[$count - 1] -eq 10) {
-            break
+    # Buffered read — byte-at-a-time headers made every loopback poll pay thousands of syscalls.
+    $buffer = New-Object byte[] 8192
+    $chunks = New-Object System.Collections.Generic.List[byte]
+    $headerEnd = -1
+    while ($chunks.Count -lt 65536) {
+        $read = $Stream.Read($buffer, 0, $buffer.Length)
+        if ($read -le 0) { break }
+        for ($i = 0; $i -lt $read; $i++) { [void]$chunks.Add($buffer[$i]) }
+        $count = $chunks.Count
+        $start = [Math]::Max(0, $count - $read - 3)
+        for ($i = $start; $i -le $count - 4; $i++) {
+            if ($chunks[$i] -eq 13 -and $chunks[$i + 1] -eq 10 -and $chunks[$i + 2] -eq 13 -and $chunks[$i + 3] -eq 10) {
+                $headerEnd = $i + 4
+                break
+            }
         }
+        if ($headerEnd -ge 0) { break }
     }
-    if ($header.Count -eq 0) { return $null }
-    $headText = [System.Text.Encoding]::ASCII.GetString($header.ToArray())
+    if ($chunks.Count -eq 0 -or $headerEnd -lt 0) { return $null }
+    $all = $chunks.ToArray()
+    $headText = [System.Text.Encoding]::ASCII.GetString($all, 0, $headerEnd)
     $blocks = $headText -split "`r`n`r`n", 2
     $lines = $blocks[0] -split "`r`n"
     $first = $lines[0].Split(' ')
@@ -96,7 +110,14 @@ function Read-HttpRequest {
     $bodyBytes = New-Object byte[] 0
     if ($length -gt 0) {
         $bodyBytes = New-Object byte[] $length
-        $offset = 0
+        $have = $all.Length - $headerEnd
+        if ($have -gt 0) {
+            $copy = [Math]::Min($have, $length)
+            [Array]::Copy($all, $headerEnd, $bodyBytes, 0, $copy)
+            $offset = $copy
+        } else {
+            $offset = 0
+        }
         while ($offset -lt $length) {
             $read = $Stream.Read($bodyBytes, $offset, $length - $offset)
             if ($read -le 0) { break }
@@ -112,6 +133,7 @@ function Read-HttpRequest {
         Method = $first[0].ToUpperInvariant()
         Path = [System.Uri]::UnescapeDataString($path)
         Query = (Parse-Query $queryText)
+        Headers = $headers
         Body = $body
     }
 }
@@ -137,6 +159,7 @@ function Send-Bytes {
     param($Stream, [int]$Status, [string]$ContentType, [byte[]]$Bytes, [string]$CacheControl = 'no-cache', [string]$Extra = '')
     $text = @{
         200 = 'OK'
+        304 = 'Not Modified'
         400 = 'Bad Request'
         404 = 'Not Found'
         405 = 'Method Not Allowed'
@@ -144,6 +167,7 @@ function Send-Bytes {
     }[[int]$Status]
     if (-not $text) { $text = 'OK' }
     if (-not $CacheControl) { $CacheControl = 'no-cache' }
+    if ($null -eq $Bytes) { $Bytes = New-Object byte[] 0 }
     $head = "HTTP/1.1 $Status $text`r`nContent-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`nConnection: close`r`nCache-Control: $CacheControl`r`n$Extra`r`n"
     $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
     $Stream.Write($headBytes, 0, $headBytes.Length)
@@ -153,14 +177,26 @@ function Send-Bytes {
 
 function Send-Json {
     param($Stream, [int]$Status, $Object)
-    $json = $Object | ConvertTo-Json -Depth 12
+    $json = $Object | ConvertTo-Json -Depth 12 -Compress
     if (-not $json) { $json = '{}' }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
     Send-Bytes $Stream $Status 'application/json; charset=utf-8' $bytes
 }
 
+function Get-SnapshotETag {
+    $active = ''
+    if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
+    $disc = '0'
+    if ($script:DiscordConnected) { $disc = '1' }
+    $rev = 0
+    if ($script:StoreRevision) { $rev = [int]$script:StoreRevision }
+    # Open-session seconds are advanced in the UI; ETag ignores them so quiet/live polls can 304.
+    $key = "$rev|$active|$disc"
+    return [pscustomobject]@{ Key = $key; ETag = ('"' + $key.Replace('|', '.') + '"') }
+}
+
 function Send-Snapshot {
-    param($Stream, [int]$Status = 200, $Extra)
+    param($Stream, [int]$Status = 200, $Extra, $Request)
     $script:ServedSnapshot = $true
     if ($Extra) {
         $snap = Get-SnapshotObject
@@ -168,20 +204,24 @@ function Send-Snapshot {
         Send-Json $Stream $Status $snap
         return
     }
-    $active = ''
-    if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
-    $disc = '0'
-    if ($script:DiscordConnected) { $disc = '1' }
-    $rev = 0
-    if ($script:StoreRevision) { $rev = [int]$script:StoreRevision }
-    $key = "$rev|$active|$disc"
+    $meta = Get-SnapshotETag
+    $key = [string]$meta.Key
+    $etag = [string]$meta.ETag
+    $clientTag = ''
+    if ($Request -and $Request.Headers -and $Request.Headers.ContainsKey('if-none-match')) {
+        $clientTag = [string]$Request.Headers['if-none-match']
+    }
+    if ($clientTag -and $clientTag -eq $etag -and $script:SnapshotKey -eq $key -and $script:SnapshotBytes) {
+        Send-Bytes $Stream 304 'application/json; charset=utf-8' (New-Object byte[] 0) 'no-cache' "ETag: $etag`r`n"
+        return
+    }
     if ($script:SnapshotKey -ne $key -or -not $script:SnapshotBytes) {
         $json = (Get-SnapshotObject) | ConvertTo-Json -Depth 12 -Compress
         if (-not $json) { $json = '{}' }
         $script:SnapshotBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
         $script:SnapshotKey = $key
     }
-    Send-Bytes $Stream $Status 'application/json; charset=utf-8' $script:SnapshotBytes
+    Send-Bytes $Stream $Status 'application/json; charset=utf-8' $script:SnapshotBytes 'no-cache' "ETag: $etag`r`n"
 }
 
 function Send-File {
@@ -190,15 +230,29 @@ function Send-File {
         Send-Json $Stream 404 @{ error = 'Not found' }
         return
     }
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
-    $extra = ''
-    if ($CacheControl -and $CacheControl -ne 'no-cache') {
-        try {
-            $item = Get-Item -LiteralPath $Path
-            $extra = "Last-Modified: $($item.LastWriteTimeUtc.ToString('r'))`r`n"
-        } catch {}
+    if (-not $script:WebFileCache) { $script:WebFileCache = @{} }
+    $stamp = 0L
+    $modified = ''
+    try {
+        $item = Get-Item -LiteralPath $Path
+        $stamp = [int64]$item.LastWriteTimeUtc.Ticks
+        $modified = $item.LastWriteTimeUtc.ToString('r')
+    } catch {
+        $stamp = 0L
+        $modified = ''
     }
-    Send-Bytes $Stream 200 $ContentType $bytes $CacheControl $extra
+    $entry = $null
+    if ($script:WebFileCache.ContainsKey($Path)) { $entry = $script:WebFileCache[$Path] }
+    if (-not $entry -or [int64]$entry.Stamp -ne $stamp) {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        $script:WebFileCache[$Path] = @{ Stamp = $stamp; Bytes = $bytes; Modified = $modified }
+        $entry = $script:WebFileCache[$Path]
+    }
+    $extra = ''
+    if ($CacheControl -and $CacheControl -ne 'no-cache' -and $entry.Modified) {
+        $extra = "Last-Modified: $($entry.Modified)`r`n"
+    }
+    Send-Bytes $Stream 200 $ContentType $entry.Bytes $CacheControl $extra
 }
 
 function Get-ContentType {
@@ -260,7 +314,7 @@ function Invoke-Route {
         return
     }
 
-    if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream; return }
+    if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream -Request $Request; return }
     if ($method -eq 'GET' -and $path -eq '/api/changes') {
         Send-Json $Stream 200 @{ version = (Get-PlaylogLocalVersion); notes = (Get-PlaylogLocalNotes) }
         return
@@ -446,6 +500,8 @@ function Invoke-Route {
         if ($changed) {
             foreach ($game in @($script:Store.games)) { Update-GameTotals ([string]$game.id) }
             Save-Store
+        } else {
+            try { Flush-StoreIfDue -Force } catch {}
         }
         $script:StopServer = $true
         Send-Json $Stream 200 @{ ok = $true }

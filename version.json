@@ -1,10 +1,9 @@
 {
-  "version": "1.4.13",
+  "version": "1.4.14",
   "notes": [
-    "Hide and Remove stick: games without a Steam/Epic app id are dismissed by name/launch URL so auto-import cannot bring them back",
-    "Hidden/favorite/pinned patches use reliable field writes so Hide no longer silently fails on older library rows",
-    "Fortnite covers: Epic store-content reads portraitBackgroundImageUrl (and friends), prefers real product titles over page slugs, and keeps a CDN fallback",
-    "Quick cover fills no longer remember soft misses for 12 hours, so Fortnite and other Epic titles can still get art after boot",
-    "Epic/Fortnite hours: stronger manifest aliasing, direct Fortnite artifact lookup when /all omits it, richer SecondsPlayed parsing, and link-back of app id / launch URL"
+    "Loopback stays for desktop tracking (process/library access); Online features keep using playlog-online.vercel.app only — they never replace 127.0.0.1",
+    "Faster local server: buffered HTTP reads, drain pending polls before background work, in-memory static file cache, snapshot ETag/304 for quiet polls",
+    "Tracking soft-saves live seconds (debounced disk) without invalidating the snapshot cache; structural changes still flush immediately",
+    "Leaner tracker pass: one process scan for match + CreationDate, Find-Game index, update totals only for touched games when possible"
   ]
 }

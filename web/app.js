@@ -1,5 +1,9 @@
+// Online cloud API (Vercel) — friends, ranks, library sync, live presence.
+// Local tracking / library / process access stays on loopback 127.0.0.1:48123 via relative `/api/*`.
+// Do not route desktop tracking through ONLINE_API; do not remove the loopback server.
 const ONLINE_API = "https://playlog-online.vercel.app";
 const ONLINE_TOKEN_KEY = "playlog-online-token";
+let snapshotEtag = "";
 
 const ui = {
   view: "library",
@@ -1278,7 +1282,23 @@ function apply(snap, force) {
 async function refresh() {
   if (inflight || ui.exiting) return;
   try {
-    const snap = await api("/api/snapshot");
+    const headers = {};
+    if (snapshotEtag) headers["If-None-Match"] = snapshotEtag;
+    const res = await fetch("/api/snapshot", { headers });
+    if (res.status === 304) {
+      ui.offline = false;
+      setBanner("");
+      markBootReady();
+      // Keep Online "playing now" heartbeats warm without another full local snapshot.
+      syncLiveActivity(false);
+      return;
+    }
+    const text = await res.text();
+    let snap = null;
+    try { snap = text ? JSON.parse(text) : null; } catch (_) { snap = null; }
+    if (!res.ok) throw new Error((snap && (snap.error || snap.message)) || res.statusText);
+    const etag = res.headers.get("ETag");
+    if (etag) snapshotEtag = etag;
     if (inflight || ui.exiting) return;
     apply(snap);
     setBanner("");
@@ -1292,6 +1312,8 @@ async function mutate(path, opts) {
   inflight += 1;
   try {
     const snap = await api(path, opts);
+    // Mutations return a fresh snapshot; drop ETag so the next poll revalidates.
+    snapshotEtag = "";
     apply(snap, true);
     return snap;
   } catch (error) {
