@@ -79,6 +79,21 @@ function Load-Catalog {
     $list = New-Object System.Collections.ArrayList
     foreach ($entry in $parsed) { [void]$list.Add($entry) }
     $script:Catalog = $list
+    $byApp = @{}
+    $byName = @{}
+    $fuzzy = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in @($script:Catalog)) {
+        if (-not $entry) { continue }
+        $app = ''
+        try { $app = [string]$entry.appId } catch { $app = '' }
+        if ($app -and -not $byApp.ContainsKey($app)) { $byApp[$app] = $entry }
+        $key = Normalize-GameName $entry.name
+        if ($key -and -not $byName.ContainsKey($key)) { $byName[$key] = $entry }
+        if ($key.Length -ge 6) { [void]$fuzzy.Add([pscustomobject]@{ Key = $key; Entry = $entry; Len = $key.Length }) }
+    }
+    $script:CatalogByAppId = $byApp
+    $script:CatalogByName = $byName
+    $script:CatalogFuzzy = @($fuzzy | Sort-Object Len -Descending)
 }
 
 function Normalize-GameName {
@@ -126,21 +141,19 @@ function Test-LegacySteamCoverUrl {
 
 function Find-CatalogEntry {
     param([string]$Name, [string]$AppId)
-    if ($AppId) {
-        foreach ($entry in @($script:Catalog)) {
-            if ([string]$entry.appId -eq [string]$AppId) { return $entry }
-        }
+    if ($AppId -and $script:CatalogByAppId -and $script:CatalogByAppId.ContainsKey([string]$AppId)) {
+        return $script:CatalogByAppId[[string]$AppId]
     }
     $needle = Normalize-GameName $Name
     if (-not $needle) { return $null }
-    foreach ($entry in @($script:Catalog)) {
-        if ((Normalize-GameName $entry.name) -eq $needle) { return $entry }
+    if ($script:CatalogByName -and $script:CatalogByName.ContainsKey($needle)) {
+        return $script:CatalogByName[$needle]
     }
-    $ordered = @($script:Catalog | Sort-Object { (Normalize-GameName $_.name).Length } -Descending)
-    foreach ($entry in $ordered) {
-        $candidate = Normalize-GameName $entry.name
-        if ($candidate.Length -ge 6 -and ($needle.Contains($candidate) -or $candidate.Contains($needle))) {
-            return $entry
+    foreach ($row in @($script:CatalogFuzzy)) {
+        if (-not $row) { continue }
+        $candidate = [string]$row.Key
+        if ($needle.Contains($candidate) -or $candidate.Contains($needle)) {
+            return $row.Entry
         }
     }
     return $null
@@ -1536,6 +1549,17 @@ function Move-CoverFileToDetectedExtension {
 
 function Test-CoverImageFile {
     param([string]$Path)
+    if (-not $Path) { return $false }
+    if (-not $script:CoverImageOkCache) { $script:CoverImageOkCache = @{} }
+    if ($script:CoverImageOkCache.ContainsKey($Path)) { return [bool]$script:CoverImageOkCache[$Path] }
+    $ok = $false
+    try { $ok = Test-CoverImageFileCore $Path } catch { $ok = $false }
+    $script:CoverImageOkCache[$Path] = $ok
+    return $ok
+}
+
+function Test-CoverImageFileCore {
+    param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     $item = Get-Item -LiteralPath $Path
     if ($item.Length -lt 800) { return $false }
@@ -1566,7 +1590,7 @@ function Save-RemoteCoverFile {
 }
 
 function Cache-CoverFile {
-    param([string]$Url, [string]$Id)
+    param([string]$Url, [string]$Id, [switch]$SkipLookup)
     if (-not $Url) { return '' }
     if ($Url.StartsWith('/covers/')) { return $Url }
     if ($Url -notmatch '^https?://') { return $Url }
@@ -1575,7 +1599,7 @@ function Cache-CoverFile {
     $urls = New-Object System.Collections.Generic.List[string]
     $urls.Add($Url)
     $appId = Get-SteamAppIdFromCoverUrl $Url
-    if ($appId) {
+    if ($appId -and -not $SkipLookup) {
         $info = Get-SteamAppDetails $appId
         if ($info -and $info.cover) {
             $resolved = [string]$info.cover
@@ -1602,11 +1626,12 @@ function Cache-CoverFile {
         }
         if (Save-RemoteCoverFile $candidate $dest) {
             $fixed = Move-CoverFileToDetectedExtension $dest $Id
+            if ($script:CoverImageOkCache) { $script:CoverImageOkCache.Remove($dest) }
             return ('/covers/' + [System.IO.Path]::GetFileName($fixed))
         }
     }
     # A dead Steam/CDN URL must not be stored as a "cover" — the UI then shows a blank tile.
-    if (Test-CoverUrlReachable $Url) { return $Url }
+    if (-not $SkipLookup -and (Test-CoverUrlReachable $Url)) { return $Url }
     return ''
 }
 
@@ -1731,8 +1756,14 @@ function Repair-InstallDir {
 }
 
 function Repair-Library {
+    param([int]$Offset = 0, [int]$Limit = 0)
     $changed = $false
-    foreach ($game in @($script:Store.games)) {
+    $games = @($script:Store.games)
+    $start = [Math]::Max(0, $Offset)
+    $end = $games.Count
+    if ($Limit -gt 0) { $end = [Math]::Min($games.Count, $start + $Limit) }
+    for ($i = $start; $i -lt $end; $i++) {
+        $game = $games[$i]
         if ($game.exePath -and (Test-Path -LiteralPath ([string]$game.exePath) -PathType Container)) {
             if (-not $game.installDir) { $game.installDir = [string]$game.exePath }
             $game.exePath = ''
@@ -1759,11 +1790,15 @@ function Repair-Library {
             }
         }
     }
-    try {
-        $repair = Repair-LibraryDuplicates
-        if ($repair -and [int]$repair.removed -gt 0) { $changed = $true }
-    } catch {}
+    $done = ($Limit -le 0) -or ($end -ge $games.Count)
+    if ($done) {
+        try {
+            $repair = Repair-LibraryDuplicates
+            if ($repair -and [int]$repair.removed -gt 0) { $changed = $true }
+        } catch {}
+    }
     if ($changed) { Save-Store }
+    return $done
 }
 
 function Import-AccountGames {

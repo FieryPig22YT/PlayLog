@@ -162,6 +162,8 @@ let busyCount = 0;
 let busyShowTimer = 0;
 let busyVisible = false;
 let firstSnapshotBusy = true;
+let snapshotInFlight = false;
+let snapshotRetryTimer = 0;
 
 function paintBusyBar(on) {
   const bar = document.getElementById("busy-bar");
@@ -1492,7 +1494,8 @@ function apply(snap, force) {
 }
 
 async function refresh() {
-  if (inflight || ui.exiting) return;
+  if (inflight || ui.exiting || snapshotInFlight) return;
+  snapshotInFlight = true;
   const showBar = firstSnapshotBusy;
   if (showBar) {
     firstSnapshotBusy = false;
@@ -1521,8 +1524,13 @@ async function refresh() {
     setBanner("");
     markBootReady();
   } catch (_) {
-    if (!ui.snap) setBanner("Playlog stopped responding. Keep the Playlog window open.");
+    if (!ui.snap) {
+      setBanner("Playlog stopped responding. Keep the Playlog window open.");
+      clearTimeout(snapshotRetryTimer);
+      snapshotRetryTimer = setTimeout(refresh, 400);
+    }
   } finally {
+    snapshotInFlight = false;
     if (showBar) hideBusy();
   }
 }
@@ -1639,7 +1647,7 @@ function statsSessionsIncomplete() {
   const saved = Math.max(0, Math.floor(Number(stats.sessionCount) || 0));
   return saved > 0 && sessions().length < saved;
 }
-function secondsOnDay(day) {
+function liveSecondsOnDay(day) {
   const start = day.getTime();
   const end = start + 86400000;
   let total = 0;
@@ -1650,8 +1658,18 @@ function secondsOnDay(day) {
     const overlap = Math.min(finished, end) - Math.max(began, start);
     if (overlap > 0) total += overlap / 1000;
   });
+  return total;
+}
+function secondsOnDay(day) {
   const stats = savedStats();
   const key = dayKey(day);
+  const today = dayKey(new Date());
+  if (stats && stats.days && !statsSessionsIncomplete()) {
+    let total = Math.max(0, Number(stats.days[key]) || 0);
+    if (key === today) total = Math.max(total, liveSecondsOnDay(day), Math.max(0, Number(stats.todaySeconds) || 0));
+    return total;
+  }
+  let total = liveSecondsOnDay(day);
   if (statsSessionsIncomplete() && stats && stats.days && stats.days[key] != null) {
     total = Math.max(total, Math.max(0, Number(stats.days[key]) || 0));
   } else if (stats && stats.dayKey === key && Number(stats.todaySeconds) > total && statsSessionsIncomplete()) {
@@ -1660,14 +1678,22 @@ function secondsOnDay(day) {
   return total;
 }
 function weekSeconds() {
-  const live = last7().reduce((sum, day) => sum + secondsOnDay(day), 0);
   const stats = savedStats();
+  if (stats && stats.dayKey === dayKey(new Date()) && !statsSessionsIncomplete()) {
+    return Math.max(Math.max(0, Number(stats.weekSeconds) || 0), last7().reduce((sum, day) => sum + secondsOnDay(day), 0));
+  }
+  const live = last7().reduce((sum, day) => sum + secondsOnDay(day), 0);
   if (statsSessionsIncomplete() && stats && stats.dayKey === dayKey(new Date())) {
     return Math.max(live, Math.max(0, Number(stats.weekSeconds) || 0));
   }
   return live;
 }
 function streak() {
+  const stats = savedStats();
+  const today = dayKey(new Date());
+  if (stats && (stats.dayKey === today) && !statsSessionsIncomplete()) {
+    return Math.max(0, Math.floor(Number(stats.streak) || 0));
+  }
   const played = new Set();
   sessions().forEach((session) => {
     if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
@@ -1681,9 +1707,7 @@ function streak() {
     count += 1;
     cursor.setDate(cursor.getDate() - 1);
   }
-  const stats = savedStats();
   if (statsSessionsIncomplete() && stats) {
-    const today = dayKey(new Date());
     const yesterdayDate = new Date();
     yesterdayDate.setDate(yesterdayDate.getDate() - 1);
     const yesterday = dayKey(yesterdayDate);
@@ -1724,11 +1748,18 @@ function coverReady(url) {
   return !!(img && img.complete && img.naturalWidth > 0);
 }
 function warmLibraryCovers() {
-  games().forEach((game) => {
-    if (game && game.cover) warmCover(game.cover);
-  });
+  const ids = new Set();
+  const take = (game) => {
+    if (!game || !game.cover || ids.has(game.id)) return;
+    ids.add(game.id);
+    warmCover(game.cover);
+  };
+  sortedGames(games().filter((game) => game && !game.hidden && game.lastPlayed)).slice(0, 4).forEach(take);
+  (ui.queue || []).slice(0, 3).forEach((id) => take(gameById(id)));
+  take(selected());
+  if (ui.snap && ui.snap.activeGameId) take(gameById(ui.snap.activeGameId));
   if (ui.coverHits && arr(ui.coverHits.matches).length) {
-    ui.coverHits.matches.forEach((hit) => {
+    ui.coverHits.matches.slice(0, 8).forEach((hit) => {
       if (hit && hit.image) warmCover(hit.image);
     });
   }
@@ -1737,9 +1768,8 @@ function coverHtml(name, cover, tiny) {
   const letter = esc((name || "?").trim().charAt(0).toUpperCase() || "?");
   let image = "";
   if (cover) {
-    warmCover(cover);
     const ready = coverReady(cover);
-    image = `<img alt="" src="${esc(cover)}" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
+    image = `<img alt="" src="${esc(cover)}" loading="lazy" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
   }
   return `<div class="cover${tiny ? " tiny" : ""}${cover ? " has-cover" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
 }
@@ -1777,6 +1807,10 @@ function sortedGames(list) {
 }
 
 function bestStreak() {
+  const stats = savedStats();
+  if (stats && !statsSessionsIncomplete()) {
+    return Math.max(0, Math.floor(Number(stats.bestStreak) || 0), streak());
+  }
   const days = [];
   sessions().forEach((session) => {
     if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
@@ -1793,7 +1827,6 @@ function bestStreak() {
     if (run > best) best = run;
     prev = time;
   });
-  const stats = savedStats();
   if (statsSessionsIncomplete() && stats) {
     best = Math.max(best, Math.max(0, Math.floor(Number(stats.bestStreak) || 0)));
   }
@@ -1925,11 +1958,18 @@ function heatmapHtml() {
   const start = new Date(end);
   start.setDate(start.getDate() - (52 * 7 + end.getDay()));
   const totals = {};
-  sessions().forEach((session) => {
-    if (!session || session.source === "import" || !session.startedAt) return;
-    const key = dayKey(new Date(session.startedAt));
-    totals[key] = (totals[key] || 0) + (session.seconds || 0);
-  });
+  const stats = savedStats();
+  if (stats && stats.days && !statsSessionsIncomplete()) {
+    Object.keys(stats.days).forEach((key) => {
+      totals[key] = Math.max(0, Number(stats.days[key]) || 0);
+    });
+  } else {
+    sessions().forEach((session) => {
+      if (!session || session.source === "import" || !session.startedAt) return;
+      const key = dayKey(new Date(session.startedAt));
+      totals[key] = (totals[key] || 0) + (session.seconds || 0);
+    });
+  }
   const cells = [];
   const cursor = new Date(start);
   while (cursor <= end) {
@@ -2082,12 +2122,13 @@ function activityHtml() {
       return game && game.name.toLowerCase().includes(query);
     })
     .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
+  const shown = items.slice(0, 150);
   const imported = sessions().filter((session) => session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
   if (items.length === 0) {
     return `<div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div><div class="empty"><h2>No sessions yet.</h2><p>Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list.</p>${imported ? `<p>${esc(formatHoursLong(imported))} imported from launchers.</p>` : ""}</div>`;
   }
   const groups = [];
-  items.forEach((session) => {
+  shown.forEach((session) => {
     const label = new Date(session.startedAt).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
     let group = groups.find((item) => item.label === label);
     if (!group) { group = { label, items: [] }; groups.push(group); }
@@ -2096,6 +2137,7 @@ function activityHtml() {
   return `
     <div class="stats-row"><div class="panel"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>played across the last 7 days</p></div><div class="panel">${weekHtml()}</div><div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div></div>
     ${groups.map((group) => `<section class="day-group"><h3>${esc(group.label)}</h3><div class="sessions">${group.items.map(sessionHtml).join("")}</div></section>`).join("")}
+    ${items.length > shown.length ? `<p class="muted">Showing the latest ${shown.length} of ${items.length} sessions.</p>` : ""}
     ${imported ? `<p class="muted">${esc(formatHoursLong(imported))} of launcher history is stored on the games and hidden here.</p>` : ""}
   `;
 }
@@ -2735,8 +2777,14 @@ function recordsHtml() {
   const days = [];
   const cursor = new Date();
   cursor.setHours(0, 0, 0, 0);
+  const stats = savedStats();
   for (let i = 0; i < 120; i += 1) {
-    days.push(secondsOnDay(new Date(cursor)));
+    const day = new Date(cursor);
+    if (stats && stats.days && !statsSessionsIncomplete()) {
+      days.push(Math.max(0, Number(stats.days[dayKey(day)]) || 0));
+    } else {
+      days.push(secondsOnDay(day));
+    }
     cursor.setDate(cursor.getDate() - 1);
   }
   const biggest = Math.max(0, ...days);

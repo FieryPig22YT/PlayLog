@@ -1,9 +1,9 @@
 {
-  "version": "1.4.28",
+  "version": "1.4.29",
   "notes": [
-    "GitHub Releases now ship the Windows-built Playlog.exe and a Playlog-windows.zip so the desktop window opens with the matching host",
-    "In-app updates install that release host and Windows zip instead of the stale Playlog.exe inside the tag source zip",
-    "If an update still copies an old host, Apply-Update downloads the release Playlog.exe before reopening the window",
-    "Library saves no longer print playtime stats into the tracker start log"
+    "Library, today/week totals, streak, records, and board items paint from the local snapshot without waiting on cover downloads or Online",
+    "Cover images lazy-load; background fill skips games that already have a cover or a previous miss, and yields whenever the UI is waiting on the tracker",
+    "Cover search after add/import no longer runs inside the import request, so the library snapshot stays responsive",
+    "Warmup, Epic playtime sync, and cover generation run one small idle slice at a time after the first snapshot"
   ]
 }

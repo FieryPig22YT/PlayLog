@@ -51,19 +51,52 @@ function Initialize-Playlog {
 
 function Complete-PlaylogWarmup {
     if ($script:WarmupDone) { return }
+    while (-not $script:WarmupDone) { Step-PlaylogWarmup }
+}
+
+function Step-PlaylogWarmup {
+    if ($script:WarmupDone) { return }
+    if (-not $script:WarmupStage) { $script:WarmupStage = 1 }
+    $stage = [int]$script:WarmupStage
+    if ($stage -eq 1) {
+        if (-not $script:RepairOffset) { $script:RepairOffset = 0 }
+        $done = $true
+        try { $done = [bool](Repair-Library -Offset ([int]$script:RepairOffset) -Limit 40) } catch { $done = $true }
+        $script:RepairOffset = [int]$script:RepairOffset + 40
+        if ($done) {
+            $script:RepairOffset = 0
+            $script:WarmupStage = 2
+        }
+        return
+    }
+    if ($stage -eq 2) {
+        try {
+            # Index/import must not wait on Epic OAuth / library API — that runs after first paint.
+            $script:EpicPlaytimeNetworkAllowed = $false
+            Build-Index
+        } catch {}
+        finally { $script:EpicPlaytimeNetworkAllowed = $true }
+        $script:WarmupStage = 3
+        return
+    }
+    if ($stage -eq 3) {
+        try { Link-InstalledGames } catch {}
+        $script:WarmupStage = 4
+        return
+    }
+    if ($stage -eq 4) {
+        try {
+            $script:EpicPlaytimeNetworkAllowed = $false
+            Import-AccountGames | Out-Null
+        } catch {}
+        finally { $script:EpicPlaytimeNetworkAllowed = $true }
+        $script:CoverFlagsSynced = $false
+        $script:WarmupStage = 5
+        return
+    }
     $script:WarmupDone = $true
     $script:NeedsWarmup = $false
-    try { Repair-Library } catch {}
-    try {
-        # Index/import must not wait on Epic OAuth / library API — that runs after first paint.
-        $script:EpicPlaytimeNetworkAllowed = $false
-        Build-Index
-        Link-InstalledGames
-        Import-AccountGames | Out-Null
-    } catch {}
-    finally {
-        $script:EpicPlaytimeNetworkAllowed = $true
-    }
+    $script:WarmupStage = 0
     # Cover fan-out and Epic API sync are stepped in the server loop so polls stay responsive.
     $script:NeedsCoverFill = $true
     $script:CoverFillFullPass = $false
@@ -71,10 +104,28 @@ function Complete-PlaylogWarmup {
     $script:NeedsEpicSync = $true
 }
 
+function Test-PlaylogBootQuiet {
+    if (-not $script:ServedSnapshot) { return $false }
+    if (-not $script:SnapshotServedAt) { return $false }
+    try {
+        if (((Get-Date) - [datetime]$script:SnapshotServedAt).TotalMilliseconds -lt 800) { return $false }
+    } catch {}
+    if (Get-Command Test-PlaylogClientsWaiting -ErrorAction SilentlyContinue) {
+        if (Test-PlaylogClientsWaiting) { return $false }
+    }
+    return $true
+}
+
 function Step-PlaylogBackgroundWork {
     # One small slice per call so /api/snapshot polls are never starved.
-    if ($script:NeedsWarmup -and $script:ServedSnapshot) {
-        try { Complete-PlaylogWarmup } catch {}
+    if (-not (Test-PlaylogBootQuiet)) { return }
+    if ($script:NeedsWarmup) {
+        try { Step-PlaylogWarmup } catch {
+            $script:WarmupDone = $true
+            $script:NeedsWarmup = $false
+            $script:NeedsCoverFill = $true
+            $script:NeedsEpicSync = $true
+        }
         return
     }
     if ($script:NeedsEpicSync) {
@@ -90,10 +141,10 @@ function Step-PlaylogBackgroundWork {
         try {
             $quick = -not [bool]$script:CoverFillFullPass
             if ($quick) {
-                $result = Fill-MissingCovers -Limit 2 -BudgetMs 1200 -Quick
+                $result = Fill-MissingCovers -Limit 1 -BudgetMs 700 -Quick
             } else {
                 # Full pass includes Wikipedia/Commons after the cheap Steam/Epic/GOG slice.
-                $result = Fill-MissingCovers -Limit 1 -BudgetMs 2500
+                $result = Fill-MissingCovers -Limit 1 -BudgetMs 900
             }
             $remaining = 0
             try { $remaining = [int]$result.remaining } catch { $remaining = 0 }

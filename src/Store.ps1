@@ -211,7 +211,9 @@ function Write-StoreDisk {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    try { [void](Update-PlayStats) } catch {}
+    if (-not $script:SkipPlayStatsOnSave) {
+        try { [void](Update-PlayStats) } catch {}
+    }
     $json = $script:Store | ConvertTo-Json -Depth 12
     if (-not $json -or $json.Trim().Length -lt 2) { return }
     $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -230,9 +232,11 @@ function Write-StoreDisk {
 }
 
 function Save-Store {
+    param([switch]$SkipStats)
     # Structural / user mutation: bump revision (invalidates snapshot ETag) and persist now.
     Invalidate-StoreCache
-    Write-StoreDisk
+    $script:SkipPlayStatsOnSave = [bool]$SkipStats
+    try { Write-StoreDisk } finally { $script:SkipPlayStatsOnSave = $false }
 }
 
 function Save-StoreSoft {
@@ -497,6 +501,7 @@ function Test-CachedPathExists {
     if (-not $Path) { return $false }
     if (-not $script:PathExistsCache -or -not $script:PathExistsCacheAt -or ((Get-Date) - $script:PathExistsCacheAt).TotalSeconds -gt 90) {
         $script:PathExistsCache = @{}
+        $script:CoverStampCache = @{}
         $script:PathExistsCacheAt = Get-Date
     }
     if ($script:PathExistsCache.ContainsKey($Path)) {
@@ -506,6 +511,34 @@ function Test-CachedPathExists {
     try { $exists = Test-Path -LiteralPath $Path } catch { $exists = $false }
     $script:PathExistsCache[$Path] = $exists
     return $exists
+}
+
+function Get-CoverDirIndex {
+    if ($script:CoverDirIndex -and $script:CoverDirIndexAt -and ((Get-Date) - $script:CoverDirIndexAt).TotalSeconds -lt 30) {
+        return $script:CoverDirIndex
+    }
+    $map = @{}
+    $dir = Join-Path $script:DataDir 'covers'
+    try {
+        if ([System.IO.Directory]::Exists($dir)) {
+            foreach ($file in [System.IO.Directory]::EnumerateFiles($dir)) {
+                $name = [System.IO.Path]::GetFileName($file)
+                try { $map[$name] = [string]([System.IO.File]::GetLastWriteTimeUtc($file).Ticks) } catch { $map[$name] = '1' }
+            }
+        }
+    } catch {}
+    $script:CoverDirIndex = $map
+    $script:CoverDirIndexAt = Get-Date
+    return $map
+}
+
+function Get-CachedCoverStamp {
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    $name = [System.IO.Path]::GetFileName($Path)
+    $index = Get-CoverDirIndex
+    if ($index.ContainsKey($name)) { return [string]$index[$name] }
+    return ''
 }
 
 function Format-Game {
@@ -523,23 +556,22 @@ function Format-Game {
     if ($cover.StartsWith('/covers/')) {
         $coverPath = ($cover -split '\?', 2)[0]
         $coverFile = Join-Path (Join-Path $script:DataDir 'covers') ([System.IO.Path]::GetFileName($coverPath))
-        if (Test-CachedPathExists $coverFile) {
-            try {
-                $stamp = (Get-Item -LiteralPath $coverFile).LastWriteTimeUtc.Ticks
-                $cover = $coverPath + '?v=' + $stamp
-            } catch {
-                $cover = $coverPath
-            }
-        } else {
-            $cover = $coverPath
-        }
+        $stamp = Get-CachedCoverStamp $coverFile
+        if ($stamp) { $cover = $coverPath + '?v=' + $stamp }
+        else { $cover = $coverPath }
     }
     $last = $null
     if ($Game.lastPlayed) { $last = [string]$Game.lastPlayed }
     $added = $null
     if ($Game.addedAt) { $added = [string]$Game.addedAt }
-    $exeOk = [bool]($exe -and (Test-CachedPathExists $exe))
-    $installOk = [bool]($install -and (Test-CachedPathExists $install))
+    $exeOk = $false
+    $installOk = $false
+    if ($exe) {
+        try { $exeOk = [System.IO.File]::Exists($exe) } catch { $exeOk = $false }
+    }
+    if ($install) {
+        try { $installOk = [System.IO.Directory]::Exists($install) } catch { $installOk = $false }
+    }
     [ordered]@{
         id = [string]$Game.id
         name = [string]$Game.name
@@ -618,6 +650,12 @@ function Get-SessionOverlapSeconds {
 
 function Get-PlayStats {
     $now = Get-Date
+    $dayKey = Get-PlaylogDayKey $now.Date
+    $rev = 0
+    try { $rev = [int]$script:StoreRevision } catch { $rev = 0 }
+    if ($script:PlayStatsCache -and [int]$script:PlayStatsCacheRev -eq $rev -and [string]$script:PlayStatsCacheDay -eq $dayKey) {
+        return $script:PlayStatsCache
+    }
     $todayStart = $now.Date
     $todayEnd = $todayStart.AddDays(1)
     $weekStart = $todayStart.AddDays(-6)
@@ -704,7 +742,7 @@ function Get-PlayStats {
         }
     } catch { $savedBest = 0 }
     if ($savedBest -gt $best) { $best = $savedBest }
-    return [ordered]@{
+    $stats = [ordered]@{
         dayKey = (Get-PlaylogDayKey $todayStart)
         todaySeconds = [int]$todaySeconds
         weekSeconds = [int]$weekSeconds
@@ -715,6 +753,10 @@ function Get-PlayStats {
         days = $days
         updatedAt = $now.ToString('o')
     }
+    $script:PlayStatsCache = $stats
+    $script:PlayStatsCacheRev = $rev
+    $script:PlayStatsCacheDay = $dayKey
+    return $stats
 }
 
 function Update-PlayStats {
@@ -739,7 +781,20 @@ function Get-SnapshotObject {
     $active = $null
     if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
     $stats = $null
-    try { $stats = Get-PlayStats } catch { $stats = $null }
+    try {
+        if ($script:Store.settings.PSObject.Properties['stats'] -and $script:Store.settings.stats -and $script:Store.settings.stats.dayKey) {
+            $todayKey = Get-PlaylogDayKey (Get-Date)
+            $saved = $script:Store.settings.stats
+            $savedDays = 0
+            try { if ($saved.days) { $savedDays = @($saved.days.PSObject.Properties).Count } } catch { $savedDays = 0 }
+            if ([string]$saved.dayKey -eq $todayKey) {
+                $stats = $saved
+            }
+        }
+    } catch { $stats = $null }
+    if (-not $stats) {
+        try { $stats = Get-PlayStats } catch { $stats = $null }
+    }
     $pushRev = ''
     try {
         if ($script:Store.settings.PSObject.Properties['libraryPushRevision'] -and $script:Store.settings.libraryPushRevision) {

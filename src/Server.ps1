@@ -1,3 +1,10 @@
+function Test-PlaylogClientsWaiting {
+    try {
+        if ($script:HttpListener -and $script:HttpListener.Pending()) { return $true }
+    } catch {}
+    return $false
+}
+
 function Test-PlaylogReady {
     param([int]$Port = 48123)
     try {
@@ -16,10 +23,12 @@ function Start-PlaylogServer {
     )
 
     $listener = $Listener
+    $script:HttpListener = $listener
     if (-not $listener) {
         $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $Port)
         try {
             $listener.Start()
+            $script:HttpListener = $listener
         } catch {
             if (Test-PlaylogReady -Port $Port) { return }
             Write-Host "Port $Port is already in use. Close the other Playlog window and try again."
@@ -44,8 +53,8 @@ function Start-PlaylogServer {
         try { Complete-PlaylogUpdateLookup } catch {}
         try { Flush-StoreIfDue } catch {}
         $handled = 0
-        # Drain a small burst of pending clients before any background work so polls never queue behind covers/Epic.
-        while ($listener.Pending() -and $handled -lt 8) {
+        # Drain pending clients before any background work so polls never queue behind covers/Epic.
+        while ($listener.Pending() -and $handled -lt 32) {
             $client = $listener.AcceptTcpClient()
             try { Handle-Client $client } catch {
                 Write-Host ("Request error: " + $_.Exception.Message)
@@ -216,6 +225,7 @@ function Get-SnapshotETag {
 function Send-Snapshot {
     param($Stream, [int]$Status = 200, $Extra, $Request)
     $script:ServedSnapshot = $true
+    if (-not $script:SnapshotServedAt) { $script:SnapshotServedAt = Get-Date }
     if ($Extra) {
         $snap = Get-SnapshotObject
         foreach ($key in @($Extra.Keys)) { $snap[$key] = $Extra[$key] }
@@ -401,7 +411,6 @@ function Invoke-Route {
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         if ($added -gt 0) {
             # Budget a few quick covers now; finish the rest in background slices.
-            try { Fill-MissingCovers -Limit 4 -BudgetMs 2000 -Quick | Out-Null } catch {}
             $script:NeedsCoverFill = $true
         }
         Save-Store
@@ -493,7 +502,7 @@ function Invoke-Route {
     }
     if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
         $script:CoverQuickTried = @{}
-        $result = Fill-MissingCovers -Limit 12 -BudgetMs 8000
+        $result = Fill-MissingCovers -Limit 4 -BudgetMs 2500
         try {
             $left = 0
             if ($result) { $left = [int]$result.remaining }

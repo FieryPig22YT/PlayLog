@@ -463,11 +463,11 @@ function Test-GameCoverReady {
 }
 
 function Set-RemoteCover {
-    param($Game, [string]$Url, [string]$AppId)
+    param($Game, [string]$Url, [string]$AppId, [switch]$SkipLookup)
     if (-not $Game) { throw 'Not found' }
     if ($Url -notmatch '^https://') { throw 'Pick a cover from the search.' }
     $candidates = New-Object System.Collections.Generic.List[string]
-    if ($AppId) {
+    if ($AppId -and -not $SkipLookup) {
         $info = Get-SteamAppDetails $AppId
         if ($info -and $info.cover) {
             $header = [string]$info.cover
@@ -475,17 +475,20 @@ function Set-RemoteCover {
         }
         $cdn = Get-SteamCoverUrl $AppId
         if ($cdn -and -not $candidates.Contains($cdn)) { [void]$candidates.Add($cdn) }
+    } elseif ($AppId) {
+        $cdn = Get-SteamCoverUrl $AppId
+        if ($cdn) { [void]$candidates.Add($cdn) }
     }
     if (-not $candidates.Contains($Url)) { [void]$candidates.Add($Url) }
     $cached = ''
     $remoteFallback = ''
     foreach ($candidate in $candidates) {
-        $saved = Cache-CoverFile $candidate ([string]$Game.id)
+        $saved = Cache-CoverFile $candidate ([string]$Game.id) -SkipLookup:$SkipLookup
         if ($saved -and $saved.StartsWith('/covers/')) { $cached = $saved; break }
         if ($saved -match '^https://' -and -not $remoteFallback) { $remoteFallback = $saved }
     }
     if (-not $cached) { $cached = $remoteFallback }
-    if (-not $cached) {
+    if (-not $cached -and -not $SkipLookup) {
         foreach ($candidate in $candidates) {
             if (Test-CoverUrlReachable $candidate) { $cached = $candidate; break }
         }
@@ -648,10 +651,19 @@ function Sync-GameCoverFlags {
 function Test-GameNeedsCoverSearch {
     param($Game)
     if (-not $Game) { return $false }
-    [void](Sync-GameCoverFlags $Game)
+    if (-not $script:CoverFlagsSynced) { [void](Sync-GameCoverFlags $Game) }
     if (Get-GameCoverFlag $Game 'hasCover') { return $false }
     if (Get-GameCoverFlag $Game 'coverSkip') { return $false }
     return $true
+}
+
+function Test-CoverFillShouldYield {
+    param([datetime]$Started, [int]$BudgetMs)
+    if ($BudgetMs -gt 0 -and ((Get-Date) - $Started).TotalMilliseconds -ge $BudgetMs) { return $true }
+    if (Get-Command Test-PlaylogClientsWaiting -ErrorAction SilentlyContinue) {
+        if (Test-PlaylogClientsWaiting) { return $true }
+    }
+    return $false
 }
 
 function Get-CoverMissKey {
@@ -707,8 +719,14 @@ function Fill-MissingCovers {
     $pending = New-Object System.Collections.Generic.List[object]
     if (-not $script:CoverQuickTried) { $script:CoverQuickTried = @{} }
 
+    if (-not $script:CoverFlagsSynced) {
+        foreach ($game in @($script:Store.games)) {
+            if (Sync-GameCoverFlags $game) { $dirty = $true }
+        }
+        $script:CoverFlagsSynced = $true
+    }
+
     foreach ($game in @($script:Store.games)) {
-        if (Sync-GameCoverFlags $game) { $dirty = $true }
         # hasCover true means this title already has a saved cover — never search it again.
         if (-not (Test-GameNeedsCoverSearch $game)) { $skipped++; continue }
         $missKey = Get-CoverMissKey $game
@@ -716,10 +734,11 @@ function Fill-MissingCovers {
         [void]$pending.Add($game)
     }
     $remaining = $pending.Count
+    $skipLookup = [bool]$Quick
 
     foreach ($game in $pending) {
         if ($Limit -gt 0 -and $considered -ge $Limit) { break }
-        if ($BudgetMs -gt 0 -and ((Get-Date) - $started).TotalMilliseconds -ge $BudgetMs) { break }
+        if (Test-CoverFillShouldYield $started $BudgetMs) { break }
 
         $considered++
         $missKey = Get-CoverMissKey $game
@@ -732,7 +751,7 @@ function Fill-MissingCovers {
 
         if ($game.cover -and ([string]$game.cover -match '^https://')) {
             try {
-                $cached = Cache-CoverFile ([string]$game.cover) ([string]$game.id)
+                $cached = Cache-CoverFile ([string]$game.cover) ([string]$game.id) -SkipLookup:$skipLookup
                 if ($cached -and $cached.StartsWith('/covers/')) {
                     $game.cover = $cached
                     Mark-GameHasCover $game
@@ -750,8 +769,9 @@ function Fill-MissingCovers {
                 ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg")
             )) {
                 if (-not $steamUrl) { continue }
+                if (Test-CoverFillShouldYield $started $BudgetMs) { break }
                 try {
-                    Set-RemoteCover $game $steamUrl $appId
+                    Set-RemoteCover $game $steamUrl $appId -SkipLookup:$skipLookup
                     Mark-GameHasCover $game
                     $applied = $true
                     $filled++
@@ -767,7 +787,7 @@ function Fill-MissingCovers {
                 try {
                     $aliasApp = ''
                     if ($alias.appId) { $aliasApp = [string]$alias.appId }
-                    Set-RemoteCover $game ([string]$alias.image) $aliasApp
+                    Set-RemoteCover $game ([string]$alias.image) $aliasApp -SkipLookup:$skipLookup
                     Mark-GameHasCover $game
                     $applied = $true
                     $filled++
@@ -777,12 +797,14 @@ function Fill-MissingCovers {
         }
 
         if ($applied) { continue }
+        if (Test-CoverFillShouldYield $started $BudgetMs) { break }
 
         $hits = @()
         try {
             # Do not StopOnFirst: a Steam miss-hit (FiveM → Five More Minutes) used to hide later sources.
             if ($Quick) {
-                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform -Quick)
+                # Boot/quick pass: one Steam name search only. Epic/GOG/web wait for the full pass.
+                $hits = @(Search-SteamCovers ([string]$game.name) 2 4)
             } else {
                 $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform)
             }
@@ -801,7 +823,7 @@ function Fill-MissingCovers {
         try {
             $chosenApp = ''
             if ($chosen.appId) { $chosenApp = [string]$chosen.appId }
-            Set-RemoteCover $game ([string]$chosen.image) $chosenApp
+            Set-RemoteCover $game ([string]$chosen.image) $chosenApp -SkipLookup:$skipLookup
             Mark-GameHasCover $game
             $filled++
             $dirty = $true
@@ -813,12 +835,11 @@ function Fill-MissingCovers {
             }
             $skipped++
         }
-        try { Start-Sleep -Milliseconds 80 } catch {}
+        if (-not $Quick) { try { Start-Sleep -Milliseconds 40 } catch {} }
     }
     $untried = 0
     $unresolved = 0
     foreach ($game in @($script:Store.games)) {
-        if (Sync-GameCoverFlags $game) { $dirty = $true }
         $needsSearch = Test-GameNeedsCoverSearch $game
         if (-not (Get-GameCoverFlag $game 'hasCover')) { $unresolved++ }
         if (-not $needsSearch) { continue }
@@ -830,6 +851,10 @@ function Fill-MissingCovers {
         }
     }
     $remaining = $untried
-    if ($filled -gt 0 -or $dirty) { Save-Store }
+    if ($filled -gt 0 -or $dirty) {
+        $script:CoverDirIndex = $null
+        $script:CoverImageOkCache = @{}
+        Save-Store -SkipStats
+    }
     [ordered]@{ filled = $filled; skipped = $skipped; remaining = $remaining; unresolved = $unresolved; considered = $considered }
 }
