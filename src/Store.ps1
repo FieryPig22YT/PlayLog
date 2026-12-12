@@ -211,7 +211,7 @@ function Write-StoreDisk {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    try { Update-PlayStats } catch {}
+    try { [void](Update-PlayStats) } catch {}
     $json = $script:Store | ConvertTo-Json -Depth 12
     if (-not $json -or $json.Trim().Length -lt 2) { return }
     $utf8 = New-Object System.Text.UTF8Encoding $false

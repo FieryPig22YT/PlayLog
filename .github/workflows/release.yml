@@ -53,9 +53,17 @@ jobs:
             exit 0
           fi
 
+          {
+            echo "Download **Playlog-windows.zip** for a full install, or **Playlog.exe** if you already have the rest of the app."
+            echo
+            echo "The tag source zip is not the Windows package. Use the release assets so the desktop host matches this version."
+            echo
+            cat "$RUNNER_TEMP/playlog-notes.txt"
+          } > "$RUNNER_TEMP/playlog-body.txt"
+
           gh release create "$version" \
             --target "$GITHUB_SHA" \
             --title "$version" \
             --latest \
-            --notes-file "$RUNNER_TEMP/playlog-notes.txt"
+            --notes-file "$RUNNER_TEMP/playlog-body.txt"
           echo "Published ${version}."

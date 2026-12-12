@@ -292,9 +292,10 @@ function Get-ContentType {
 
 function Test-Inside {
     param([string]$Root, [string]$Path)
-    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $sep = [string][System.IO.Path]::DirectorySeparatorChar
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     $fullPath = [System.IO.Path]::GetFullPath($Path)
-    return $fullPath.StartsWith($fullRoot + '\', [System.StringComparison]::OrdinalIgnoreCase) -or ($fullPath -ieq $fullRoot)
+    return $fullPath.StartsWith($fullRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase) -or ($fullPath -ieq $fullRoot)
 }
 
 function Invoke-Route {
@@ -307,11 +308,11 @@ function Invoke-Route {
     }
 
     if ($path -eq '/' -or $path -eq '') {
-        Send-File $Stream (Join-Path $script:Root 'web\index.html') 'text/html; charset=utf-8'
+        Send-File $Stream (Join-Path (Join-Path $script:Root 'web') 'index.html') 'text/html; charset=utf-8'
         return
     }
     if ($path -eq '/app.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png') {
-        $file = Join-Path $script:Root ('web' + ($path -replace '/', '\'))
+        $file = Join-Path (Join-Path $script:Root 'web') ($path.TrimStart('/'))
         Send-File $Stream $file (Get-ContentType $file)
         return
     }
@@ -944,7 +945,7 @@ function Restore-Backup {
             Set-NoteProperty $game 'playtimeSeconds' $kept
         }
     }
-    try { Update-PlayStats } catch {}
+    try { [void](Update-PlayStats) } catch {}
     return @{
         added = $addedGames
         updated = $updatedGames

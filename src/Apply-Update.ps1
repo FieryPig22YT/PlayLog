@@ -228,9 +228,81 @@ if ($keepDestExe -and (Test-Path -LiteralPath $keepDestExe)) {
     Write-PlaylogUpdateLog 'Restored newer local Playlog.exe after copy'
 }
 
+function Test-PlaylogHostCurrent {
+    param([string]$Path, [string]$Wanted)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+    $have = Get-PlaylogExeFileVersion $Path
+    if ($have -and $Wanted) {
+        if ((Compare-PlaylogFileVersion $have $Wanted) -ge 0) { return $true }
+        # 1.4.23+ hosts wait for /api/ready and do not stay on the old in-memory splash.
+        if ((Compare-PlaylogFileVersion $have '1.4.23') -ge 0) { return $true }
+    }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes)
+        if ($utf16.Contains('/api/ready')) { return $true }
+    } catch {}
+    return $false
+}
+
+function Install-PlaylogReleaseHost {
+    param([string]$Root, [string]$Version)
+    if (-not $Root -or -not $Version) { return $false }
+    $url = 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($Version) + '/Playlog.exe'
+    $tmp = Join-Path $env:TEMP 'playlog-apply-Playlog.exe'
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+    try {
+        $request = [System.Net.HttpWebRequest]::Create($url)
+        $request.UserAgent = 'Playlog'
+        $request.AllowAutoRedirect = $true
+        $request.Timeout = 30000
+        $request.ReadWriteTimeout = 120000
+        try { $request.Proxy = $null } catch {}
+        $response = $request.GetResponse()
+        try {
+            $input = $response.GetResponseStream()
+            $output = [System.IO.File]::Create($tmp)
+            try { $input.CopyTo($output) } finally { $output.Close(); $input.Close() }
+        } finally {
+            $response.Close()
+        }
+        $fs = [System.IO.File]::OpenRead($tmp)
+        try {
+            if ($fs.ReadByte() -ne 0x4D -or $fs.ReadByte() -ne 0x5A) { return $false }
+        } finally { $fs.Close() }
+        Copy-Item -LiteralPath $tmp -Destination (Join-Path $Root 'Playlog.exe') -Force
+        Write-PlaylogUpdateLog ("Installed release Playlog.exe " + $Version)
+        return $true
+    } catch {
+        Write-PlaylogUpdateLog ("Release Playlog.exe download failed: " + $_.Exception.Message)
+        return $false
+    }
+}
+
 $stamp = Join-Path $env:TEMP 'playlog-update-release.json'
 if (Test-Path -LiteralPath $stamp) {
     Copy-Item -LiteralPath $stamp -Destination (Join-Path $Dest 'version.json') -Force -ErrorAction SilentlyContinue
+}
+
+$wantedVersion = ''
+$versionPath = Join-Path $Dest 'version.json'
+if (Test-Path -LiteralPath $versionPath) {
+    try {
+        $manifest = Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($manifest.version) { $wantedVersion = [string]$manifest.version }
+    } catch {}
+}
+$haveVersion = Get-PlaylogExeFileVersion $destExe
+$needReleaseHost = $true
+if ($haveVersion -and $wantedVersion -and ((Compare-PlaylogFileVersion $haveVersion $wantedVersion) -ge 0)) {
+    $needReleaseHost = $false
+}
+if ($needReleaseHost -and $wantedVersion) {
+    Write-PlaylogUpdateLog ("Fetching release Playlog.exe for " + $wantedVersion + " (have " + $haveVersion + ")")
+    [void](Install-PlaylogReleaseHost -Root $Dest -Version $wantedVersion)
+}
+if (-not (Test-PlaylogHostCurrent -Path $destExe -Wanted $wantedVersion)) {
+    Write-PlaylogUpdateLog 'Playlog.exe is still the stale zip host after update'
 }
 
 $required = @(

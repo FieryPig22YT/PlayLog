@@ -1426,7 +1426,11 @@ function Resolve-Shortcut {
 }
 
 function Get-RunningProcesses {
-    @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+    try {
+        @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+    } catch {
+        @()
+    }
 }
 
 function Get-ProcessSuggestions {

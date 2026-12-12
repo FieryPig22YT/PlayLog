@@ -62,6 +62,114 @@ function Get-PlaylogReleaseArchive {
     return 'https://github.com/FieryPig22YT/PlayLog/archive/refs/tags/' + [Uri]::EscapeDataString($Tag) + '.zip'
 }
 
+function Get-PlaylogReleaseAssetUrl {
+    param([string]$Tag, [string]$Name)
+    $Tag = Normalize-PlaylogVersionText $Tag
+    if (-not $Tag -or -not $Name) { return '' }
+    return 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($Tag) + '/' + $Name
+}
+
+function Test-PlaylogPeFile {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $item = Get-Item -LiteralPath $Path
+        if ($item.Length -lt 1024) { return $false }
+        $fs = [System.IO.File]::OpenRead($Path)
+        try {
+            $b0 = $fs.ReadByte()
+            $b1 = $fs.ReadByte()
+            return ($b0 -eq 0x4D -and $b1 -eq 0x5A)
+        } finally {
+            $fs.Close()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Get-PlaylogExeFileVersion {
+    param([string]$Path)
+    if (-not (Test-PlaylogPeFile $Path)) { return $null }
+    try {
+        $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        $text = [string]$info.FileVersion
+        if (-not $text) { $text = [string]$info.ProductVersion }
+        if (-not $text) { return $null }
+        return (Normalize-PlaylogVersionText $text)
+    } catch {
+        return $null
+    }
+}
+
+function Test-PlaylogHostLooksCurrent {
+    param([string]$Path, [string]$Wanted)
+    if (-not (Test-PlaylogPeFile $Path)) { return $false }
+    $have = Get-PlaylogExeFileVersion $Path
+    if ($have -and $Wanted -and -not (Test-PlaylogNewer $Wanted $have)) {
+        # have is equal or newer than wanted
+        return $true
+    }
+    # FileVersion can be missing on some copies; a current host contains /api/ready.
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes)
+        if ($utf16.Contains('/api/ready')) { return $true }
+    } catch {}
+    return $false
+}
+
+function Save-PlaylogHttpFile {
+    param([string]$Url, [string]$Path, [int]$TimeoutMs = 20000)
+    if (-not $Url -or -not $Path) { return $false }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.UserAgent = 'Playlog'
+    $request.AllowAutoRedirect = $true
+    $request.Timeout = $TimeoutMs
+    $request.ReadWriteTimeout = 120000
+    try { $request.Proxy = $null } catch {}
+    $response = $null
+    try {
+        $response = $request.GetResponse()
+        $input = $response.GetResponseStream()
+        $output = [System.IO.File]::Create($Path)
+        try { $input.CopyTo($output) } finally { $output.Close(); $input.Close() }
+        return $true
+    } catch {
+        try { if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force } } catch {}
+        return $false
+    } finally {
+        if ($response) { $response.Close() }
+    }
+}
+
+function Find-PlaylogUpdateRoot {
+    param([string]$Unpack)
+    if (-not $Unpack -or -not (Test-Path -LiteralPath $Unpack)) { return $null }
+    $direct = Join-Path $Unpack 'Start-Playlog.ps1'
+    if (Test-Path -LiteralPath $direct) { return (Get-Item -LiteralPath $Unpack) }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Unpack -Directory -ErrorAction SilentlyContinue)) {
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName 'Start-Playlog.ps1')) { return $dir }
+        foreach ($child in @(Get-ChildItem -LiteralPath $dir.FullName -Directory -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $child.FullName 'Start-Playlog.ps1')) { return $child }
+        }
+    }
+    return $null
+}
+
+function Install-PlaylogReleaseHost {
+    param([string]$Root, [string]$Tag)
+    if (-not $Root -or -not $Tag) { return $false }
+    $assetUrl = Get-PlaylogReleaseAssetUrl -Tag $Tag -Name 'Playlog.exe'
+    if (-not $assetUrl) { return $false }
+    $tmp = Join-Path $env:TEMP 'playlog-release-Playlog.exe'
+    if (-not (Save-PlaylogHttpFile -Url $assetUrl -Path $tmp -TimeoutMs 30000)) { return $false }
+    if (-not (Test-PlaylogPeFile $tmp)) { return $false }
+    Copy-Item -LiteralPath $tmp -Destination (Join-Path $Root 'Playlog.exe') -Force
+    return $true
+}
+
 function Get-PlaylogLocalVersion {
     $path = Join-Path $script:Root 'version.json'
     if (-not (Test-Path -LiteralPath $path)) { return '0.0.0' }
@@ -176,47 +284,40 @@ function Start-PlaylogSelfUpdate {
     $zip = Join-Path $env:TEMP 'playlog-update.zip'
     $unpack = Join-Path $env:TEMP 'playlog-update-unpack'
     if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
-    $request = [System.Net.HttpWebRequest]::Create((Get-PlaylogReleaseArchive $info.tag))
-    $request.UserAgent = 'Playlog'
-    $request.Timeout = 20000
-    $request.ReadWriteTimeout = 120000
-    try { $request.Proxy = $null } catch {}
-    $response = $request.GetResponse()
-    try {
-        $input = $response.GetResponseStream()
-        $output = [System.IO.File]::Create($zip)
-        try { $input.CopyTo($output) } finally { $output.Close(); $input.Close() }
-    } finally {
-        $response.Close()
-    }
-    Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
-    $source = Get-ChildItem -LiteralPath $unpack -Directory | Select-Object -First 1
-    if (-not $source) { throw 'The update download was empty.' }
-    # Prefer a Windows-built host attached to the GitHub Release when present.
     $assetTag = [string]$info.tag
     if (-not $assetTag) { $assetTag = [string]$info.latest }
     $assetTag = Normalize-PlaylogVersionText $assetTag
+    $usedWindowsZip = $false
     if ($assetTag) {
-        $assetUrl = 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($assetTag) + '/Playlog.exe'
-        $assetExe = Join-Path $source.FullName 'Playlog.exe'
-        try {
-            $assetReq = [System.Net.HttpWebRequest]::Create($assetUrl)
-            $assetReq.UserAgent = 'Playlog'
-            $assetReq.Timeout = 20000
-            $assetReq.ReadWriteTimeout = 120000
-            try { $assetReq.Proxy = $null } catch {}
-            $assetResp = $assetReq.GetResponse()
+        $windowsZipUrl = Get-PlaylogReleaseAssetUrl -Tag $assetTag -Name 'Playlog-windows.zip'
+        if (Save-PlaylogHttpFile -Url $windowsZipUrl -Path $zip -TimeoutMs 30000) {
             try {
-                $assetIn = $assetResp.GetResponseStream()
-                $assetOut = [System.IO.File]::Create($assetExe)
-                try { $assetIn.CopyTo($assetOut) } finally { $assetOut.Close(); $assetIn.Close() }
-            } finally {
-                $assetResp.Close()
+                Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+                $probe = Find-PlaylogUpdateRoot $unpack
+                if ($probe -and (Test-Path -LiteralPath (Join-Path $probe.FullName 'Playlog.exe'))) {
+                    $usedWindowsZip = $true
+                }
+            } catch {
+                $usedWindowsZip = $false
             }
-        } catch {
-            # Tag zip still contains whatever Playlog.exe is committed on that version.
         }
+    }
+    if (-not $usedWindowsZip) {
+        if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
+        if (-not (Save-PlaylogHttpFile -Url (Get-PlaylogReleaseArchive $info.tag) -Path $zip -TimeoutMs 30000)) {
+            throw 'Playlog could not download the update.'
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+    }
+    $source = Find-PlaylogUpdateRoot $unpack
+    if (-not $source) { throw 'The update download was empty.' }
+    # Always overlay the Windows-built host from the GitHub Release when that asset exists.
+    $hostOk = $false
+    if ($assetTag) { $hostOk = Install-PlaylogReleaseHost -Root $source.FullName -Tag $assetTag }
+    $exePath = Join-Path $source.FullName 'Playlog.exe'
+    if (-not $hostOk) { $hostOk = Test-PlaylogHostLooksCurrent -Path $exePath -Wanted $assetTag }
+    if (-not $hostOk) {
+        throw 'This update is missing the Windows Playlog.exe host. Download Playlog.exe from the GitHub Release and try again.'
     }
     $stampPath = Join-Path $env:TEMP 'playlog-update-release.json'
     @{
@@ -224,7 +325,7 @@ function Start-PlaylogSelfUpdate {
         notes = @($info.notes)
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stampPath -Encoding UTF8
     $runner = Join-Path $env:TEMP 'playlog-apply-update.ps1'
-    Copy-Item -LiteralPath (Join-Path $script:Root 'src\Apply-Update.ps1') -Destination $runner -Force
+    Copy-Item -LiteralPath (Join-Path (Join-Path $script:Root 'src') 'Apply-Update.ps1') -Destination $runner -Force
     $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$runner`" -Source `"$($source.FullName)`" -Dest `"$script:Root`""
     Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $arg -WindowStyle Hidden | Out-Null
     $script:StopServer = $true

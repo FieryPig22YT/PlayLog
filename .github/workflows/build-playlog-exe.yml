@@ -8,6 +8,7 @@ on:
       - "src/PlaylogApp/**"
       - "playlog.ico"
       - "version.json"
+      - "Playlog.exe"
       - ".github/workflows/build-playlog-exe.yml"
   workflow_dispatch:
 
@@ -24,14 +25,46 @@ jobs:
         shell: pwsh
         run: .\src\PlaylogApp\Build-Playlog.ps1
 
-      - name: Upload host artifact
+      - name: Package Playlog-windows.zip
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'Playlog'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $files = @(
+            'Playlog.exe',
+            'playlog.ico',
+            'Start-Playlog.ps1',
+            'Start-Playlog.bat',
+            'Start-Playlog.vbs',
+            'version.json',
+            'README.md',
+            'Microsoft.Web.WebView2.Core.dll',
+            'Microsoft.Web.WebView2.WinForms.dll',
+            'WebView2Loader.dll'
+          )
+          foreach ($name in $files) {
+            $src = Join-Path $PWD $name
+            if (-not (Test-Path -LiteralPath $src)) { throw "Missing $name" }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $stage $name) -Force
+          }
+          Copy-Item -LiteralPath (Join-Path $PWD 'src') -Destination (Join-Path $stage 'src') -Recurse -Force
+          Copy-Item -LiteralPath (Join-Path $PWD 'web') -Destination (Join-Path $stage 'web') -Recurse -Force
+          $zip = Join-Path $PWD 'Playlog-windows.zip'
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+          Write-Host "Packed $zip"
+
+      - name: Upload host artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Playlog.exe
-          path: Playlog.exe
+          name: Playlog-windows
+          path: |
+            Playlog.exe
+            Playlog-windows.zip
           if-no-files-found: error
 
-      - name: Attach Playlog.exe to the matching GitHub Release
+      - name: Attach Playlog.exe and Playlog-windows.zip to the matching GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,7 +72,7 @@ jobs:
           $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
           if (-not $version) { throw 'version.json has no version.' }
           $ok = $false
-          for ($i = 0; $i -lt 12; $i++) {
+          for ($i = 0; $i -lt 24; $i++) {
             try {
               gh release view $version | Out-Null
               $ok = $true
@@ -53,4 +86,5 @@ jobs:
             exit 0
           }
           gh release upload $version Playlog.exe --clobber
-          Write-Host "Uploaded Playlog.exe to release $version."
+          gh release upload $version Playlog-windows.zip --clobber
+          Write-Host "Uploaded Playlog.exe and Playlog-windows.zip to release $version."

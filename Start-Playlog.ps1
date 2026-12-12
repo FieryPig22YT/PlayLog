@@ -27,7 +27,7 @@ foreach ($module in @(
     'Update.ps1',
     'Server.ps1'
 )) {
-    $path = Join-Path $script:Root ('src\' + $module)
+    $path = Join-Path (Join-Path $script:Root 'src') $module
     try {
         if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
         # Dot-source at script scope so module functions stay visible to the tracker.
@@ -179,5 +179,5 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
     exit
 }
 
-. (Join-Path $script:Root 'src\Host.ps1')
+. (Join-Path (Join-Path $script:Root 'src') 'Host.ps1')
 Start-PlaylogTray

@@ -4,7 +4,7 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 
 ## Quick start (Windows)
 
-1. Open `Playlog.exe` in this folder (or the Playlog desktop shortcut / `Start-Playlog.bat` / `Start-Playlog.vbs`).
+1. From a GitHub Release, download **Playlog-windows.zip** (full app) or copy the matching **Playlog.exe** into this folder. Then open `Playlog.exe` (or the Playlog desktop shortcut / `Start-Playlog.bat` / `Start-Playlog.vbs`).
 2. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`.
 3. Closing the window leaves Playlog in the **system tray** so time keeps counting. Quit from the tray to stop tracking.
 
@@ -77,7 +77,7 @@ In-app updates read the public GitHub Releases feed for this repo:
 
 1. UI calls local `/api/update` (`src/Update.ps1`).
 2. Playlog compares local `version.json` to `releases/latest`.
-3. Applying an update downloads the **tag source zip**, copies files over the install (skips `data/` and `.git`), stamps `version.json`, and restarts `Playlog.exe`. The zip must include a `Playlog.exe` built from that version’s `Program.cs`; a stale host binary leaves the window on the opening screen even when `version.json` is new. If the GitHub Release has a `Playlog.exe` asset, the updater prefers that file.
+3. Applying an update downloads **Playlog-windows.zip** from the GitHub Release when that asset is present, otherwise the tag source zip. It copies files over the install (skips `data/` and `.git`), overlays the release `Playlog.exe`, stamps `version.json`, and restarts. The tag source zip is not the Windows package: older tags still contained a 1.4.20 host that left WebView on the opening screen. Apply-Update fetches the release host again if the copied binary is behind `version.json`.
 
 ### Shipping a release
 
@@ -90,7 +90,7 @@ Keep these in sync every release:
 | `version.json` | `.version` + `.notes` (changelog bullets) |
 | `web/index.html` | `#app-version`, `#changes-version`, `#changes-notes` |
 | `.github/workflows/release.yml` | Leave as-is — it reads `version.json` |
-| `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow) so the committed/release host matches `Program.cs` |
+| `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow). That workflow also attaches `Playlog.exe` and `Playlog-windows.zip` to the GitHub Release. Commit the rebuilt host when you can so the tag zip is not stuck on an older binary. |
 
 The repo must stay **publicly readable** so unauthenticated clients can fetch Releases and tag zips.
 
