@@ -1,9 +1,7 @@
 {
-  "version": "1.4.29",
+  "version": "1.4.30",
   "notes": [
-    "Library, today/week totals, streak, records, and board items paint from the local snapshot without waiting on cover downloads or Online",
-    "Cover images lazy-load; background fill skips games that already have a cover or a previous miss, and yields whenever the UI is waiting on the tracker",
-    "Cover search after add/import no longer runs inside the import request, so the library snapshot stays responsive",
-    "Warmup, Epic playtime sync, and cover generation run one small idle slice at a time after the first snapshot"
+    "The mouse Back button no longer leaves the main Playlog screen for the opening blank/history page",
+    "After the app document paints, WebView history is cleared and Back, Alt+Left, and popstate stay on that screen"
   ]
 }

@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.29</span>
+        <span id="app-version" class="app-version">1.4.30</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -134,12 +134,10 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.29</h2>
+  <h2 id="changes-version">1.4.30</h2>
   <ul id="changes-notes">
-    <li>Library, today/week totals, streak, records, and board items paint from the local snapshot without waiting on cover downloads or Online</li>
-    <li>Cover images lazy-load; background fill skips games that already have a cover or a previous miss, and yields whenever the UI is waiting on the tracker</li>
-    <li>Cover search after add/import no longer runs inside the import request, so the library snapshot stays responsive</li>
-    <li>Warmup, Epic playtime sync, and cover generation run one small idle slice at a time after the first snapshot</li>
+    <li>The mouse Back button no longer leaves the main Playlog screen for the opening blank/history page</li>
+    <li>After the app document paints, WebView history is cleared and Back, Alt+Left, and popstate stay on that screen</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>
