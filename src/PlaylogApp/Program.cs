@@ -119,6 +119,9 @@ namespace Playlog
         bool webViewHooked;
         bool appPainted;
         bool bootFailsafeArmed;
+        bool historyLocked;
+        bool restoringApp;
+        BackMessageFilter backFilter;
         Process trackerProc;
         int trackerStarts;
         readonly object trackerLock = new object();
@@ -128,6 +131,15 @@ namespace Playlog
         int paintPollGen;
         const string AppUrl = "http://127.0.0.1:48123/";
         const string ReadyUrl = "http://127.0.0.1:48123/api/ready";
+        const int WmXButtonDown = 0x020B;
+        const int WmXButtonUp = 0x020C;
+        const int WmAppCommand = 0x0319;
+        const int XButton1 = 1;
+        const int AppCommandBrowserBackward = 1;
+        const string HistoryLockScript =
+            "(function(){if(window.__playlogStayOnApp)return;window.__playlogStayOnApp=true;" +
+            "function stay(){try{history.replaceState({playlog:1},'',location.href);history.pushState({playlog:1},'',location.href);}catch(e){}}" +
+            "stay();window.addEventListener('popstate',stay);})();";
 
         public PlaylogWindow(bool background, Mutex mutex)
         {
@@ -173,6 +185,9 @@ namespace Playlog
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { ShowPlaylog(); };
 
+            backFilter = new BackMessageFilter(this);
+            Application.AddMessageFilter(backFilter);
+
             showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PlaylogShow");
             Thread waiter = new Thread(WaitForShow);
             waiter.IsBackground = true;
@@ -211,6 +226,7 @@ namespace Playlog
         {
             tray.Visible = false;
             tray.Dispose();
+            try { if (backFilter != null) Application.RemoveMessageFilter(backFilter); } catch { }
             try { mutex.ReleaseMutex(); } catch { }
             base.OnFormClosed(e);
         }
@@ -307,15 +323,81 @@ namespace Playlog
             webViewHooked = true;
             view.CoreWebView2.Settings.AreDevToolsEnabled = false;
             view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            try { view.CoreWebView2.Settings.IsSwipeNavigationEnabled = false; } catch { }
+            try { view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(HistoryLockScript); } catch { }
             // Paint is confirmed from Source / SourceChanged, not NavigationCompleted cancel.
+            view.CoreWebView2.NavigationStarting += OnNavigationStarting;
             view.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
             view.CoreWebView2.SourceChanged += OnSourceChanged;
+            view.CoreWebView2.HistoryChanged += OnHistoryChanged;
             view.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
+            HookAcceleratorKeys();
+        }
+
+        void HookAcceleratorKeys()
+        {
+            // This WinForms build keeps the controller private; hook Back keys if the event exists.
+            try
+            {
+                FieldInfo field = view.GetType().GetField("_coreWebView2Controller", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (field == null) return;
+                object controller = field.GetValue(view);
+                if (controller == null) return;
+                EventInfo ev = controller.GetType().GetEvent("AcceleratorKeyPressed");
+                if (ev == null) return;
+                ev.AddEventHandler(controller, new EventHandler<CoreWebView2AcceleratorKeyPressedEventArgs>(OnAcceleratorKeyPressed));
+            }
+            catch { }
+        }
+
+        void OnAcceleratorKeyPressed(object sender, CoreWebView2AcceleratorKeyPressedEventArgs e)
+        {
+            try
+            {
+                // Browser Back, and Alt+Left, must not leave the Playlog document.
+                if (e.VirtualKey == 0xA6 || (e.VirtualKey == 0x25 && e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown))
+                {
+                    e.Handled = true;
+                }
+            }
+            catch { }
+        }
+
+        void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            try
+            {
+                string uri = e.Uri ?? "";
+                if (IsAppDocument(uri)) return;
+                if (!appNavigated && !appPainted) return;
+                e.Cancel = true;
+                BeginInvoke(new Action(RestoreMainScreen));
+            }
+            catch { }
+        }
+
+        void OnHistoryChanged(object sender, object e)
+        {
+            try
+            {
+                if (AppDocumentLoaded())
+                {
+                    if (appPainted) KeepMainScreen();
+                    return;
+                }
+                if (appNavigated || appPainted) BeginInvoke(new Action(RestoreMainScreen));
+            }
+            catch { }
         }
 
         void OnSourceChanged(object sender, CoreWebView2SourceChangedEventArgs e)
         {
-            try { MaybeFinishAppPaint(); } catch { }
+            try
+            {
+                if (MaybeFinishAppPaint()) return;
+                if (appPainted || appNavigated) RestoreMainScreen();
+            }
+            catch { }
         }
 
         void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -333,14 +415,19 @@ namespace Playlog
             catch { }
         }
 
+        static bool IsAppDocument(string source)
+        {
+            if (string.IsNullOrEmpty(source)) return false;
+            return source.IndexOf("127.0.0.1:48123", StringComparison.OrdinalIgnoreCase) >= 0
+                || source.IndexOf("localhost:48123", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         bool AppDocumentLoaded()
         {
             try
             {
                 if (view == null || view.CoreWebView2 == null) return false;
-                string src = view.CoreWebView2.Source ?? "";
-                return src.IndexOf("127.0.0.1:48123", StringComparison.OrdinalIgnoreCase) >= 0
-                    || src.IndexOf("localhost:48123", StringComparison.OrdinalIgnoreCase) >= 0;
+                return IsAppDocument(view.CoreWebView2.Source ?? "");
             }
             catch { return false; }
         }
@@ -351,7 +438,50 @@ namespace Playlog
             appNavigated = true;
             appPainted = true;
             status.Visible = false;
+            KeepMainScreen();
             return true;
+        }
+
+        internal bool ShouldBlockBack()
+        {
+            return appNavigated || appPainted;
+        }
+
+        internal void OnBackButton()
+        {
+            try
+            {
+                if (!ShouldBlockBack()) return;
+                if (!AppDocumentLoaded()) RestoreMainScreen();
+                else KeepMainScreen();
+            }
+            catch { }
+        }
+
+        void KeepMainScreen()
+        {
+            if (historyLocked) return;
+            if (view == null || view.CoreWebView2 == null || !AppDocumentLoaded()) return;
+            historyLocked = true;
+            try { view.CoreWebView2.ExecuteScriptAsync(HistoryLockScript); } catch { }
+            try { view.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.resetNavigationHistory", "{}"); } catch { }
+        }
+
+        void RestoreMainScreen()
+        {
+            if (quitting || restoringApp) return;
+            restoringApp = true;
+            historyLocked = false;
+            try
+            {
+                if (MaybeFinishAppPaint()) return;
+                if (view == null || view.CoreWebView2 == null) return;
+                appNavigated = true;
+                view.CoreWebView2.Navigate(AppUrl);
+                StartPaintPoll();
+            }
+            catch { }
+            finally { restoringApp = false; }
         }
 
         void OnWebViewProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
@@ -361,6 +491,8 @@ namespace Playlog
                 BeginInvoke(new Action(delegate
                 {
                     appNavigated = false;
+                    appPainted = false;
+                    historyLocked = false;
                     webViewHooked = false;
                     FallBackToEdgeOrError();
                 }));
@@ -818,6 +950,39 @@ namespace Playlog
                 shortcutType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
             }
             catch { }
+        }
+    }
+
+    sealed class BackMessageFilter : IMessageFilter
+    {
+        readonly PlaylogWindow window;
+
+        public BackMessageFilter(PlaylogWindow window)
+        {
+            this.window = window;
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (window == null || !window.ShouldBlockBack()) return false;
+            if (m.Msg == 0x020B || m.Msg == 0x020C)
+            {
+                int button = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                if (button != 1) return false;
+                if (m.Msg == 0x020B)
+                {
+                    try { window.BeginInvoke(new Action(window.OnBackButton)); } catch { }
+                }
+                return true;
+            }
+            if (m.Msg == 0x0319)
+            {
+                int command = (int)((m.LParam.ToInt64() >> 16) & 0x0FFF);
+                if (command != 1) return false;
+                try { window.BeginInvoke(new Action(window.OnBackButton)); } catch { }
+                return true;
+            }
+            return false;
         }
     }
 }

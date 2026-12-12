@@ -4570,6 +4570,19 @@ window.checkPlaylogUpdate = function () {
   checkUpdate();
 };
 
+(function lockPlaylogHistory() {
+  if (window.__playlogStayOnApp) return;
+  window.__playlogStayOnApp = true;
+  function stay() {
+    try {
+      history.replaceState({ playlog: 1 }, "", location.href);
+      history.pushState({ playlog: 1 }, "", location.href);
+    } catch (e) {}
+  }
+  stay();
+  window.addEventListener("popstate", stay);
+})();
+
 loadUi();
 ui.updateDismissed = false;
 ui.updateChecked = false;
