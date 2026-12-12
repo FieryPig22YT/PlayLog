@@ -445,6 +445,7 @@ function Add-IndexGame {
     foreach ($existing in @($script:Index)) {
         if ($Candidate.appId -and $existing.appId -eq $Candidate.appId -and $existing.platform -eq $Candidate.platform) { return }
         if ($Candidate.installDir -and $existing.installDir -and ((Normalize-Dir $existing.installDir) -ieq (Normalize-Dir $Candidate.installDir)) -and $existing.platform -eq $Candidate.platform) { return }
+        if (Test-GamesSameIdentity $existing $Candidate) { return }
     }
     [void]$script:Index.Add($Candidate)
 }
@@ -1661,6 +1662,22 @@ function New-GameFromCandidate {
     $candidate = New-Candidate -Name $name -Platform $platform -AppId ([string]$Item.appId) -InstallDir ([string]$Item.installDir) -ExePath ([string]$Item.exePath) -ExeNames $Item.exeNames -LaunchUrl ([string]$Item.launchUrl) -Cover ([string]$Item.cover) -Tags $Item.tags -PlaytimeMinutes 0 -Installed $owned
     if ($Item.playtimeMinutes) { $candidate.playtimeMinutes = [int]$Item.playtimeMinutes }
     $candidate = Resolve-CandidateExe $candidate
+    $probe = [pscustomobject]@{
+        name = $name
+        platform = $platform
+        appId = [string]$candidate.appId
+        exePath = [string]$candidate.exePath
+        exeNames = @(Convert-StringArray $candidate.exeNames)
+        installDir = [string]$candidate.installDir
+        launchUrl = [string]$candidate.launchUrl
+        installed = [bool]$candidate.installed
+    }
+    $existing = Find-GameInLibrary $probe
+    if ($existing) {
+        # Restart/scan/manual add must merge into the row already in the library.
+        Merge-IncomingGameOntoExisting $existing $probe | Out-Null
+        return $existing
+    }
     $id = New-PlaylogId 'g'
     $cover = ''
     $remote = [string]$candidate.cover
@@ -1701,7 +1718,7 @@ function New-GameFromCandidate {
         goalHours = $null
     }
     if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
-    [void]$script:Store.games.Add($game)
+    [void](Add-LibraryGame $game)
     # Seed launcher hours as the baseline as soon as the game enters the library.
     if ([int]$candidate.playtimeMinutes -gt 0) {
         $started = Get-Date
@@ -1806,17 +1823,22 @@ function Import-AccountGames {
     foreach ($candidate in @($script:Index)) {
         if (-not $candidate -or -not $candidate.name) { continue }
         # Auto-add every detected launcher title (installed + owned), not only uninstalled Steam / EA / Ubisoft.
-        if (Test-GameInLibrary $candidate) { continue }
         if (Test-Dismissed $candidate) { continue }
+        $existing = Find-GameInLibrary $candidate
         try { $candidate | Add-Member -NotePropertyName fromScan -NotePropertyValue $true -Force } catch {}
         $status = ''
         if (-not [bool]$candidate.installed) { $status = 'wishlist' }
         elseif ([int]$candidate.playtimeMinutes -gt 0) { $status = 'playing' }
         else { $status = 'backlog' }
         New-GameFromCandidate $candidate $status -KeepRemoteCover | Out-Null
-        $added++
+        if (-not $existing) { $added++ }
     }
-    if ($added -gt 0) { Save-Store }
+    $swept = 0
+    try {
+        $repair = Repair-LibraryDuplicates
+        if ($repair) { $swept = [int]$repair.removed }
+    } catch { $swept = 0 }
+    if ($added -gt 0 -or $swept -gt 0) { Save-Store }
     return $added
 }
 

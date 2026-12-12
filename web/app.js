@@ -880,6 +880,126 @@ function sanitizeCoverForCloud(game) {
   return "";
 }
 
+function cloudGameNameKey(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[®™©]/g, "")
+    .replace(/\((?:windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog)\)/g, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function cloudLaunchKey(launchUrl) {
+  let text = String(launchUrl || "").trim();
+  if (!text) return "";
+  try { text = decodeURIComponent(text); } catch (_) {}
+  const hash = text.indexOf("#");
+  if (hash >= 0) text = text.slice(0, hash);
+  const query = text.indexOf("?");
+  if (query >= 0) text = text.slice(0, query);
+  text = text.replace(/\/+$/, "").toLowerCase();
+  const steam = text.match(/^steam:\/\/rungameid\/(\d+)/);
+  if (steam) return "steam-app:" + steam[1];
+  const epic = text.match(/^com\.epicgames\.launcher:\/\/apps\/(.+)$/);
+  if (epic) {
+    const decoded = epic[1];
+    if (decoded.indexOf(":") >= 0) {
+      const parts = decoded.split(":");
+      if (parts.length >= 3 && parts[2]) return "epic-app:" + parts[2].toLowerCase();
+      if (parts.length >= 2 && parts[1]) return "epic-id:" + parts[1].toLowerCase();
+    }
+    return "epic-launch:" + decoded.toLowerCase();
+  }
+  return "launch:" + text;
+}
+
+function cloudGameIdentityKeys(game) {
+  const keys = [];
+  const add = (value) => { if (value && keys.indexOf(value) < 0) keys.push(value); };
+  const platform = String(game && game.platform || "").trim().toLowerCase();
+  const appId = String(game && game.appId || "").trim().toLowerCase();
+  if (appId) {
+    if (platform) add("plat-app:" + platform + ":" + appId);
+    if (platform === "steam" || /^\d+$/.test(appId)) add("steam-app:" + appId);
+    else if (platform === "epic" || appId.indexOf("-") >= 0 || appId.length >= 16) add("epic-app:" + appId);
+    else add("app:" + appId);
+  }
+  const launch = cloudLaunchKey(game && game.launchUrl);
+  if (launch) add(launch);
+  arr(game && game.exeNames).forEach((exeName) => {
+    const base = String(exeName || "").replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "").toLowerCase();
+    if (!base) return;
+    if (/^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)/.test(base)) return;
+    add("exename:" + base);
+  });
+  const nameKey = cloudGameNameKey(game && game.name);
+  if (nameKey.length >= 3) {
+    if (platform) add("plat-name:" + platform + ":" + nameKey);
+    add("name:" + nameKey);
+  }
+  return keys;
+}
+
+function collapseCloudGames(games) {
+  const list = arr(games);
+  const parent = list.map((_, index) => index);
+  const find = (index) => {
+    let cur = index;
+    let hop = 0;
+    while (parent[cur] !== cur && hop < 64) {
+      cur = parent[cur];
+      hop += 1;
+    }
+    return cur;
+  };
+  const join = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  const owner = Object.create(null);
+  list.forEach((game, index) => {
+    cloudGameIdentityKeys(game).forEach((key) => {
+      if (owner[key] == null) owner[key] = index;
+      else join(owner[key], index);
+    });
+  });
+  const groups = Object.create(null);
+  list.forEach((_, index) => {
+    const root = String(find(index));
+    if (!groups[root]) groups[root] = [];
+    groups[root].push(index);
+  });
+  const kept = [];
+  const idMap = Object.create(null);
+  Object.keys(groups).forEach((root) => {
+    const members = groups[root];
+    let keeperIndex = members[0];
+    let best = Number(list[keeperIndex] && list[keeperIndex].playtimeSeconds) || 0;
+    members.forEach((index) => {
+      const score = Number(list[index] && list[index].playtimeSeconds) || 0;
+      if (score > best) {
+        best = score;
+        keeperIndex = index;
+      }
+    });
+    const keeper = Object.assign({}, list[keeperIndex]);
+    members.forEach((index) => {
+      const loser = list[index];
+      if (loser && loser.id) idMap[String(loser.id)] = String(keeper.id);
+      if (index === keeperIndex || !loser) return;
+      ["appId", "launchUrl", "cover", "notes", "status", "lastPlayed", "addedAt"].forEach((field) => {
+        if (!keeper[field] && loser[field]) keeper[field] = loser[field];
+      });
+      keeper.playtimeSeconds = Math.max(Number(keeper.playtimeSeconds) || 0, Number(loser.playtimeSeconds) || 0);
+      keeper.favorite = !!(keeper.favorite || loser.favorite);
+      keeper.pinned = !!(keeper.pinned || loser.pinned);
+      keeper.hasCover = !!(keeper.hasCover || loser.hasCover);
+    });
+    kept.push(keeper);
+  });
+  return { games: kept, idMap };
+}
+
 function sanitizeGameForCloud(game) {
   if (!game || !game.id || !game.name) return null;
   return {
@@ -969,18 +1089,26 @@ async function buildLibraryCloudPayload() {
       }
     };
   }
-  const cloudGames = [];
-  const known = Object.create(null);
+  const sanitizedGames = [];
+  const knownIds = Object.create(null);
   arr(raw.games).forEach((game) => {
     const row = sanitizeGameForCloud(game);
-    if (!row || known[row.id]) return;
-    known[row.id] = true;
-    cloudGames.push(row);
+    if (!row || knownIds[row.id]) return;
+    knownIds[row.id] = true;
+    sanitizedGames.push(row);
   });
+  const collapsed = collapseCloudGames(sanitizedGames);
+  const cloudGames = collapsed.games;
+  const idMap = collapsed.idMap || {};
+  const known = Object.create(null);
+  cloudGames.forEach((game) => { if (game && game.id) known[String(game.id)] = true; });
   const cloudSessions = [];
   const seenSessions = Object.create(null);
   arr(raw.sessions).forEach((session) => {
-    if (!session || !session.id || !session.gameId || !known[String(session.gameId)]) return;
+    if (!session || !session.id || !session.gameId) return;
+    const mapped = idMap[String(session.gameId)] || String(session.gameId);
+    session = Object.assign({}, session, { gameId: mapped });
+    if (!known[String(session.gameId)]) return;
     const id = String(session.id);
     if (seenSessions[id]) return;
     seenSessions[id] = true;

@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.30</span>
+        <span id="app-version" class="app-version">1.4.31</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -134,10 +134,12 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.30</h2>
+  <h2 id="changes-version">1.4.31</h2>
   <ul id="changes-notes">
-    <li>The mouse Back button no longer leaves the main Playlog screen for the opening blank/history page</li>
-    <li>After the app document paints, WebView history is cleared and Back, Alt+Left, and popstate stay on that screen</li>
+    <li>Restarting Playlog no longer adds a second or third copy of every Steam, Epic, and scanned game</li>
+    <li>Library add, launcher import, process scan, snapshot restore, and Online pull now merge by title, app id, path, exe, and launch URL</li>
+    <li>Boot merges any leftover duplicate rows once, and Fix duplicates is still available in Settings</li>
+    <li>Online library push and pull keep one row per game so a cloud restore cannot append the same titles again</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>
