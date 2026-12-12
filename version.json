@@ -1,7 +1,9 @@
 {
-  "version": "1.4.30",
+  "version": "1.4.31",
   "notes": [
-    "The mouse Back button no longer leaves the main Playlog screen for the opening blank/history page",
-    "After the app document paints, WebView history is cleared and Back, Alt+Left, and popstate stay on that screen"
+    "Restarting Playlog no longer adds a second or third copy of every Steam, Epic, and scanned game",
+    "Library add, launcher import, process scan, snapshot restore, and Online pull now merge by title, app id, path, exe, and launch URL",
+    "Boot merges any leftover duplicate rows once, and Fix duplicates is still available in Settings",
+    "Online library push and pull keep one row per game so a cloud restore cannot append the same titles again"
   ]
 }

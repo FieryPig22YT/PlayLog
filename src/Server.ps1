@@ -400,13 +400,14 @@ function Invoke-Route {
         $items = @()
         if ($Request.Body -and $Request.Body.games) { $items = @($Request.Body.games) }
         foreach ($item in $items) {
-            if (Test-GameInLibrary $item) { $skipped++; continue }
             if (Test-Dismissed $item) { $skipped++; continue }
+            $existing = Find-GameInLibrary $item
             $status = ''
             if ($item.status) { $status = [string]$item.status }
             New-GameFromCandidate $item $status | Out-Null
-            $added++
+            if ($existing) { $skipped++ } else { $added++ }
         }
+        try { [void](Repair-LibraryDuplicates) } catch {}
         # Match launcher totals before any local session can start on the new games.
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         if ($added -gt 0) {
@@ -843,10 +844,12 @@ function Restore-Backup {
     $gameById = @{}
     $sessionById = @{}
     $claimedLocalIds = @{}
+    $idMap = @{}
     foreach ($game in @($script:Store.games)) {
         $gid = [string]$game.id
         $knownGames[$gid] = $true
         $gameById[$gid] = $game
+        $idMap[$gid] = $gid
     }
     foreach ($session in @($script:Store.sessions)) {
         $sid = [string]$session.id
@@ -860,48 +863,63 @@ function Restore-Backup {
         if ($cloud -and $knownGames.ContainsKey($gid)) {
             Merge-CloudGameFields $gameById[$gid] $game
             $claimedLocalIds[$gid] = $true
+            $idMap[$gid] = $gid
             $updatedGames++
             continue
         }
         if ($knownGames.ContainsKey($gid)) { continue }
 
-        if ($cloud) {
-            # Same title/app after reinstall often has a new local id — merge into that row
-            # and adopt the cloud id (server is source of truth).
-            $localMatch = Find-GameInLibrary $game $claimedLocalIds
-            if ($localMatch) {
-                $localId = [string]$localMatch.id
-                if ($localId -and $localId -ne $gid) {
-                    if (Remap-GameId $localId $gid) {
-                        if ($knownGames.ContainsKey($localId)) { $knownGames.Remove($localId) }
-                        if ($gameById.ContainsKey($localId)) { $gameById.Remove($localId) }
-                        $knownGames[$gid] = $true
-                        $gameById[$gid] = $localMatch
-                        $mergedGames++
-                    } else {
-                        # Could not adopt cloud id; still merge fields onto the local match.
-                        Merge-CloudGameFields $localMatch $game
-                        $claimedLocalIds[$localId] = $true
-                        $updatedGames++
-                        continue
-                    }
+        # Cloud pull and file restore both merge by identity instead of appending a second row.
+        $localMatch = Find-GameInLibrary $game $claimedLocalIds
+        if ($localMatch) {
+            $localId = [string]$localMatch.id
+            if ($cloud -and $localId -and $localId -ne $gid) {
+                if (Remap-GameId $localId $gid) {
+                    if ($knownGames.ContainsKey($localId)) { $knownGames.Remove($localId) }
+                    if ($gameById.ContainsKey($localId)) { $gameById.Remove($localId) }
+                    $knownGames[$gid] = $true
+                    $gameById[$gid] = $localMatch
+                    $idMap[$localId] = $gid
+                    $idMap[$gid] = $gid
+                    $mergedGames++
+                } else {
+                    # Could not adopt cloud id; still merge fields onto the local match.
+                    Merge-CloudGameFields $localMatch $game
+                    $claimedLocalIds[$localId] = $true
+                    $knownGames[$gid] = $true
+                    $idMap[$gid] = $localId
+                    $updatedGames++
+                    continue
                 }
-                Merge-CloudGameFields $localMatch $game
-                $claimedLocalIds[$gid] = $true
+            } else {
+                Merge-IncomingGameOntoExisting $localMatch $game | Out-Null
+                $claimedLocalIds[$localId] = $true
+                $knownGames[$gid] = $true
+                $idMap[$gid] = $localId
                 $updatedGames++
                 continue
             }
-            Set-NoteProperty $game 'exePath' ''
-            Set-NoteProperty $game 'installDir' ''
-        } elseif (Test-GameInLibrary $game) {
+            Merge-CloudGameFields $localMatch $game
+            $claimedLocalIds[$gid] = $true
+            $idMap[$gid] = [string]$localMatch.id
+            $updatedGames++
             continue
         }
 
-        [void]$script:Store.games.Add($game)
+        if ($cloud) {
+            Set-NoteProperty $game 'exePath' ''
+            Set-NoteProperty $game 'installDir' ''
+        }
+
+        $stored = Add-LibraryGame $game
+        $storedId = $gid
+        if ($stored -and $stored.id) { $storedId = [string]$stored.id }
         $knownGames[$gid] = $true
-        $gameById[$gid] = $game
-        $claimedLocalIds[$gid] = $true
-        $addedGames++
+        $knownGames[$storedId] = $true
+        $gameById[$storedId] = $stored
+        $claimedLocalIds[$storedId] = $true
+        $idMap[$gid] = $storedId
+        if ($storedId -ne $gid) { $mergedGames++ } else { $addedGames++ }
     }
 
     if ($Body.sessions) {
@@ -909,7 +927,9 @@ function Restore-Backup {
             if (-not $session.id) { continue }
             $sid = [string]$session.id
             $gid = [string]$session.gameId
-            if (-not $knownGames.ContainsKey($gid)) { continue }
+            if ($idMap.ContainsKey($gid)) { $gid = [string]$idMap[$gid] }
+            if (-not $gid -or -not (Find-Game $gid)) { continue }
+            if ([string]$session.gameId -ne $gid) { Set-NoteProperty $session 'gameId' $gid }
             if ($cloud -and $knownSessions.ContainsKey($sid)) {
                 $local = $sessionById[$sid]
                 foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'seedSeconds', 'source')) {
@@ -934,12 +954,10 @@ function Restore-Backup {
 
     $deduped = 0
     $remainingDupes = 0
-    if ($cloud) {
-        # Always sweep for leftover duplicates after a cloud pull.
-        $repair = Repair-LibraryDuplicates
-        $deduped = [int]$repair.removed
-        $remainingDupes = [int]$repair.remaining
-    }
+    # Always sweep leftover identity duplicates after cloud pull or file restore.
+    $repair = Repair-LibraryDuplicates
+    $deduped = [int]$repair.removed
+    $remainingDupes = [int]$repair.remaining
 
     $ids = @{}
     foreach ($game in @($script:Store.games)) { $ids[[string]$game.id] = $true }

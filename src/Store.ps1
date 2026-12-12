@@ -189,8 +189,10 @@ function Load-Store {
     try {
         $script:Store = Convert-RawStore $loaded
         Ensure-TrackerLists
-        if ($loadedFrom -and $loadedFrom -ne $path) {
-            # Restore the recovered copy as the live library without touching a still-good .bak/.good.
+        $bootRemoved = 0
+        try { $bootRemoved = [int](Invoke-LibraryBootDedupe) } catch { $bootRemoved = 0 }
+        if ($bootRemoved -gt 0 -or ($loadedFrom -and $loadedFrom -ne $path)) {
+            # Persist recovered copies and the one-time boot duplicate sweep.
             Save-Store
         }
     } catch {
@@ -319,9 +321,9 @@ function Update-GameTotals {
         }
     }
     # Launcher import is the baseline; Playlog auto sessions continue on top until the next launcher sync folds overlap.
-    $game.playtimeSeconds = [int]($import + $auto + $manual)
-    if ($last) { $game.lastPlayed = $last.ToString('o') }
-    else { $game.lastPlayed = $null }
+    Set-NoteProperty $game 'playtimeSeconds' ([int]($import + $auto + $manual))
+    if ($last) { Set-NoteProperty $game 'lastPlayed' $last.ToString('o') }
+    else { Set-NoteProperty $game 'lastPlayed' $null }
 }
 
 function Reduce-AutoPlaytime {
@@ -988,7 +990,9 @@ function Get-NormalizedLaunchKey {
 
 function Add-GameIdentityKey {
     param($Keys, [string]$Value)
-    if (-not $Keys -or -not $Value) { return }
+    # Empty List/ArrayList is falsy in PowerShell, so -not $Keys would refuse the first key
+    # and leave every game with no identity. Restart scans then re-add the same titles.
+    if ($null -eq $Keys -or -not $Value) { return }
     if (-not $Keys.Contains($Value)) { [void]$Keys.Add($Value) }
 }
 
@@ -1044,7 +1048,7 @@ function Get-GameIdentityKeys {
         # games that normalize to the same name key.
         Add-GameIdentityKey $keys ('name:' + $nameKey)
     }
-    return $keys
+    return @($keys)
 }
 
 function Test-GamesSameIdentity {
@@ -1157,6 +1161,55 @@ function Merge-LocalGameFields {
     if ($rightLast -and (-not $leftLast -or $rightLast -gt $leftLast)) {
         Set-NoteProperty $Keeper 'lastPlayed' ([string]$Donor.lastPlayed)
     }
+    $donorInstalled = $false
+    try { if ($Donor.installed) { $donorInstalled = [bool]$Donor.installed } } catch { $donorInstalled = $false }
+    if ($donorInstalled) { Set-NoteProperty $Keeper 'installed' $true }
+}
+
+function Merge-IncomingGameOntoExisting {
+    param($Existing, $Incoming)
+    if (-not $Existing -or -not $Incoming) { return $Existing }
+    Merge-LocalGameFields $Existing $Incoming
+    foreach ($name in @('exePath', 'installDir', 'launchUrl', 'appId', 'platform')) {
+        $have = ''
+        $extra = ''
+        try { if ($Existing.$name) { $have = [string]$Existing.$name } } catch { $have = '' }
+        try { if ($Incoming.$name) { $extra = [string]$Incoming.$name } } catch { $extra = '' }
+        if (-not $have -and $extra) { Set-NoteProperty $Existing $name $extra }
+    }
+    $incomingExes = @(Convert-StringArray $Incoming.exeNames)
+    if ($incomingExes.Count -gt 0 -and @(Convert-StringArray $Existing.exeNames).Count -eq 0) {
+        Set-NoteProperty $Existing 'exeNames' $incomingExes
+    }
+    $script:GameIndex = $null
+    return $Existing
+}
+
+function Add-LibraryGame {
+    param($Game)
+    if (-not $Game) { return $null }
+    $existing = Find-GameInLibrary $Game
+    if ($existing) {
+        return (Merge-IncomingGameOntoExisting $existing $Game)
+    }
+    if (-not $Game.id) {
+        Set-NoteProperty $Game 'id' (New-PlaylogId 'g')
+    }
+    [void]$script:Store.games.Add($Game)
+    $script:GameIndex = $null
+    return $Game
+}
+
+function Invoke-LibraryBootDedupe {
+    $removed = 0
+    try {
+        if ([int](Measure-LibraryDuplicateCount) -le 0) { return 0 }
+        $repair = Repair-LibraryDuplicates
+        if ($repair) { $removed = [int]$repair.removed }
+    } catch {
+        $removed = 0
+    }
+    return $removed
 }
 
 function Get-GameDuplicateScore {
@@ -1266,13 +1319,48 @@ function Get-LibraryDuplicateGroups {
 
     $result = New-Object System.Collections.Generic.List[object]
     foreach ($root in @($groups.Keys)) {
-        $bucket = @($groups[$root])
-        # Parentheses keep the unary comma valid on Windows PowerShell 5.1 and PowerShell 7.
-        if ($bucket.Count -gt 1) { [void]$result.Add((,$bucket)) }
+        $bucket = $groups[$root].ToArray()
+        # Store the member array as one list item. A unary comma here wraps the
+        # bucket again, so repair sees one nested array instead of the duplicate rows.
+        if ($bucket.Length -gt 1) { [void]$result.Add($bucket) }
     }
     # Unary comma keeps a single group from being unwrapped by return/pipeline.
     if ($result.Count -eq 0) { return @() }
     return ,$result.ToArray()
+}
+
+function Test-LibraryGameRow {
+    param($Item)
+    if (-not $Item -or ($Item -is [System.Array])) { return $false }
+    try { return [bool]$Item.id } catch { return $false }
+}
+
+function Add-NormalizedDuplicateGroup {
+    param($Groups, $Node)
+    if ($null -eq $Node -or $null -eq $Groups) { return }
+    if (Test-LibraryGameRow $Node) { return }
+    if ($Node -is [System.Array] -or $Node -is [System.Collections.IList]) {
+        $children = New-Object System.Collections.Generic.List[object]
+        foreach ($child in $Node) { [void]$children.Add($child) }
+        $allGames = $children.Count -gt 0
+        foreach ($child in $children) {
+            if (-not (Test-LibraryGameRow $child)) { $allGames = $false; break }
+        }
+        if ($allGames) {
+            if ($children.Count -gt 1) { [void]$Groups.Add($children.ToArray()) }
+            return
+        }
+        foreach ($child in $children) { Add-NormalizedDuplicateGroup $Groups $child }
+    }
+}
+
+function Get-NormalizedDuplicateGroups {
+    # @(Get-LibraryDuplicateGroups) wraps a comma-returned array again, so repair
+    # must flatten nested buckets before it can see the duplicate rows.
+    $groups = New-Object System.Collections.Generic.List[object]
+    Add-NormalizedDuplicateGroup $groups (Get-LibraryDuplicateGroups)
+    # Unary comma keeps the group list from being unwrapped into individual games.
+    return ,$groups
 }
 
 function Repair-LibraryDuplicates {
@@ -1282,8 +1370,8 @@ function Repair-LibraryDuplicates {
     $guard = 0
     while ($guard -lt 500) {
         $guard++
-        $groups = @(Get-LibraryDuplicateGroups)
-        if ($groups.Count -eq 0) { break }
+        $groups = Get-NormalizedDuplicateGroups
+        if ($null -eq $groups -or $groups.Count -eq 0) { break }
 
         $progress = $false
         foreach ($group in $groups) {
@@ -1334,7 +1422,7 @@ function Repair-LibraryDuplicates {
 
 function Measure-LibraryDuplicateCount {
     $extras = 0
-    foreach ($group in @(Get-LibraryDuplicateGroups)) {
+    foreach ($group in (Get-NormalizedDuplicateGroups)) {
         $count = @($group).Count
         if ($count -gt 1) { $extras += ($count - 1) }
     }

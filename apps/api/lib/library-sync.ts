@@ -63,6 +63,136 @@ export function sanitizeCover(cover: unknown, platform: string, appId: string) {
   return "";
 }
 
+function gameNameKey(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/[®™©]/g, "")
+    .replace(/\((?:windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog)\)/g, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function launchIdentityKey(launchUrl: string) {
+  let text = launchUrl.trim();
+  if (!text) return "";
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    /* keep raw */
+  }
+  const hash = text.indexOf("#");
+  if (hash >= 0) text = text.slice(0, hash);
+  const query = text.indexOf("?");
+  if (query >= 0) text = text.slice(0, query);
+  text = text.replace(/\/+$/, "").toLowerCase();
+  const steam = text.match(/^steam:\/\/rungameid\/(\d+)/);
+  if (steam) return `steam-app:${steam[1]}`;
+  const epic = text.match(/^com\.epicgames\.launcher:\/\/apps\/(.+)$/);
+  if (epic) {
+    const decoded = epic[1];
+    if (decoded.includes(":")) {
+      const parts = decoded.split(":");
+      if (parts.length >= 3 && parts[2]) return `epic-app:${parts[2].toLowerCase()}`;
+      if (parts.length >= 2 && parts[1]) return `epic-id:${parts[1].toLowerCase()}`;
+    }
+    return `epic-launch:${decoded.toLowerCase()}`;
+  }
+  return `launch:${text}`;
+}
+
+function gameIdentityKeys(game: Record<string, unknown>) {
+  const keys = new Set<string>();
+  const platform = asString(game.platform, 32).trim().toLowerCase();
+  const appId = asString(game.appId, 64).trim().toLowerCase();
+  if (appId) {
+    if (platform) keys.add(`plat-app:${platform}:${appId}`);
+    if (platform === "steam" || /^\d+$/.test(appId)) keys.add(`steam-app:${appId}`);
+    else if (platform === "epic" || appId.includes("-") || appId.length >= 16) keys.add(`epic-app:${appId}`);
+    else keys.add(`app:${appId}`);
+  }
+  const launch = launchIdentityKey(asString(game.launchUrl, 512));
+  if (launch) keys.add(launch);
+  for (const exeName of asTags(game.exeNames)) {
+    const base = exeName.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "").toLowerCase();
+    if (!base) continue;
+    if (/^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)/.test(base)) {
+      continue;
+    }
+    keys.add(`exename:${base}`);
+  }
+  const nameKey = gameNameKey(asString(game.name, 200));
+  if (nameKey.length >= 3) {
+    if (platform) keys.add(`plat-name:${platform}:${nameKey}`);
+    keys.add(`name:${nameKey}`);
+  }
+  return keys;
+}
+
+function collapseDuplicateGames(games: Record<string, unknown>[]) {
+  const parent = games.map((_, index) => index);
+  const find = (index: number) => {
+    let cur = index;
+    let hop = 0;
+    while (parent[cur] !== cur && hop < 64) {
+      cur = parent[cur];
+      hop += 1;
+    }
+    return cur;
+  };
+  const join = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  const owner = new Map<string, number>();
+  games.forEach((game, index) => {
+    for (const key of gameIdentityKeys(game)) {
+      const prior = owner.get(key);
+      if (prior == null) owner.set(key, index);
+      else join(prior, index);
+    }
+  });
+  const groups = new Map<number, number[]>();
+  games.forEach((_, index) => {
+    const root = find(index);
+    const bucket = groups.get(root) || [];
+    bucket.push(index);
+    groups.set(root, bucket);
+  });
+  const kept: Record<string, unknown>[] = [];
+  const idMap = new Map<string, string>();
+  for (const members of groups.values()) {
+    let keeperIndex = members[0];
+    let best = Number(games[keeperIndex].playtimeSeconds) || 0;
+    for (const index of members) {
+      const score = Number(games[index].playtimeSeconds) || 0;
+      if (score > best) {
+        best = score;
+        keeperIndex = index;
+      }
+    }
+    const keeper = { ...games[keeperIndex] };
+    const keeperId = asString(keeper.id, 64);
+    for (const index of members) {
+      const loser = games[index];
+      const loserId = asString(loser.id, 64);
+      if (loserId) idMap.set(loserId, keeperId);
+      if (index === keeperIndex) continue;
+      for (const field of ["appId", "launchUrl", "cover", "notes", "status", "lastPlayed", "addedAt"]) {
+        if (!keeper[field] && loser[field]) keeper[field] = loser[field];
+      }
+      keeper.playtimeSeconds = Math.max(
+        Number(keeper.playtimeSeconds) || 0,
+        Number(loser.playtimeSeconds) || 0,
+      );
+      keeper.favorite = !!(keeper.favorite || loser.favorite);
+      keeper.pinned = !!(keeper.pinned || loser.pinned);
+      keeper.hasCover = !!(keeper.hasCover || loser.hasCover);
+    }
+    kept.push(keeper);
+  }
+  return { games: kept, idMap };
+}
+
 function sanitizeGame(raw: Record<string, unknown>) {
   const id = asString(raw.id, 64).trim();
   const name = asString(raw.name, 200).trim();
@@ -201,15 +331,20 @@ export function sanitizeLibrarySnapshot(input: unknown): LibraryCloudSnapshot {
   if (gamesIn.length > MAX_GAMES) {
     throw new Error(`Too many games (max ${MAX_GAMES})`);
   }
-  const games: Record<string, unknown>[] = [];
+  const sanitized: Record<string, unknown>[] = [];
   const known = new Set<string>();
   for (const item of gamesIn) {
     if (!item || typeof item !== "object") continue;
     const game = sanitizeGame(item as Record<string, unknown>);
     if (!game || known.has(game.id)) continue;
     known.add(game.id);
-    games.push(game);
+    sanitized.push(game);
   }
+  const collapsed = collapseDuplicateGames(sanitized);
+  const games = collapsed.games;
+  const idMap = collapsed.idMap;
+  known.clear();
+  for (const game of games) known.add(String(game.id || ""));
 
   const sessionsIn = Array.isArray(src.sessions) ? src.sessions : [];
   if (sessionsIn.length > MAX_SESSIONS) {
@@ -219,7 +354,10 @@ export function sanitizeLibrarySnapshot(input: unknown): LibraryCloudSnapshot {
   const seenSessions = new Set<string>();
   for (const item of sessionsIn) {
     if (!item || typeof item !== "object") continue;
-    const session = sanitizeSession(item as Record<string, unknown>, known);
+    const rawSession = item as Record<string, unknown>;
+    const mappedId = idMap.get(asString(rawSession.gameId, 64).trim());
+    if (mappedId) rawSession.gameId = mappedId;
+    const session = sanitizeSession(rawSession, known);
     if (!session || seenSessions.has(session.id)) continue;
     seenSessions.add(session.id);
     sessions.push(session);
