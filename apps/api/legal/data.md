@@ -8,7 +8,7 @@ This is a plain description of data handling. It matches the privacy policy.
 
 Playlog listens only on 127.0.0.1. The library, sessions, covers, and settings are files on this PC. Process tracking stays local.
 
-Launcher playtime is read from local launcher files or, for Epic, from the Epic session already on this PC. Source SDK and similar Steam tools are not given launcher hours, because Steam can record FiveM or another host as Source SDK Base 2007.
+Launcher playtime is read from local launcher files or, for Epic, from the Epic session already on this PC.
 
 ## Online
 

@@ -1,8 +1,6 @@
 {
-  "version": "1.4.38",
+  "version": "1.4.39",
   "notes": [
-    "Source SDK is added only when it is installed, and its Steam playtime is kept",
-    "The 1.4.37 repair no longer clears legitimate Source SDK hours",
-    "Windows installs use Playlog-Setup.exe from the GitHub Release"
+    "Source SDK Base 2007 is added, scanned, and given playtime the same way as other games"
   ]
 }

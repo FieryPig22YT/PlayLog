@@ -12,11 +12,8 @@ function Test-ProcessMatch {
     if ($path) {
         if ($Game.installDir -and (Test-UnderDir $path $Game.installDir)) { return $true }
         if ($Game.exePath -and (Test-SamePath $path $Game.exePath)) { return $true }
-        # A known process path outside this install is a different program, even when the exe name matches.
-        if ($Game.installDir -or $Game.exePath) { return $false }
     }
     if (Test-GenericExe $name) { return $false }
-    if ($name -match '(?i)^(hl2|hl2_linux|srcds)\.exe$') { return $false }
     if ($script:NoiseExes.ContainsKey($name.ToLowerInvariant())) { return $false }
     if ($Game.exePath -and ($name -ieq [System.IO.Path]::GetFileName([string]$Game.exePath))) { return $true }
     foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {

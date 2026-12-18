@@ -1263,7 +1263,6 @@ function cloudGameIdentityKeys(game) {
     const base = String(exeName || "").replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "").toLowerCase();
     if (!base) return;
     if (/^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)/.test(base)) return;
-    if (/^(hl2|hl2_linux|srcds)$/.test(base)) return;
     add("exename:" + base);
   });
   const nameKey = cloudGameNameKey(game && game.name);

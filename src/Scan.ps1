@@ -40,13 +40,6 @@ $script:ToolAppIds = @{
 $script:ForceIncludeAppIds = @{
     '730' = $true   # Counter-Strike 2
 }
-# Source SDK titles are tools. Add them only when that Steam app is installed on this PC.
-$script:SteamToolPlaytimeAppIds = @{
-    '211' = $true
-    '215' = $true
-    '218' = $true
-    '243750' = $true
-}
 $script:UtilityExes = @{
     'crosshairx.exe' = $true
     'wallpaper32.exe' = $true
@@ -993,7 +986,6 @@ function Add-FiveM {
 function Add-ForcedSteamTitles {
     param($Playtimes)
     # Ensure Counter-Strike 2 appears even when Steam labels it oddly or omits type=game.
-    # Source SDK is not forced. Steam can record another game's time on app 218 without the SDK being installed.
     $forced = @(
         @{ appId = '730'; name = 'Counter-Strike 2'; exes = @('cs2.exe', 'csgo.exe'); tags = @('fps') }
     )
@@ -1141,9 +1133,6 @@ function Add-SteamOwnedGames {
         if ($type -and $type -ne 'game' -and -not $force) { continue }
         $name = ([string]$hit.Name).Trim()
         if (-not $name) { continue }
-        # Source SDK stays out unless this PC has the app installed. Playtime alone is not ownership of the tool.
-        $sdkProbe = [pscustomobject]@{ platform = 'steam'; appId = $appId; name = $name }
-        if ((Test-SteamToolPlaytimeApp $sdkProbe) -and -not (Test-SteamAppInstalled $appId)) { continue }
         if (-not $force -and ($name -match 'Redistributable|Dedicated Server|Proton |Linux Runtime|Steamworks Common|Soundtrack|Server$')) { continue }
         if ($script:ToolAppIds.ContainsKey($appId) -and -not $force) { continue }
         $minutes = 0
