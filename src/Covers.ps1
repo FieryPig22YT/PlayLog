@@ -49,7 +49,10 @@ function Search-SteamCovers {
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
-        try { Search-SteamCoverTerm $term $list $seen $TimeoutSec $Cap } catch {}
+        if (Get-Command Test-CoverFillShouldYield -ErrorAction SilentlyContinue) {
+            if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
+        }
+        try { Search-SteamCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
     }
     return $list
 }
@@ -91,7 +94,8 @@ function Search-GogCovers {
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
-        try { Search-GogCoverTerm $term $list $seen $TimeoutSec $Cap } catch {}
+        if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
+        try { Search-GogCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
     }
     return $list
 }
@@ -246,7 +250,8 @@ function Search-EpicCovers {
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
-        try { Search-EpicCoverTerm $term $list $seen $TimeoutSec $Cap } catch {}
+        if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
+        try { Search-EpicCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
     }
     return $list
 }
@@ -380,7 +385,8 @@ function Search-WebCovers {
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
-        try { Search-WebCoverTerm $term $list $seen $TimeoutSec $Cap } catch {}
+        if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
+        try { Search-WebCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
     }
     return $list
 }
@@ -410,41 +416,41 @@ function Search-GameCovers {
     $list = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     $platform = $(if ($Platform) { $Platform.ToLowerInvariant() } else { '' })
-    $timeout = $(if ($Quick) { 3 } else { 8 })
-    $cap = $(if ($Quick) { 4 } else { 12 })
+    $timeout = $(if ($Quick) { 2 } else { 4 })
+    $cap = $(if ($Quick) { 4 } else { 8 })
 
     # Prefer the game's own store first, then Steam, then other launchers, then the open web.
     if ($platform -eq 'epic' -or $platform -eq 'ea' -or $platform -eq 'ubisoft') {
         try {
             if (Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-        } catch {}
+        } catch { $script:CoverLookupFailed = $true }
     }
     if ($platform -eq 'gog') {
         try {
             if (Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-        } catch {}
+        } catch { $script:CoverLookupFailed = $true }
     }
 
     try {
         if (Add-CoverSearchHits $list $seen (Search-SteamCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-    } catch {}
+    } catch { $script:CoverLookupFailed = $true }
 
     if ($platform -ne 'epic' -and $platform -ne 'ea' -and $platform -ne 'ubisoft') {
         try {
             if (Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-        } catch {}
+        } catch { $script:CoverLookupFailed = $true }
     }
     if ($platform -ne 'gog') {
         try {
             if (Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-        } catch {}
+        } catch { $script:CoverLookupFailed = $true }
     }
 
     # Wikipedia/web is last-resort and relatively slow — skip during boot/quick fill.
     if (-not $Quick) {
         try {
             if (Add-CoverSearchHits $list $seen (Search-WebCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
-        } catch {}
+        } catch { $script:CoverLookupFailed = $true }
     }
 
     return $list
@@ -467,19 +473,22 @@ function Set-RemoteCover {
     if (-not $Game) { throw 'Not found' }
     if ($Url -notmatch '^https://') { throw 'Pick a cover from the search.' }
     $candidates = New-Object System.Collections.Generic.List[string]
+    # Prefer the image the caller already chose so applying a cover does not wait on extra lookups.
+    if ($Url -match '^https://') { [void]$candidates.Add($Url) }
     if ($AppId -and -not $SkipLookup) {
         $info = Get-SteamAppDetails $AppId
         if ($info -and $info.cover) {
             $header = [string]$info.cover
-            if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header)) { [void]$candidates.Add($header) }
+            if ($header -match '^https://' -and -not (Test-LegacySteamCoverUrl $header) -and -not $candidates.Contains($header)) { [void]$candidates.Add($header) }
         }
         $cdn = Get-SteamCoverUrl $AppId
         if ($cdn -and -not $candidates.Contains($cdn)) { [void]$candidates.Add($cdn) }
     } elseif ($AppId) {
         $cdn = Get-SteamCoverUrl $AppId
-        if ($cdn) { [void]$candidates.Add($cdn) }
+        if ($cdn -and -not $candidates.Contains($cdn)) { [void]$candidates.Add($cdn) }
+        $portrait = Get-SteamPresenceUrl $AppId
+        if ($portrait -and -not $candidates.Contains($portrait)) { [void]$candidates.Add($portrait) }
     }
-    if (-not $candidates.Contains($Url)) { [void]$candidates.Add($Url) }
     $cached = ''
     $remoteFallback = ''
     foreach ($candidate in $candidates) {
@@ -653,12 +662,21 @@ function Test-GameNeedsCoverSearch {
     if (-not $Game) { return $false }
     if (-not $script:CoverFlagsSynced) { [void](Sync-GameCoverFlags $Game) }
     if (Get-GameCoverFlag $Game 'hasCover') { return $false }
-    if (Get-GameCoverFlag $Game 'coverSkip') { return $false }
+    if (Get-GameCoverFlag $Game 'coverSkip') {
+        # Known fallbacks (Fortnite, FiveM, CS2, Source SDK Base 2007, Minecraft) still get a retry.
+        $alias = $null
+        try { $alias = Get-KnownCoverOverride ([string]$Game.name) ([string]$Game.appId) ([string]$Game.platform) } catch { $alias = $null }
+        if ($alias -and $alias.image) { return $true }
+        return $false
+    }
     return $true
 }
 
 function Test-CoverFillShouldYield {
     param([datetime]$Started, [int]$BudgetMs)
+    if (Get-Command Drain-PlaylogClients -ErrorAction SilentlyContinue) {
+        try { [void](Drain-PlaylogClients -Limit 8) } catch {}
+    }
     if ($BudgetMs -gt 0 -and ((Get-Date) - $Started).TotalMilliseconds -ge $BudgetMs) { return $true }
     if (Get-Command Test-PlaylogClientsWaiting -ErrorAction SilentlyContinue) {
         if (Test-PlaylogClientsWaiting) { return $true }
@@ -716,8 +734,11 @@ function Fill-MissingCovers {
     $remaining = 0
     $dirty = $false
     $started = Get-Date
+    $script:CoverFillStarted = $started
+    $script:CoverFillBudgetMs = $BudgetMs
     $pending = New-Object System.Collections.Generic.List[object]
     if (-not $script:CoverQuickTried) { $script:CoverQuickTried = @{} }
+    if (-not $script:CoverMissCache) { $script:CoverMissCache = @{} }
 
     if (-not $script:CoverFlagsSynced) {
         foreach ($game in @($script:Store.games)) {
@@ -731,6 +752,7 @@ function Fill-MissingCovers {
         if (-not (Test-GameNeedsCoverSearch $game)) { $skipped++; continue }
         $missKey = Get-CoverMissKey $game
         if ($Quick -and $script:CoverQuickTried.ContainsKey($missKey)) { $skipped++; continue }
+        if (Test-CoverMissCached $missKey) { $skipped++; continue }
         [void]$pending.Add($game)
     }
     $remaining = $pending.Count
@@ -763,15 +785,18 @@ function Fill-MissingCovers {
         }
 
         if (-not $applied -and $appId -match '^\d+$') {
-            foreach ($steamUrl in @(
+            $steamUrls = @(
                 (Get-SteamCoverUrl $appId),
-                (Get-SteamPresenceUrl $appId),
-                ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg")
-            )) {
+                (Get-SteamPresenceUrl $appId)
+            )
+            if (-not $Quick) {
+                $steamUrls += ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg")
+            }
+            foreach ($steamUrl in $steamUrls) {
                 if (-not $steamUrl) { continue }
                 if (Test-CoverFillShouldYield $started $BudgetMs) { break }
                 try {
-                    Set-RemoteCover $game $steamUrl $appId -SkipLookup:$skipLookup
+                    Set-RemoteCover $game $steamUrl $appId -SkipLookup
                     Mark-GameHasCover $game
                     $applied = $true
                     $filled++
@@ -787,7 +812,7 @@ function Fill-MissingCovers {
                 try {
                     $aliasApp = ''
                     if ($alias.appId) { $aliasApp = [string]$alias.appId }
-                    Set-RemoteCover $game ([string]$alias.image) $aliasApp -SkipLookup:$skipLookup
+                    Set-RemoteCover $game ([string]$alias.image) $aliasApp -SkipLookup
                     Mark-GameHasCover $game
                     $applied = $true
                     $filled++
@@ -800,6 +825,8 @@ function Fill-MissingCovers {
         if (Test-CoverFillShouldYield $started $BudgetMs) { break }
 
         $hits = @()
+        $script:CoverLookupFailed = $false
+        $script:CoverSearchYielded = $false
         try {
             # Do not StopOnFirst: a Steam miss-hit (FiveM → Five More Minutes) used to hide later sources.
             if ($Quick) {
@@ -808,12 +835,17 @@ function Fill-MissingCovers {
             } else {
                 $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform)
             }
-        } catch { $hits = @() }
+        } catch {
+            $hits = @()
+            $script:CoverLookupFailed = $true
+        }
+        $lookupFailed = [bool]$script:CoverLookupFailed -or [bool]$script:CoverSearchYielded
         $chosen = Pick-CoverSearchHit ([string]$game.name) $hits
         if (-not $chosen) {
-            # Quick mode skips Wikipedia — keep the title eligible for the full pass.
-            if (-not $Quick) {
-                Set-CoverMissCached $missKey
+            if ($script:CoverSearchYielded) { break }
+            # Timeouts stay retryable. Only a completed empty lookup marks coverSkip.
+            Set-CoverMissCached $missKey
+            if (-not $Quick -and -not $lookupFailed) {
                 Mark-GameCoverSkipped $game
                 $dirty = $true
             }
@@ -823,19 +855,14 @@ function Fill-MissingCovers {
         try {
             $chosenApp = ''
             if ($chosen.appId) { $chosenApp = [string]$chosen.appId }
-            Set-RemoteCover $game ([string]$chosen.image) $chosenApp -SkipLookup:$skipLookup
+            Set-RemoteCover $game ([string]$chosen.image) $chosenApp -SkipLookup
             Mark-GameHasCover $game
             $filled++
             $dirty = $true
         } catch {
-            if (-not $Quick) {
-                Set-CoverMissCached $missKey
-                Mark-GameCoverSkipped $game
-                $dirty = $true
-            }
+            Set-CoverMissCached $missKey
             $skipped++
         }
-        if (-not $Quick) { try { Start-Sleep -Milliseconds 40 } catch {} }
     }
     $untried = 0
     $unresolved = 0
@@ -844,6 +871,7 @@ function Fill-MissingCovers {
         if (-not (Get-GameCoverFlag $game 'hasCover')) { $unresolved++ }
         if (-not $needsSearch) { continue }
         $missKey = Get-CoverMissKey $game
+        if (Test-CoverMissCached $missKey) { continue }
         if ($Quick) {
             if (-not $script:CoverQuickTried.ContainsKey($missKey)) { $untried++ }
         } else {

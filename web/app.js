@@ -3,6 +3,7 @@
 // Do not route desktop tracking through ONLINE_API; do not remove the loopback server.
 const ONLINE_API = "https://playlog-online.vercel.app";
 const ONLINE_TOKEN_KEY = "playlog-online-token";
+const ONLINE_AUTOSIGNIN_KEY = "playlog-online-autosignin";
 let snapshotEtag = "";
 
 const ui = {
@@ -30,10 +31,12 @@ const ui = {
   onlineScope: "global",
   onlineBoard: "hours",
   onlineBusy: false,
+  libraryBusy: false,
   onlineError: "",
   onlineAuthMode: "sign-in",
   online: {
     token: "",
+    autoSignIn: true,
     user: null,
     profile: null,
     privacy: null,
@@ -205,6 +208,17 @@ async function withBusy(task) {
   }
 }
 
+function autoSignInEnabled() {
+  try {
+    return localStorage.getItem(ONLINE_AUTOSIGNIN_KEY) !== "0";
+  } catch (_) {
+    return true;
+  }
+}
+function saveAutoSignIn(on) {
+  ui.online.autoSignIn = !!on;
+  try { localStorage.setItem(ONLINE_AUTOSIGNIN_KEY, on ? "1" : "0"); } catch (_) {}
+}
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem("playlog-ui") || "{}");
@@ -212,8 +226,10 @@ function loadUi() {
       if (saved[key] !== undefined) ui[key] = saved[key];
     });
   } catch (_) {}
+  ui.online.autoSignIn = autoSignInEnabled();
   try {
-    ui.online.token = localStorage.getItem(ONLINE_TOKEN_KEY) || "";
+    // Auto sign-in is honored only when opening the app. A token can stay saved for the next launch.
+    ui.online.token = ui.online.autoSignIn ? (localStorage.getItem(ONLINE_TOKEN_KEY) || "") : "";
   } catch (_) {
     ui.online.token = "";
   }
@@ -309,18 +325,28 @@ function structureFingerprint(snap) {
 async function api(path, opts = {}) {
   const quiet = !!opts.quiet;
   if (!quiet) showBusy();
+  const timeoutMs = opts.timeoutMs == null ? 20000 : Number(opts.timeoutMs);
+  const ctrl = typeof AbortController !== "undefined" && timeoutMs > 0 ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs) : 0;
   try {
     const res = await fetch(path, {
       method: opts.method || "GET",
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
-      body: opts.body ? JSON.stringify(opts.body) : undefined
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl ? ctrl.signal : undefined
     });
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
     if (!res.ok) throw new Error((data && (data.error || data.message)) || res.statusText);
     return data;
+  } catch (error) {
+    if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
+      throw new Error("Playlog took too long to respond");
+    }
+    throw error;
   } finally {
+    if (timer) clearTimeout(timer);
     if (!quiet) hideBusy();
   }
 }
@@ -557,8 +583,13 @@ function paintOnlineIfVisible(force) {
   if (ui.view === "online" && !editingText("#view")) render(!!force);
 }
 
+function onlineProfileReady() {
+  const profile = ui.online.profile;
+  return !!(profile && (profile.username || profile.displayName || profile.avatarUrl || profile.bio));
+}
+
 function onlineAccountWarm() {
-  return !!(ui.online.user && ui.online.profile && ui.online.privacy && ui.online.preferences);
+  return !!(ui.online.user && onlineProfileReady() && ui.online.privacy && ui.online.preferences);
 }
 
 function onlineTabParts(tab, opts) {
@@ -657,15 +688,28 @@ function applyOnlineBundle(data) {
   cacheOnlineState();
 }
 
+function liveElapsedSeconds(live) {
+  if (!live) return 0;
+  const reported = Math.max(0, Math.floor(Number(live.sessionSeconds) || 0));
+  const started = live.startedAt ? new Date(live.startedAt).getTime() : 0;
+  const updated = live.updatedAt ? new Date(live.updatedAt).getTime() : 0;
+  let seconds = reported;
+  if (started && !Number.isNaN(started)) {
+    const fromStart = Math.max(0, Math.floor((Date.now() - started) / 1000));
+    // A leftover startedAt from an earlier session can be hours old. Trust the current session length.
+    if (reported > 0 && fromStart > reported + 120) {
+      const sinceBeat = updated && !Number.isNaN(updated) ? Math.max(0, Math.floor((Date.now() - updated) / 1000)) : 0;
+      seconds = reported + Math.min(sinceBeat, 180);
+    } else if (fromStart > seconds) {
+      seconds = fromStart;
+    }
+  }
+  return seconds;
+}
+
 function liveElapsedLabel(live) {
   if (!live) return "";
-  const started = live.startedAt ? new Date(live.startedAt).getTime() : 0;
-  let seconds = Number(live.sessionSeconds) || 0;
-  if (started && !Number.isNaN(started)) {
-    const fromStart = Math.floor((Date.now() - started) / 1000);
-    if (fromStart > seconds) seconds = fromStart;
-  }
-  return formatClock(seconds);
+  return formatClock(liveElapsedSeconds(live));
 }
 
 function currentLivePayload() {
@@ -742,7 +786,7 @@ async function refreshOnline(force, opts) {
   const fresh = !!ui.online.user && age < ONLINE_TAB_CACHE_MS;
   const warm = !!ui.online.user && age < ONLINE_CACHE_MS;
 
-  if (!force && !revalidate && fresh) {
+  if (!force && !revalidate && fresh && onlineAccountWarm()) {
     syncLiveActivity(false);
     // Stale-while-revalidate once — background fetch bypasses the fresh short-circuit.
     if (age >= ONLINE_STALE_MS && !ui.onlineBusy && !background) {
@@ -753,7 +797,7 @@ async function refreshOnline(force, opts) {
     }
     return true;
   }
-  if (!force && !revalidate && warm && tabAt) {
+  if (!force && !revalidate && warm && tabAt && onlineAccountWarm()) {
     syncLiveActivity(false);
     if (!ui.onlineBusy && !background) {
       setTimeout(() => {
@@ -781,7 +825,8 @@ async function refreshOnline(force, opts) {
   onlineFetchAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
   const signal = onlineFetchAbort && onlineFetchAbort.signal;
   try {
-    const parts = onlineTabParts(tab, { lean: !force && soft, force });
+    const parts = onlineTabParts(tab, { lean: !force && soft && onlineAccountWarm(), force: force || !onlineAccountWarm() });
+    if (!onlineAccountWarm() && parts.indexOf("profile") < 0) parts.unshift("profile", "privacy", "preferences");
     if (!parts.length) {
       ui.onlineBusy = false;
       return true;
@@ -1666,7 +1711,7 @@ async function refresh() {
 async function mutate(path, opts) {
   inflight += 1;
   try {
-    const snap = await api(path, opts);
+    const snap = await api(path, Object.assign({ timeoutMs: 30000 }, opts || {}));
     // Mutations return a fresh snapshot; drop ETag so the next poll revalidates.
     snapshotEtag = "";
     apply(snap, true);
@@ -1897,7 +1942,8 @@ function coverHtml(name, cover, tiny) {
   let image = "";
   if (cover) {
     const ready = coverReady(cover);
-    image = `<img alt="" src="${esc(cover)}" loading="lazy" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
+    const loading = tiny ? "lazy" : "eager";
+    image = `<img alt="" src="${esc(cover)}" loading="${loading}" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
   }
   return `<div class="cover${tiny ? " tiny" : ""}${cover ? " has-cover" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
 }
@@ -2405,14 +2451,14 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Titles with no match are left blank instead of searched again.</p>
+      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Titles with no match stay skipped until you search again. Timeouts are retried.</p>
       <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
     </section>
     <section class="panel">
       <h2>Library</h2>
       <p>If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title.</p>
       <div class="actions">
-        <button type="button" class="ghost" data-act="fix-duplicates">Fix duplicates</button>
+        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.libraryBusy ? "disabled" : ""}>${ui.libraryBusy ? "Fixing duplicates…" : "Fix duplicates"}</button>
         <button type="button" class="danger" data-act="clear-library">Clear library</button>
       </div>
       <p class="meta">Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push.</p>
@@ -2485,6 +2531,8 @@ function onlineAccountHtml() {
         <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>Refresh</button>
         <button type="button" class="ghost" data-act="online-signout">Sign out</button>
       </div>
+      <button type="button" class="switch${ui.online.autoSignIn !== false ? " on" : ""}" data-act="online-autosignin" aria-pressed="${ui.online.autoSignIn !== false ? "true" : "false"}"><span>Auto sign-in when opening Playlog</span></button>
+      <p class="meta">When this is off, Playlog asks you to sign in again the next time the app opens. This session stays signed in.</p>
     </section>
     <section class="panel">
       <h2>Privacy</h2>
@@ -2540,7 +2588,8 @@ function onlineClockAttrs(live) {
   if (!live) return "";
   const started = live.startedAt ? String(live.startedAt) : "";
   const seconds = Math.max(0, Math.floor(Number(live.sessionSeconds) || 0));
-  return ` data-online-clock="${esc(started)}" data-online-sec="${esc(String(seconds))}"`;
+  const updated = live.updatedAt ? String(live.updatedAt) : "";
+  return ` data-online-clock="${esc(started)}" data-online-sec="${esc(String(seconds))}" data-online-updated="${esc(updated)}"`;
 }
 
 function onlineLiveGameHtml(live, compact) {
@@ -3301,13 +3350,11 @@ function tickLiveClocks() {
 
 function patchOnlineLive() {
   document.querySelectorAll("[data-online-clock]").forEach((el) => {
-    const started = el.dataset.onlineClock ? new Date(el.dataset.onlineClock).getTime() : 0;
-    let seconds = Math.max(0, Math.floor(Number(el.dataset.onlineSec) || 0));
-    if (started && !Number.isNaN(started)) {
-      const fromStart = Math.floor((Date.now() - started) / 1000);
-      if (fromStart > seconds) seconds = fromStart;
-    }
-    el.textContent = formatClock(seconds);
+    el.textContent = formatClock(liveElapsedSeconds({
+      startedAt: el.dataset.onlineClock || "",
+      sessionSeconds: el.dataset.onlineSec || 0,
+      updatedAt: el.dataset.onlineUpdated || ""
+    }));
   });
 }
 
@@ -3426,7 +3473,10 @@ function setView(view) {
     page.classList.add("view-in");
   }
   if (view === "add") loadProcesses();
-  if (view === "online" && ui.online.token) refreshOnline(false, { tab: ui.onlineTab });
+  if (view === "online" && ui.online.token) {
+    if (!ui.online.user) hydrateOnlineFromCache();
+    refreshOnline(!onlineAccountWarm(), { tab: ui.onlineTab, revalidate: true });
+  }
   // Soft render keeps warm panes (and their loaded cover imgs) across tab switches.
   render(false);
 }
@@ -3457,7 +3507,7 @@ function scheduleDeferredBootWork() {
   const run = () => {
     if (ui.exiting) return;
     checkUpdate(false, { quiet: false });
-    if (ui.online.token) refreshOnline(false);
+    if (ui.online.token) refreshOnline(!onlineAccountWarm(), { tab: "account", revalidate: true });
   };
   if (typeof requestIdleCallback === "function") {
     requestIdleCallback(run, { timeout: 2200 });
@@ -3654,7 +3704,7 @@ async function onClick(event) {
     ui.onlineTab = target.dataset.tab || "account";
     saveUi();
     render(false);
-    if (ui.online.token) refreshOnline(false, { tab: ui.onlineTab });
+    if (ui.online.token) refreshOnline(!onlineAccountWarm(), { tab: ui.onlineTab, revalidate: !onlineAccountWarm() });
     return;
   }
   if (act === "online-scope") {
@@ -3826,6 +3876,21 @@ async function onClick(event) {
     });
     return;
   }
+  if (act === "online-autosignin") {
+    const next = ui.online.autoSignIn === false;
+    saveAutoSignIn(next);
+    target.classList.toggle("on", next);
+    target.setAttribute("aria-pressed", next ? "true" : "false");
+    const extra = Object.assign({}, (ui.online.preferences && ui.online.preferences.extra) || {}, { autoSignIn: next });
+    ui.online.preferences = Object.assign({}, ui.online.preferences || {}, { extra });
+    onlineApi("/api/me/preferences", { method: "PATCH", body: { extra: { autoSignIn: next } }, quiet: true }).then((data) => {
+      if (data && data.preferences) ui.online.preferences = data.preferences;
+    }).catch((error) => {
+      toast((error && error.message) || "Could not save auto sign-in");
+    });
+    toast(next ? "Auto sign-in on" : "Auto sign-in off");
+    return;
+  }
   if (act === "online-sync-enabled") {
     const prefs = ui.online.preferences || {};
     const prevOn = prefs.syncEnabled !== false;
@@ -3936,10 +4001,12 @@ async function onClick(event) {
     return;
   }
   if (act === "fix-duplicates") {
+    if (ui.libraryBusy) return;
+    ui.libraryBusy = true;
     ui.onlineBusy = true;
     render(true);
     try {
-      const snap = await mutate("/api/library/dedupe", { method: "POST", body: {} });
+      const snap = await mutate("/api/library/dedupe", { method: "POST", body: {}, timeoutMs: 20000 });
       if (!snap) return;
       const removed = snap.removed != null ? snap.removed : 0;
       const remaining = snap.remaining != null ? snap.remaining : 0;
@@ -3953,7 +4020,10 @@ async function onClick(event) {
       if (removed > 0 && remaining > 0) {
         toast(remaining + " possible duplicate(s) still need a manual check");
       }
+    } catch (error) {
+      toast((error && error.message) || "Could not fix duplicates");
     } finally {
+      ui.libraryBusy = false;
       ui.onlineBusy = false;
       render(true);
     }
@@ -4125,7 +4195,8 @@ async function onClick(event) {
       const data = await api(
         "/api/covers/search?q=" + encodeURIComponent(query) +
         "&id=" + encodeURIComponent(id) +
-        "&platform=" + encodeURIComponent(game.platform || "")
+        "&platform=" + encodeURIComponent(game.platform || ""),
+        { timeoutMs: 25000 }
       );
       if (ui.selectedId !== id) return;
       ui.coverHits = { id, matches: arr(data.matches).filter((hit) => hit && hit.name && hit.image), token: "ready" };
@@ -4139,7 +4210,7 @@ async function onClick(event) {
     return;
   }
   if (act === "use-cover") {
-    const snap = await mutate("/api/games/" + id + "/cover-remote", { method: "POST", body: { url: target.dataset.url, appId: target.dataset.app || "" } });
+    const snap = await mutate("/api/games/" + id + "/cover-remote", { method: "POST", body: { url: target.dataset.url, appId: target.dataset.app || "" }, timeoutMs: 20000 });
     if (snap) {
       ui.coverHits = null;
       toast("Cover saved");
@@ -4148,8 +4219,12 @@ async function onClick(event) {
   }
   if (act === "fill-covers") {
     toast("Looking up covers…");
-    const snap = await mutate("/api/covers/fill", { method: "POST", body: {} });
-    if (snap) toast((snap.filled || 0) ? (snap.filled + " covers saved") : "No covers matched. Open a game and search for a new one.");
+    const snap = await mutate("/api/covers/fill", { method: "POST", body: {}, timeoutMs: 25000 });
+    if (snap) {
+      if (snap.filled) toast(snap.filled + " covers saved");
+      else if (snap.unresolved) toast("Some covers are still missing. Open a game and search for a new one.");
+      else toast("No missing covers left to fill");
+    }
     return;
   }
   if (act === "discord-toggle") {
@@ -4711,6 +4786,20 @@ window.checkPlaylogUpdate = function () {
   window.addEventListener("popstate", stay);
 })();
 
+function refreshOnlineOnFocus() {
+  if (!ui.online.token || ui.exiting) return;
+  if (!ui.online.user) hydrateOnlineFromCache();
+  if (ui.view === "online") {
+    refreshOnline(!onlineAccountWarm(), { tab: ui.onlineTab || "account", revalidate: true, soft: true, background: true });
+  } else {
+    refreshOnline(false, { tab: "account", revalidate: !onlineAccountWarm(), soft: true, background: true });
+  }
+}
+window.addEventListener("focus", refreshOnlineOnFocus);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshOnlineOnFocus();
+});
+
 loadUi();
 ui.updateDismissed = false;
 ui.updateChecked = false;
@@ -4724,7 +4813,8 @@ if (cachedSnap) {
   markBootReady();
 }
 // Instant Online paint from the last signed-in bundle while a soft refresh catches up.
-if (ui.online.token && hydrateOnlineFromCache() && ui.view === "online") {
+if (ui.online.token) hydrateOnlineFromCache();
+if (ui.online.token && ui.online.user && ui.view === "online") {
   render(true);
 }
 // Essential local paint first; Online + update check wait until after the splash.

@@ -5,6 +5,29 @@ function Test-PlaylogClientsWaiting {
     return $false
 }
 
+function Drain-PlaylogClients {
+    param([int]$Limit = 8)
+    # Cover search and downloads used to own the only tracker thread, so Settings
+    # Fix duplicates sat in the accept queue until the lookup finished.
+    if ($script:DrainingClients) { return 0 }
+    if (-not $script:HttpListener) { return 0 }
+    $script:DrainingClients = $true
+    $handled = 0
+    try {
+        while ($script:HttpListener.Pending() -and $handled -lt $Limit) {
+            $client = $script:HttpListener.AcceptTcpClient()
+            try { Handle-Client $client } catch {
+                Write-Host ("Request error: " + $_.Exception.Message)
+            } finally {
+                try { $client.Close() } catch {}
+            }
+            $handled++
+        }
+    } catch {}
+    finally { $script:DrainingClients = $false }
+    return $handled
+}
+
 function Test-PlaylogReady {
     param([int]$Port = 48123)
     try {
@@ -54,15 +77,7 @@ function Start-PlaylogServer {
         try { Flush-StoreIfDue } catch {}
         $handled = 0
         # Drain pending clients before any background work so polls never queue behind covers/Epic.
-        while ($listener.Pending() -and $handled -lt 32) {
-            $client = $listener.AcceptTcpClient()
-            try { Handle-Client $client } catch {
-                Write-Host ("Request error: " + $_.Exception.Message)
-            } finally {
-                try { $client.Close() } catch {}
-            }
-            $handled++
-        }
+        $handled = Drain-PlaylogClients -Limit 32
         if ($handled -eq 0) {
             # Heavy launcher work after first snapshot — one slice at a time so polls stay snappy.
             try { Step-PlaylogBackgroundWork } catch {}
@@ -503,7 +518,18 @@ function Invoke-Route {
     }
     if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
         $script:CoverQuickTried = @{}
-        $result = Fill-MissingCovers -Limit 4 -BudgetMs 2500
+        $script:CoverMissCache = @{}
+        # Manual fill retries misses and previously skipped titles that still have no cover.
+        foreach ($game in @($script:Store.games)) {
+            if (-not $game) { continue }
+            $ready = $false
+            try { $ready = [bool](Test-GameCoverReady $game) } catch { $ready = $false }
+            if ($ready) { continue }
+            try { Set-GameCoverFlag $game 'coverSkip' $false } catch {}
+            try { Set-GameCoverFlag $game 'hasCover' $false } catch {}
+        }
+        $script:CoverFlagsSynced = $true
+        $result = Fill-MissingCovers -Limit 6 -BudgetMs 2200
         try {
             $left = 0
             if ($result) { $left = [int]$result.remaining }
@@ -586,8 +612,25 @@ function Invoke-Route {
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/library/dedupe') {
-        $result = Repair-LibraryDuplicates
-        Save-Store
+        $result = @{ merged = 0; removed = 0; remaining = 0 }
+        try {
+            $repair = Repair-LibraryDuplicates
+            if ($repair) {
+                $result.merged = [int]$repair.merged
+                $result.removed = [int]$repair.removed
+                $result.remaining = [int]$repair.remaining
+            }
+            Save-Store
+        } catch {
+            try { $result.remaining = [int](Measure-LibraryDuplicateCount) } catch { $result.remaining = 0 }
+            Send-Json $Stream 500 @{
+                error = ('Could not fix duplicates: ' + $_.Exception.Message)
+                merged = [int]$result.merged
+                removed = [int]$result.removed
+                remaining = [int]$result.remaining
+            }
+            return
+        }
         Send-Snapshot $Stream 200 @{
             merged = [int]$result.merged
             removed = [int]$result.removed
@@ -661,7 +704,8 @@ function Invoke-Route {
         $appId = ''
         if ($Request.Body -and $Request.Body.url) { $url = [string]$Request.Body.url }
         if ($Request.Body -and $Request.Body.appId) { $appId = [string]$Request.Body.appId }
-        Set-RemoteCover $game $url $appId
+        # The user already picked an image — save that URL first instead of waiting on Steam appdetails.
+        Set-RemoteCover $game $url $appId -SkipLookup
         Save-Store
         Send-Snapshot $Stream
         return

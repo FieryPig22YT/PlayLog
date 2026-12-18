@@ -141,10 +141,10 @@ function Step-PlaylogBackgroundWork {
         try {
             $quick = -not [bool]$script:CoverFillFullPass
             if ($quick) {
-                $result = Fill-MissingCovers -Limit 1 -BudgetMs 700 -Quick
+                $result = Fill-MissingCovers -Limit 2 -BudgetMs 900 -Quick
             } else {
                 # Full pass includes Wikipedia/Commons after the cheap Steam/Epic/GOG slice.
-                $result = Fill-MissingCovers -Limit 1 -BudgetMs 900
+                $result = Fill-MissingCovers -Limit 2 -BudgetMs 1100
             }
             $remaining = 0
             try { $remaining = [int]$result.remaining } catch { $remaining = 0 }

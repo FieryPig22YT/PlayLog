@@ -1213,14 +1213,18 @@ function Invoke-LibraryBootDedupe {
 }
 
 function Get-GameDuplicateScore {
-    param($Game)
+    param($Game, $SessionCounts)
     if (-not $Game) { return 0 }
     $score = 0
     try { $score += [int]$Game.playtimeSeconds } catch { $score += 0 }
     $sessions = 0
     $gid = [string]$Game.id
-    foreach ($session in @($script:Store.sessions)) {
-        if ([string]$session.gameId -eq $gid) { $sessions++ }
+    if ($SessionCounts -and $gid -and $SessionCounts.ContainsKey($gid)) {
+        $sessions = [int]$SessionCounts[$gid]
+    } else {
+        foreach ($session in @($script:Store.sessions)) {
+            if ([string]$session.gameId -eq $gid) { $sessions++ }
+        }
     }
     $score += ($sessions * 10)
     foreach ($name in @('appId', 'launchUrl', 'exePath', 'cover', 'notes')) {
@@ -1229,6 +1233,17 @@ function Get-GameDuplicateScore {
         } catch {}
     }
     return $score
+}
+
+function Get-LibrarySessionCounts {
+    $counts = @{}
+    foreach ($session in @($script:Store.sessions)) {
+        if (-not $session -or -not $session.gameId) { continue }
+        $gid = [string]$session.gameId
+        if ($counts.ContainsKey($gid)) { $counts[$gid] = [int]$counts[$gid] + 1 }
+        else { $counts[$gid] = 1 }
+    }
+    return $counts
 }
 
 function Merge-DuplicateGamePair {
@@ -1374,6 +1389,7 @@ function Repair-LibraryDuplicates {
         if ($null -eq $groups -or $groups.Count -eq 0) { break }
 
         $progress = $false
+        $sessionCounts = Get-LibrarySessionCounts
         foreach ($group in $groups) {
             $members = @($group | Where-Object { $_ -and $_.id })
             if ($members.Count -lt 2) { continue }
@@ -1386,9 +1402,9 @@ function Repair-LibraryDuplicates {
             }
             if (-not $keeper) {
                 $keeper = $members[0]
-                $best = Get-GameDuplicateScore $keeper
+                $best = Get-GameDuplicateScore $keeper $sessionCounts
                 for ($i = 1; $i -lt $members.Count; $i++) {
-                    $score = Get-GameDuplicateScore $members[$i]
+                    $score = Get-GameDuplicateScore $members[$i] $sessionCounts
                     if ($score -gt $best) {
                         $best = $score
                         $keeper = $members[$i]

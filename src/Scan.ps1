@@ -124,11 +124,41 @@ function Test-CoverUrlReachable {
     param([string]$Url)
     if (-not $Url -or $Url -notmatch '^https://') { return $false }
     try {
-        $response = Invoke-WebRequest -Uri $Url -TimeoutSec 8 -UseBasicParsing -MaximumRedirection 4
-        $type = ''
-        try { $type = [string]$response.Headers['Content-Type'] } catch { $type = '' }
-        if ($type -and $type -notmatch '(?i)image/(jpeg|jpg|png|gif|webp)') { return $false }
-        return $true
+        $request = [System.Net.HttpWebRequest]::Create($Url)
+        $request.Method = 'HEAD'
+        $request.Timeout = 2500
+        $request.ReadWriteTimeout = 2500
+        $request.AllowAutoRedirect = $true
+        $request.MaximumAutomaticRedirections = 4
+        $request.UserAgent = 'Playlog/1.0'
+        $response = $request.GetResponse()
+        try {
+            $type = [string]$response.ContentType
+            $code = [int]$response.StatusCode
+            if ($code -ge 200 -and $code -lt 400) {
+                if (-not $type -or $type -match '(?i)image/(jpeg|jpg|png|gif|webp)|octet-stream') { return $true }
+            }
+        } finally {
+            $response.Close()
+        }
+    } catch {}
+    try {
+        # Some CDNs reject HEAD. Read only the first bytes instead of the whole image.
+        $request = [System.Net.HttpWebRequest]::Create($Url)
+        $request.Method = 'GET'
+        $request.Timeout = 3000
+        $request.ReadWriteTimeout = 3000
+        $request.AllowAutoRedirect = $true
+        $request.AddRange(0, 63)
+        $request.UserAgent = 'Playlog/1.0'
+        $response = $request.GetResponse()
+        try {
+            $type = [string]$response.ContentType
+            if ($type -and $type -notmatch '(?i)image/(jpeg|jpg|png|gif|webp)|octet-stream') { return $false }
+            return $true
+        } finally {
+            $response.Close()
+        }
     } catch {
         return $false
     }
@@ -1552,10 +1582,13 @@ function Test-CoverImageFile {
     param([string]$Path)
     if (-not $Path) { return $false }
     if (-not $script:CoverImageOkCache) { $script:CoverImageOkCache = @{} }
-    if ($script:CoverImageOkCache.ContainsKey($Path)) { return [bool]$script:CoverImageOkCache[$Path] }
+    # Cache hits only. A missing file used to be stored as false, then Save-RemoteCoverFile
+    # downloaded the image and still saw the stale miss, deleted it, and reported failure.
+    if ($script:CoverImageOkCache.ContainsKey($Path) -and $script:CoverImageOkCache[$Path]) { return $true }
     $ok = $false
     try { $ok = Test-CoverImageFileCore $Path } catch { $ok = $false }
-    $script:CoverImageOkCache[$Path] = $ok
+    if ($ok) { $script:CoverImageOkCache[$Path] = $true }
+    elseif ($script:CoverImageOkCache.ContainsKey($Path)) { $script:CoverImageOkCache.Remove($Path) }
     return $ok
 }
 
@@ -1580,11 +1613,12 @@ function Save-RemoteCoverFile {
     param([string]$Url, [string]$Dest)
     if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $Dest -TimeoutSec 12 -UseBasicParsing | Out-Null
+        Invoke-WebRequest -Uri $Url -OutFile $Dest -TimeoutSec 6 -UseBasicParsing | Out-Null
     } catch {
         if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
         return $false
     }
+    if ($script:CoverImageOkCache) { $script:CoverImageOkCache.Remove($Dest) }
     if (Test-CoverImageFile $Dest) { return $true }
     if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue }
     return $false
@@ -1614,6 +1648,11 @@ function Cache-CoverFile {
             ("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/capsule_616x353.jpg"),
             ("https://shared.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg")
         )) {
+            if ($extra -and -not $urls.Contains($extra)) { [void]$urls.Add($extra) }
+        }
+    } elseif ($appId -and $SkipLookup) {
+        # Fast apply still falls back to one Steam portrait if the picked URL 404s.
+        foreach ($extra in @((Get-SteamCoverUrl $appId), (Get-SteamPresenceUrl $appId))) {
             if ($extra -and -not $urls.Contains($extra)) { [void]$urls.Add($extra) }
         }
     }
