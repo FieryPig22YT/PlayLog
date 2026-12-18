@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { error, json, options, slugifyUsername } from "@/lib/http";
 import { ownerProfileFields } from "@/lib/presence";
+import { normalizeDiscordUrl, normalizeSteamUrl } from "@/lib/profile-links";
 import { profiles } from "@/lib/schema";
 import { requireSession } from "@/lib/session";
 
@@ -26,6 +27,8 @@ const patchSchema = z.object({
   displayName: z.string().min(1).max(64).optional(),
   bio: z.string().max(280).optional(),
   avatarUrl: avatarUrlSchema.nullable().optional(),
+  discordUrl: z.string().max(200).nullable().optional(),
+  steamUrl: z.string().max(200).nullable().optional(),
 });
 
 export async function GET(request: Request) {
@@ -56,6 +59,28 @@ export async function PATCH(request: Request) {
   if (body.data.displayName !== undefined) updates.displayName = body.data.displayName;
   if (body.data.bio !== undefined) updates.bio = body.data.bio;
   if (body.data.avatarUrl !== undefined) updates.avatarUrl = body.data.avatarUrl;
+  if (body.data.discordUrl !== undefined) {
+    if (body.data.discordUrl == null || body.data.discordUrl.trim() === "") {
+      updates.discordUrl = null;
+    } else {
+      const discordUrl = normalizeDiscordUrl(body.data.discordUrl);
+      if (!discordUrl) {
+        return error("Discord link must be a discord.com/users/id URL or numeric user id", 400, request);
+      }
+      updates.discordUrl = discordUrl;
+    }
+  }
+  if (body.data.steamUrl !== undefined) {
+    if (body.data.steamUrl == null || body.data.steamUrl.trim() === "") {
+      updates.steamUrl = null;
+    } else {
+      const steamUrl = normalizeSteamUrl(body.data.steamUrl);
+      if (!steamUrl) {
+        return error("Steam link must be a SteamID64 or steamcommunity.com profile URL", 400, request);
+      }
+      updates.steamUrl = steamUrl;
+    }
+  }
   if (body.data.username !== undefined) {
     const username = slugifyUsername(body.data.username);
     const clash = await db.query.profiles.findFirst({

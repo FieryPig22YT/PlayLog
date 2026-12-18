@@ -72,7 +72,9 @@ export async function GET(request: Request, { params }: Params) {
 
   return json(
     {
-      profile: publicProfileFields(profile),
+      profile: publicProfileFields(profile, {
+        showLinks: isSelf || (privacy?.showLinks ?? true),
+      }),
       relation: isSelf ? "self" : isFriend ? "friend" : "other",
       playtime,
       live,

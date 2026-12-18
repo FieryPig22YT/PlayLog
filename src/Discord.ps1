@@ -3,6 +3,8 @@ $script:DiscordConnected = $false
 $script:DiscordError = ''
 $script:DiscordShownId = ''
 $script:DiscordRetry = [datetime]::MinValue
+$script:DiscordUserId = ''
+$script:DiscordUsername = ''
 
 function Get-DiscordConfig {
     $clientId = '1575226910777147563'
@@ -15,6 +17,8 @@ function Get-DiscordConfig {
         clientId = $clientId
         connected = [bool]$script:DiscordConnected
         error = [string]$script:DiscordError
+        userId = [string]$script:DiscordUserId
+        username = [string]$script:DiscordUsername
     }
 }
 
@@ -24,6 +28,8 @@ function Close-DiscordPipe {
     }
     $script:DiscordPipe = $null
     $script:DiscordConnected = $false
+    $script:DiscordUserId = ''
+    $script:DiscordUsername = ''
 }
 
 function Send-DiscordFrame {
@@ -101,6 +107,13 @@ function Connect-Discord {
             if ($reply -match '"evt"\s*:\s*"ERROR"' -or $reply -match 'Invalid Client ID') {
                 throw 'Discord rejected that application ID.'
             }
+            try {
+                $parsed = $reply | ConvertFrom-Json
+                $user = $null
+                if ($parsed -and $parsed.data) { $user = $parsed.data.user }
+                if ($user -and $user.id) { $script:DiscordUserId = [string]$user.id }
+                if ($user -and $user.username) { $script:DiscordUsername = [string]$user.username }
+            } catch {}
             $script:DiscordPipe = $pipe
             $script:DiscordConnected = $true
             $script:DiscordError = ''
@@ -181,6 +194,9 @@ function Sync-DiscordPresence {
     }
     $gameId = ''
     if ($game) { $gameId = [string]$game.id }
+    $detail = ''
+    try { $detail = [string](Get-ActiveGameDetailText) } catch { $detail = '' }
+    $shownKey = $(if ($gameId) { $gameId + '|' + $detail } else { 'idle' })
 
     # Prefer the open auto session start (process-seeded mid-session) so Discord elapsed matches the in-app live clock.
     $sessionStart = Get-DiscordSessionStartUnix $gameId
@@ -200,20 +216,26 @@ function Sync-DiscordPresence {
         }
     }
 
-    if ($gameId -eq $script:DiscordShownId -and $script:DiscordConnected) { return }
+    if ($shownKey -eq $script:DiscordShownId -and $script:DiscordConnected) { return }
 
     try {
         if (-not $game) {
-            Send-DiscordActivity $null
-            $script:DiscordShownId = ''
+            $idle = @{
+                details = 'Idle'
+                state = 'Playlog is open'
+                instance = $false
+            }
+            Send-DiscordActivity $idle
+            $script:DiscordShownId = 'idle'
             $script:DiscordError = ''
             return
         }
         $hours = 0
         if ($game.playtimeSeconds) { $hours = [Math]::Round(([double]$game.playtimeSeconds) / 3600, 1) }
+        $state = $(if ($detail) { $detail } elseif ($hours -ge 1) { "$hours h played" } else { 'Just started' })
         $activity = @{
             details = [string]$game.name
-            state = ($(if ($hours -ge 1) { "$hours h played" } else { 'Just started' }))
+            state = $state
             timestamps = @{ start = [int64]$script:DiscordOpenedAt }
             instance = $false
         }
@@ -226,7 +248,7 @@ function Sync-DiscordPresence {
             }
         }
         Send-DiscordActivity $activity
-        $script:DiscordShownId = $gameId
+        $script:DiscordShownId = $shownKey
         $script:DiscordError = ''
         $script:DiscordRetry = [datetime]::MinValue
     } catch {

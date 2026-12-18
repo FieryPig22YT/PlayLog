@@ -169,6 +169,7 @@ async function loadLiveStrip(userId: string, friendIds?: string[]) {
   for (const id of userIds) {
     const row = liveMap.get(id);
     if (!row) continue;
+    if (row.status === "idle" || row.gameKey === "playlog:idle") continue;
     if (id !== userId) {
       const privacy = privacyMap.get(id);
       if (privacy && !privacy.showActivity) continue;

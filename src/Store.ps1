@@ -813,6 +813,8 @@ function Get-SnapshotObject {
         stats = $stats
         libraryPushRevision = $pushRev
         discord = (Get-DiscordConfig)
+        steamId = $(try { Get-PlaylogSteamAccountId } catch { '' })
+        activeGameDetail = $(try { Get-ActiveGameDetailText } catch { '' })
     }
 }
 

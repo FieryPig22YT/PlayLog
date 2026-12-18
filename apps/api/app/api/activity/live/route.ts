@@ -27,6 +27,7 @@ export async function GET(request: Request) {
   for (const userId of userIds) {
     const row = liveMap.get(userId);
     if (!row) continue;
+    if (row.status === "idle" || row.gameKey === "playlog:idle") continue;
     if (userId !== session.user.id) {
       const privacy = privacyMap.get(userId);
       if (privacy && !privacy.showActivity) continue;
