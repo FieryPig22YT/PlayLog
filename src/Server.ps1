@@ -593,6 +593,18 @@ function Invoke-Route {
         Send-Snapshot $Stream 200 @{ added = $added; skipped = $skipped }
         return
     }
+    if ($method -eq 'POST' -and $path -eq '/api/games/missing') {
+        $added = [int](Add-MissingInstalledGames)
+        try { [void](Repair-LibraryDuplicates) } catch {}
+        # Match launcher totals before any local session can start on the new games.
+        try { Sync-LauncherPlaytime | Out-Null } catch {}
+        if ($added -gt 0) {
+            $script:NeedsCoverFill = $true
+        }
+        Save-Store
+        Send-Snapshot $Stream 200 @{ added = $added }
+        return
+    }
     if ($method -eq 'POST' -and $path -eq '/api/identify') {
         $exe = ''
         if ($Request.Body -and $Request.Body.exePath) { $exe = [string]$Request.Body.exePath }

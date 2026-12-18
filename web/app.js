@@ -34,6 +34,7 @@ const ui = {
   onlineBoard: "hours",
   onlineBusy: false,
   libraryBusy: false,
+  missingGamesBusy: false,
   onlineError: "",
   onlineAuthMode: "sign-in",
   online: {
@@ -2717,7 +2718,10 @@ function libraryHtml() {
     return `<div class="empty">
       <h2>Nothing on the shelf yet.</h2>
       <p>Scan Steam, Epic, GOG, Riot, and Xbox folders, or add a game by name, App ID, or exe.</p>
-      <button type="button" class="primary" data-act="goto-scan">Scan this PC</button>
+      <div class="actions">
+        <button type="button" class="primary" data-act="goto-scan">Scan this PC</button>
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
+      </div>
     </div>`;
   }
   const list = sortedGames(visibleGames());
@@ -2756,6 +2760,7 @@ function libraryHtml() {
           <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">List</button>
         </div>
         ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
         <button type="button" class="ghost" data-act="fill-covers">Search for missing covers</button>
       </div>
     </div>
@@ -2966,7 +2971,10 @@ function settingsHtml() {
     <section class="panel">
       <h2>Covers</h2>
       <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Titles with no match stay skipped until you search again. Timeouts are retried.</p>
-      <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
+      <div class="actions">
+        <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
+      </div>
     </section>
     <section class="panel">
       <h2>Library</h2>
@@ -4875,6 +4883,23 @@ async function onClick(event) {
     if (snap) {
       ui.coverHits = null;
       toast("Cover saved");
+    }
+    return;
+  }
+  if (act === "find-missing-games") {
+    if (ui.missingGamesBusy) return;
+    ui.missingGamesBusy = true;
+    render(true);
+    toast("Looking for installed games…");
+    try {
+      const snap = await mutate("/api/games/missing", { method: "POST", body: {}, timeoutMs: 120000 });
+      if (snap) {
+        const added = snap.added || 0;
+        toast(added ? ("Added " + added + " missing game" + (added === 1 ? "" : "s")) : "No missing installed games");
+      }
+    } finally {
+      ui.missingGamesBusy = false;
+      render(true);
     }
     return;
   }

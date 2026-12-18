@@ -1879,6 +1879,24 @@ function Import-AccountGames {
     return $added
 }
 
+function Add-MissingInstalledGames {
+    # Rescan launchers and add installed titles that are not in the library yet.
+    # Same create path as a manual scan import. Owned-but-not-installed titles stay out.
+    # Games the user removed stay dismissed, matching /api/import.
+    Build-Index
+    $added = 0
+    foreach ($candidate in @($script:Index)) {
+        if (-not $candidate -or -not $candidate.name) { continue }
+        if (-not [bool]$candidate.installed) { continue }
+        if (Test-Dismissed $candidate) { continue }
+        if (Find-GameInLibrary $candidate) { continue }
+        try { $candidate | Add-Member -NotePropertyName fromScan -NotePropertyValue $true -Force } catch {}
+        New-GameFromCandidate $candidate '' | Out-Null
+        if (Find-GameInLibrary $candidate) { $added++ }
+    }
+    return $added
+}
+
 function Link-InstalledGames {
     $changed = $false
     foreach ($game in @($script:Store.games)) {
