@@ -230,10 +230,12 @@ function Get-SnapshotETag {
     if ($script:ActiveGameId) { $active = [string]$script:ActiveGameId }
     $disc = '0'
     if ($script:DiscordConnected) { $disc = '1' }
+    $detail = ''
+    try { $detail = [string](Get-ActiveGameDetailText) } catch { $detail = '' }
     $rev = 0
     if ($script:StoreRevision) { $rev = [int]$script:StoreRevision }
     # Open-session seconds are advanced in the UI; ETag ignores them so quiet/live polls can 304.
-    $key = "$rev|$active|$disc"
+    $key = "$rev|$active|$disc|$detail"
     return [pscustomobject]@{ Key = $key; ETag = ('"' + $key.Replace('|', '.') + '"') }
 }
 
@@ -523,21 +525,16 @@ function Invoke-Route {
     if ($method -eq 'POST' -and $path -eq '/api/covers/fill') {
         $script:CoverQuickTried = @{}
         $script:CoverMissCache = @{}
-        # Manual fill retries misses and previously skipped titles that still have no cover.
-        foreach ($game in @($script:Store.games)) {
-            if (-not $game) { continue }
-            $ready = $false
-            try { $ready = [bool](Test-GameCoverReady $game) } catch { $ready = $false }
-            if ($ready) { continue }
-            try { Set-GameCoverFlag $game 'coverSkip' $false } catch {}
-            try { Set-GameCoverFlag $game 'hasCover' $false } catch {}
-        }
+        $script:CoverRetry = @{}
+        # Manual fill retries timeout misses. hasCover and a completed empty lookup (coverSkip) stay put.
         $script:CoverFlagsSynced = $true
         $result = Fill-MissingCovers -Limit 6 -BudgetMs 2200
         try {
             $left = 0
+            $waiting = 0
             if ($result) { $left = [int]$result.remaining }
-            if ($left -gt 0) {
+            if ($result) { $waiting = [int]$result.waiting }
+            if ($left -gt 0 -or $waiting -gt 0) {
                 $script:NeedsCoverFill = $true
                 $script:CoverFillFullPass = $true
             } else {

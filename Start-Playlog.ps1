@@ -22,6 +22,7 @@ foreach ($module in @(
     'Scan.ps1',
     'Covers.ps1',
     'Tracker.ps1',
+    'GameStatus.ps1',
     'Discord.ps1',
     'SteamInfo.ps1',
     'Update.ps1',
@@ -101,6 +102,7 @@ function Step-PlaylogWarmup {
     $script:NeedsCoverFill = $true
     $script:CoverFillFullPass = $false
     $script:CoverQuickTried = @{}
+    $script:CoverRetry = @{}
     $script:NeedsEpicSync = $true
 }
 
@@ -140,6 +142,25 @@ function Step-PlaylogBackgroundWork {
     if ($script:NeedsCoverFill) {
         try {
             $quick = -not [bool]$script:CoverFillFullPass
+            # After the full pass, wait for the next retry instead of searching every loop.
+            if (-not $quick -and (Get-Command Test-CoverRetryDueNow -ErrorAction SilentlyContinue)) {
+                $due = $false
+                try { $due = [bool](Test-CoverRetryDueNow) } catch { $due = $false }
+                $pendingRetry = $false
+                try { $pendingRetry = [bool](Test-CoverRetryPending) } catch { $pendingRetry = $false }
+                if ($pendingRetry -and -not $due) {
+                    $stillOpen = $false
+                    foreach ($game in @($script:Store.games)) {
+                        if (-not (Test-GameNeedsCoverSearch $game)) { continue }
+                        $key = Get-CoverMissKey $game
+                        if (Test-CoverRetryWaiting $key) { continue }
+                        if (Test-CoverRetryExhausted $key) { continue }
+                        $stillOpen = $true
+                        break
+                    }
+                    if (-not $stillOpen) { return }
+                }
+            }
             if ($quick) {
                 $result = Fill-MissingCovers -Limit 2 -BudgetMs 900 -Quick
             } else {
@@ -147,11 +168,16 @@ function Step-PlaylogBackgroundWork {
                 $result = Fill-MissingCovers -Limit 2 -BudgetMs 1100
             }
             $remaining = 0
+            $waiting = 0
             try { $remaining = [int]$result.remaining } catch { $remaining = 0 }
+            try { $waiting = [int]$result.waiting } catch { $waiting = 0 }
             # remaining is titles still eligible for search. Skipped/unmatched games do not keep the queue alive.
             if ($remaining -le 0) {
                 if ($quick) {
                     # Cheap Steam/Epic/GOG/alias pass finished; Wikipedia/Commons still needed once.
+                    $script:CoverFillFullPass = $true
+                } elseif ($waiting -gt 0 -or ((Get-Command Test-CoverRetryPending -ErrorAction SilentlyContinue) -and (Test-CoverRetryPending))) {
+                    # Timeouts stay armed until the backoff is due or the session retry cap is hit.
                     $script:CoverFillFullPass = $true
                 } else {
                     $script:NeedsCoverFill = $false

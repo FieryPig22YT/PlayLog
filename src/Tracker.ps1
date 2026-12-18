@@ -310,6 +310,9 @@ function Update-TrackingIfDue {
     try { Update-Tracking } catch {
         Write-Host ("Tracking error: " + $_.Exception.Message)
     }
+    try { Update-ActiveGameDetail } catch {
+        $script:ActiveGameDetail = $null
+    }
     try { Sync-DiscordPresence } catch {
         $script:DiscordError = $_.Exception.Message
         $script:DiscordConnected = $false

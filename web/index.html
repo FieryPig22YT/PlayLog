@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.33</span>
+        <span id="app-version" class="app-version">1.4.34</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -145,13 +145,13 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.33</h2>
+  <h2 id="changes-version">1.4.34</h2>
   <ul id="changes-notes">
-    <li>Account photo, username, display name, and bio fill in as soon as the profile loads, including when a field is already focused</li>
-    <li>Friends list appears faster; playtime and suggestions load after the list is on screen</li>
-    <li>Friends can suggest Steam friends who already have a PlayLog account</li>
-    <li>Library, clear, and restart prompts use an in-app dialog instead of a browser confirm that showed the local address</li>
-    <li>The Windows title bar, window background, and borders follow the current Playlog theme</li>
+    <li>Missing covers retry after a timeout without becoming a permanent skip, and retries yield so the library stays fast</li>
+    <li>Account and profiles can show Discord and Steam links</li>
+    <li>Friends show Idle or In a game; battle details appear only when a game actually exposes them</li>
+    <li>Online friends can be filtered by status and compared by hours, games, or session</li>
+    <li>Update checks and friend status refresh less often so the app stays snappier</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

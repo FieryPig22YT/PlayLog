@@ -9,6 +9,9 @@ export const LIVE_STALE_MS = 3 * 60 * 1000;
 const START_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
 /** Skip rewriting the same live row when a recent heartbeat already landed. */
 const LIVE_WRITE_THROTTLE_MS = 45_000;
+export const IDLE_GAME_KEY = "playlog:idle";
+
+export type LiveStatus = "idle" | "playing";
 
 export type LivePayload = {
   gameKey: string;
@@ -17,12 +20,22 @@ export type LivePayload = {
   coverUrl?: string | null;
   startedAt: Date;
   sessionSeconds: number;
+  status: LiveStatus;
+  detail: string | null;
   updatedAt: Date;
 };
 
 export function isLiveFresh(updatedAt: Date | null | undefined, now = Date.now()) {
   if (!updatedAt) return false;
   return now - updatedAt.getTime() < LIVE_STALE_MS;
+}
+
+export function isIdleLive(row: { status?: string | null; gameKey?: string | null }) {
+  return row.status === "idle" || row.gameKey === IDLE_GAME_KEY;
+}
+
+function liveStatus(row: { status?: string | null; gameKey?: string | null }): LiveStatus {
+  return isIdleLive(row) ? "idle" : "playing";
 }
 
 export function publicLiveFields(row: typeof liveActivity.$inferSelect): LivePayload {
@@ -33,6 +46,8 @@ export function publicLiveFields(row: typeof liveActivity.$inferSelect): LivePay
     coverUrl: row.coverUrl,
     startedAt: row.startedAt,
     sessionSeconds: row.sessionSeconds,
+    status: liveStatus(row),
+    detail: row.detail || null,
     updatedAt: row.updatedAt,
   };
 }
@@ -78,6 +93,8 @@ export type UpsertLiveInput = {
   coverUrl?: string | null;
   startedAt: Date;
   sessionSeconds: number;
+  status?: LiveStatus;
+  detail?: string | null;
 };
 
 export async function upsertLive(userId: string, input: UpsertLiveInput) {
@@ -85,7 +102,16 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
     where: eq(liveActivity.userId, userId),
   });
 
-  const sameGame = !!(existing && existing.gameKey === input.gameKey);
+  const status: LiveStatus =
+    input.status === "idle" || input.gameKey === IDLE_GAME_KEY ? "idle" : "playing";
+  const gameKey = status === "idle" ? IDLE_GAME_KEY : input.gameKey;
+  const gameName = status === "idle" ? "Idle" : input.gameName;
+  const detail =
+    status === "playing" && input.detail && input.detail.trim()
+      ? input.detail.trim().slice(0, 200)
+      : null;
+
+  const sameGame = !!(existing && existing.gameKey === gameKey);
   const now = Date.now();
   const incomingStart = input.startedAt.getTime();
   const existingStart = existing ? existing.startedAt.getTime() : 0;
@@ -99,6 +125,7 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
     !!existing &&
     existingFresh &&
     sameGame &&
+    status === "playing" &&
     input.sessionSeconds + 90 < Math.max(0, Math.floor((now - existingStart) / 1000));
   // A leftover row from an earlier session of the same game must not keep the old startedAt.
   // Heartbeats send the current session start, so a newer start or a stale row begins a new clock.
@@ -110,25 +137,31 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
   if (
     continueSession &&
     existing &&
+    liveStatus(existing) === status &&
+    (existing.detail || null) === detail &&
     now - existing.updatedAt.getTime() < LIVE_WRITE_THROTTLE_MS
   ) {
     return publicLiveFields({
       ...existing,
-      gameName: input.gameName || existing.gameName,
+      gameName: gameName || existing.gameName,
       steamAppId: input.steamAppId ?? existing.steamAppId,
       coverUrl: input.coverUrl ?? existing.coverUrl,
       sessionSeconds,
+      status,
+      detail,
     });
   }
 
   const values = {
     userId,
-    gameKey: input.gameKey,
-    gameName: input.gameName,
-    steamAppId: input.steamAppId ?? null,
-    coverUrl: input.coverUrl ?? null,
+    gameKey,
+    gameName,
+    steamAppId: status === "idle" ? null : (input.steamAppId ?? null),
+    coverUrl: status === "idle" ? null : (input.coverUrl ?? null),
     startedAt,
-    sessionSeconds,
+    sessionSeconds: status === "idle" ? 0 : sessionSeconds,
+    status,
+    detail,
     updatedAt: new Date(),
   };
 
@@ -142,7 +175,7 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
   }
 
   const switched = !continueSession;
-  if (switched) {
+  if (switched && status === "playing") {
     await maybeEmitStartedPlaying(userId, values);
   }
 

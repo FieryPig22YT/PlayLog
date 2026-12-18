@@ -1999,6 +1999,34 @@ body.exiting #busy-bar { opacity: 0; }
   background: var(--accent, #6ea8fe);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #6ea8fe) 22%, transparent);
 }
+.online-status.is-idle {
+  color: var(--lime-2, #c6e36a);
+}
+.online-status.is-idle::before {
+  background: var(--lime-2, #c6e36a);
+}
+.online-friend-filters {
+  margin: 0 0 14px;
+}
+.online-friend-stat.is-compare {
+  color: var(--accent, #6ea8fe);
+}
+.online-profile-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 8px 0 0;
+}
+.online-profile-link {
+  color: var(--accent, #6ea8fe);
+  font-weight: 650;
+}
+.online-live-detail {
+  margin: 4px 0 0;
+}
+.online-friend.is-idle {
+  border-color: color-mix(in srgb, var(--lime-2, #c6e36a) 35%, var(--line));
+}
 .online-friend-stats {
   display: flex;
   flex-wrap: wrap;

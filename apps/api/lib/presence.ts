@@ -75,20 +75,26 @@ export async function touchLastSeen(
 }
 
 /** Public-facing profile fields — never include IP or exact network data. */
-export function publicProfileFields(profile: typeof profiles.$inferSelect) {
+export function publicProfileFields(
+  profile: typeof profiles.$inferSelect,
+  opts?: { showLinks?: boolean },
+) {
+  const showLinks = !opts || opts.showLinks !== false;
   return {
     userId: profile.userId,
     username: profile.username,
     displayName: profile.displayName,
     bio: profile.bio,
     avatarUrl: profile.avatarUrl,
+    discordUrl: showLinks ? profile.discordUrl ?? null : null,
+    steamUrl: showLinks ? profile.steamUrl ?? null : null,
   };
 }
 
 /** Owner-only view: includes coarse last-seen location + IP for account security. */
 export function ownerProfileFields(profile: typeof profiles.$inferSelect) {
   return {
-    ...publicProfileFields(profile),
+    ...publicProfileFields(profile, { showLinks: true }),
     lastSeenIp: profile.lastSeenIp,
     lastSeenCity: profile.lastSeenCity,
     lastSeenCountry: profile.lastSeenCountry,

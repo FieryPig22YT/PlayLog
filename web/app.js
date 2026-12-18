@@ -12,6 +12,8 @@ const ui = {
   status: "all",
   platform: "all",
   sort: "recent",
+  onlineFriendStatus: "all",
+  onlineFriendCompare: "hours",
   layout: "grid",
   onlyFav: false,
   onlyOff: false,
@@ -59,6 +61,7 @@ const ui = {
     tabLoadedAt: Object.create(null),
     liveSyncedKey: "",
     liveSyncAt: 0,
+    idleStartedAt: "",
     libraryCloudFp: "",
     librarySyncedFp: "",
     libraryDirty: false,
@@ -95,6 +98,8 @@ const ONLINE_CACHE_MS = 150000;
 const ONLINE_TAB_CACHE_MS = 100000;
 const ONLINE_STALE_MS = 35000;
 const LIVE_SYNC_MS = 45000;
+const ONLINE_FRIENDS_LIVE_MS = 20000;
+const IDLE_LIVE_KEY = "playlog:idle";
 const ONLINE_OF_FRIENDS_CACHE_MS = 5 * 60 * 1000;
 /** Cheap boards only — never soft-prefetch snapshot-heavy today/week/achievements. */
 const ONLINE_PREFETCH_KINDS = ["hours", "top_game", "library", "sessions"];
@@ -229,7 +234,7 @@ function saveAutoSignIn(on) {
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem("playlog-ui") || "{}");
-    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board", "onlineTab", "onlineScope", "onlineBoard"].forEach((key) => {
+    ["status", "platform", "sort", "layout", "onlyFav", "onlyOff", "showHidden", "board", "onlineTab", "onlineScope", "onlineBoard", "onlineFriendStatus", "onlineFriendCompare"].forEach((key) => {
       if (saved[key] !== undefined) ui[key] = saved[key];
     });
   } catch (_) {}
@@ -253,7 +258,9 @@ function saveUi() {
     board: ui.board,
     onlineTab: ui.onlineTab,
     onlineScope: ui.onlineScope,
-    onlineBoard: ui.onlineBoard
+    onlineBoard: ui.onlineBoard,
+    onlineFriendStatus: ui.onlineFriendStatus,
+    onlineFriendCompare: ui.onlineFriendCompare
   }));
 }
 function saveOnlineToken(token) {
@@ -321,8 +328,11 @@ function structureFingerprint(snap) {
   return [
     snap.theme || "",
     snap.activeGameId || "",
+    snap.activeGameDetail || "",
+    snap.steamId || "",
     discord.enabled ? 1 : 0,
     discord.connected ? 1 : 0,
+    discord.userId || "",
     discord.error || "",
     gamePart,
     sessionPart
@@ -607,11 +617,17 @@ function accountProfilePaintStale() {
   if (!username) return true;
   const display = document.getElementById("online-display");
   const bio = document.getElementById("online-bio");
+  const discord = document.getElementById("online-discord");
+  const steam = document.getElementById("online-steam");
   const avatar = document.querySelector(".online-head .online-avatar img");
   const shownAvatar = avatar ? avatar.getAttribute("src") || "" : "";
+  const wantDiscord = profile.discordUrl || suggestedDiscordUrl();
+  const wantSteam = profile.steamUrl || suggestedSteamUrl();
   return (username.value || "") !== (profile.username || "")
     || ((display && display.value) || "") !== (profile.displayName || "")
     || ((bio && bio.value) || "") !== (profile.bio || "")
+    || ((discord && discord.value) || "") !== (wantDiscord || "")
+    || ((steam && steam.value) || "") !== (wantSteam || "")
     || (!!profile.avatarUrl && shownAvatar !== profile.avatarUrl);
 }
 
@@ -709,10 +725,21 @@ function applyOnlineBundle(data) {
   }
   if (data.preferences !== undefined) ui.online.preferences = data.preferences || null;
   if (data.friends !== undefined) {
-    ui.online.friends = arr(data.friends);
+    const incoming = arr(data.friends);
+    if (data.fastFriends) {
+      const prevPlay = Object.create(null);
+      arr(ui.online.friends).forEach((item) => {
+        if (item && item.id && item.playtime) prevPlay[item.id] = item.playtime;
+      });
+      ui.online.friends = incoming.map((item) => Object.assign({}, item, {
+        playtime: item.playtime || (item && item.id && prevPlay[item.id]) || null
+      }));
+      ui.online.friendsDetailed = ui.online.friendsDetailed || incoming.some((item) => item && item.playtime);
+    } else {
+      ui.online.friends = incoming;
+      ui.online.friendsDetailed = true;
+    }
     ui.online.friendsLoaded = true;
-    if (data.fastFriends) ui.online.friendsDetailed = false;
-    else ui.online.friendsDetailed = true;
   }
   if (data.pending !== undefined) ui.online.pending = arr(data.pending);
   if (data.ofFriends !== undefined) ui.online.ofFriends = arr(data.ofFriends);
@@ -759,41 +786,55 @@ function liveElapsedLabel(live) {
   return formatClock(liveElapsedSeconds(live));
 }
 
+function isIdleLive(live) {
+  return !!(live && (live.status === "idle" || live.gameKey === IDLE_LIVE_KEY));
+}
+
+function isPlayingLive(live) {
+  return !!(live && !isIdleLive(live));
+}
+
 function currentLivePayload() {
   const id = ui.snap && ui.snap.activeGameId;
   const game = id && gameById(id);
-  if (!game) return null;
+  if (!game) {
+    if (!ui.online.idleStartedAt) ui.online.idleStartedAt = new Date().toISOString();
+    return {
+      gameKey: IDLE_LIVE_KEY,
+      gameName: "Idle",
+      steamAppId: null,
+      coverUrl: null,
+      startedAt: ui.online.idleStartedAt,
+      sessionSeconds: 0,
+      status: "idle",
+      detail: null
+    };
+  }
+  ui.online.idleStartedAt = "";
   const session = openSession(game.id);
   let startedAt = session && session.startedAt ? new Date(session.startedAt) : new Date();
   if (Number.isNaN(startedAt.getTime())) startedAt = new Date();
   const cover = sanitizeCoverForCloud(game);
+  const detail = ui.snap && ui.snap.activeGameDetail ? String(ui.snap.activeGameDetail).trim().slice(0, 200) : "";
   return {
     gameKey: gameKeyFor(game),
     gameName: game.name || "Game",
     steamAppId: game.platform === "steam" && game.appId ? String(game.appId) : null,
     coverUrl: cover || null,
     startedAt: startedAt.toISOString(),
-    sessionSeconds: Math.max(0, Math.floor(Number(session && session.seconds) || 0))
+    sessionSeconds: Math.max(0, Math.floor(Number(session && session.seconds) || 0)),
+    status: "playing",
+    detail: detail || null
   };
 }
 
 async function syncLiveActivity(force) {
   if (!ui.online.token || !ui.online.user) return;
   const payload = currentLivePayload();
-  const key = payload ? payload.gameKey : "";
+  const key = payload ? [payload.gameKey, payload.status || "", payload.detail || ""].join("|") : "";
   const now = Date.now();
   if (!force && key === ui.online.liveSyncedKey && now - ui.online.liveSyncAt < LIVE_SYNC_MS) return;
   try {
-    if (!payload) {
-      if (ui.online.liveSyncedKey) {
-        await onlineApi("/api/me/live", { method: "DELETE", quiet: true });
-        ui.online.liveSyncedKey = "";
-        ui.online.liveSyncAt = now;
-        ui.online.live = arr(ui.online.live).filter((item) => !item.isSelf);
-        paintOnlineIfVisible(false);
-      }
-      return;
-    }
     const data = await onlineApi("/api/me/live", { method: "PUT", body: payload, quiet: true });
     ui.online.liveSyncedKey = key;
     ui.online.liveSyncAt = now;
@@ -865,6 +906,7 @@ async function loadSteamKnownPeople() {
   try {
     const local = await api("/api/steam/friends", { quiet: true });
     const steamId = local && local.steamId ? String(local.steamId) : "";
+    if (steamId && ui.snap) ui.snap.steamId = steamId;
     const friends = arr(local && local.friends);
     if (!steamId && !friends.length) {
       ui.online.steamKnown = [];
@@ -1038,6 +1080,7 @@ async function onlineSignUp(name, email, password) {
 async function onlineSignOut() {
   try {
     if (ui.online.token) {
+      try { await onlineApi("/api/me/live", { method: "DELETE", quiet: true }); } catch (_) {}
       await onlineApi("/api/auth/sign-out", { method: "POST", body: {}, keepSession: true });
     }
   } catch (_) {}
@@ -2256,7 +2299,10 @@ function viewKey(viewName) {
       item.id || "",
       item.user && item.user.username || "",
       item.live && item.live.gameKey || "",
-      item.playtime && item.playtime.totalSeconds || 0
+      item.live && item.live.status || "",
+      item.live && item.live.detail || "",
+      item.playtime && item.playtime.totalSeconds || 0,
+      item.playtime && item.playtime.gameCount || 0
     ].join("~")).join(",");
     return [
       "online",
@@ -2271,6 +2317,13 @@ function viewKey(viewName) {
       o.profile && o.profile.displayName || "",
       o.profile && o.profile.bio || "",
       o.profile && o.profile.avatarUrl || "",
+      o.profile && o.profile.discordUrl || "",
+      o.profile && o.profile.steamUrl || "",
+      ui.onlineFriendStatus || "all",
+      ui.onlineFriendCompare || "hours",
+      ui.snap && ui.snap.activeGameDetail || "",
+      ui.snap && ui.snap.steamId || "",
+      ui.snap && ui.snap.discord && ui.snap.discord.userId || "",
       o.friends.length,
       o.friendsLoaded ? 1 : 0,
       arr(o.steamKnown).map((user) => user.username || "").join(","),
@@ -2294,7 +2347,8 @@ function viewKey(viewName) {
       privacy.showLibrary ? 1 : 0,
       privacy.showActivity ? 1 : 0,
       privacy.showOnLeaderboards ? 1 : 0,
-      privacy.allowFriendRequests ? 1 : 0
+      privacy.allowFriendRequests ? 1 : 0,
+      privacy.showLinks === false ? 0 : 1
     ].join("|");
   }
   if (view === "board") {
@@ -2711,6 +2765,26 @@ function onlineAuthHtml() {
   </div>`;
 }
 
+function suggestedSteamUrl() {
+  const id = ui.snap && ui.snap.steamId ? String(ui.snap.steamId) : "";
+  return /^\d{17}$/.test(id) ? "https://steamcommunity.com/profiles/" + id : "";
+}
+
+function suggestedDiscordUrl() {
+  const id = ui.snap && ui.snap.discord && ui.snap.discord.userId ? String(ui.snap.discord.userId) : "";
+  return /^\d{15,22}$/.test(id) ? "https://discord.com/users/" + id : "";
+}
+
+function onlineProfileLinksHtml(profile) {
+  const discord = profile && profile.discordUrl ? String(profile.discordUrl) : "";
+  const steam = profile && profile.steamUrl ? String(profile.steamUrl) : "";
+  if (!discord && !steam) return "";
+  const bits = [];
+  if (discord) bits.push(`<a class="online-profile-link" href="${esc(discord)}" target="_blank" rel="noopener noreferrer">Discord</a>`);
+  if (steam) bits.push(`<a class="online-profile-link" href="${esc(steam)}" target="_blank" rel="noopener noreferrer">Steam</a>`);
+  return `<p class="online-profile-links">${bits.join("")}</p>`;
+}
+
 function onlineAccountHtml() {
   if (!onlineSignedIn()) return onlineAuthHtml();
   const profile = ui.online.profile || {};
@@ -2720,9 +2794,17 @@ function onlineAccountHtml() {
   const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
   const last = ui.online.lastSyncAt || sync.lastSyncedAt;
   const lastSeen = onlineLastSeenLabel(profile);
+  const discordValue = profile.discordUrl || suggestedDiscordUrl();
+  const steamValue = profile.steamUrl || suggestedSteamUrl();
+  const discordHint = !profile.discordUrl && suggestedDiscordUrl()
+    ? `<p class="meta">Filled from the Discord account connected on this PC. Save to show it on your profile.</p>`
+    : (!suggestedDiscordUrl() ? `<p class="meta">Paste a Discord profile URL. Playlog fills this when Discord is connected and Rich Presence is on.</p>` : "");
+  const steamHint = !profile.steamUrl && suggestedSteamUrl()
+    ? `<p class="meta">Filled from the Steam account signed in on this PC. Save to show it on your profile.</p>`
+    : "";
   return `<div class="online-grid">
     <section class="panel">
-      <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">Last seen ${esc(lastSeen)}</p>` : ""}</div></div>
+      <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">Last seen ${esc(lastSeen)}</p>` : ""}${onlineProfileLinksHtml(profile)}</div></div>
       ${err}
       <div class="online-avatar-actions">
         <input id="online-avatar-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
@@ -2732,6 +2814,10 @@ function onlineAccountHtml() {
       <label class="field"><span>Username</span><input id="online-username" value="${esc(profile.username || "")}" /></label>
       <label class="field"><span>Display name</span><input id="online-display" value="${esc(profile.displayName || "")}" /></label>
       <label class="field"><span>Bio</span><textarea id="online-bio" rows="3">${esc(profile.bio || "")}</textarea></label>
+      <label class="field"><span>Discord link</span><input id="online-discord" value="${esc(discordValue)}" placeholder="https://discord.com/users/…" /></label>
+      ${discordHint}
+      <label class="field"><span>Steam link</span><input id="online-steam" value="${esc(steamValue)}" placeholder="https://steamcommunity.com/profiles/…" /></label>
+      ${steamHint}
       <div class="actions">
         <button type="button" class="primary" data-act="online-save-profile" ${ui.onlineBusy ? "disabled" : ""}>Save profile</button>
         <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>Refresh</button>
@@ -2748,6 +2834,7 @@ function onlineAccountHtml() {
       ${privacyToggle("showActivity", "Show activity in feed", privacy.showActivity !== false)}
       ${privacyToggle("showOnLeaderboards", "Appear on leaderboards", privacy.showOnLeaderboards !== false)}
       ${privacyToggle("allowFriendRequests", "Allow friend requests", privacy.allowFriendRequests !== false)}
+      ${privacyToggle("showLinks", "Show Discord and Steam links", privacy.showLinks !== false)}
       ${profile.lastSeenIp ? `<p class="meta">Stored last-seen IP (private): ${esc(profile.lastSeenIp)}</p>` : ""}
     </section>
     <section class="panel">
@@ -2782,7 +2869,7 @@ function onlineLookedUpHtml() {
     ? `<div class="stack">${arr(play.topGames).slice(0, 5).map((game) => `<div class="tile online-tile"><strong>${esc(game.gameName)}</strong><span class="meta">${esc(formatHours(game.totalSeconds))}</span></div>`).join("")}</div>`
     : `<p class="muted">Playtime hidden or empty.</p>`;
   return `<div class="online-lookup">
-    <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineLiveGameHtml(live, false)}</div></div>
+    <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineFriendStatusHtml(live)}${onlineProfileLinksHtml(profile)}${onlineLiveGameHtml(live, false)}</div></div>
     ${profile.bio ? `<p>${esc(profile.bio)}</p>` : ""}
     ${play ? `<p class="online-friend-stats"><span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span><span class="online-friend-stat">${esc(String(play.gameCount))} games</span></p>` : ""}
     ${games}
@@ -2798,31 +2885,68 @@ function onlineClockAttrs(live) {
   return ` data-online-clock="${esc(started)}" data-online-sec="${esc(String(seconds))}" data-online-updated="${esc(updated)}"`;
 }
 
+function onlineFriendStatusHtml(live) {
+  if (isPlayingLive(live)) return `<span class="online-status is-playing">In a game</span>`;
+  if (isIdleLive(live)) return `<span class="online-status is-idle">Idle</span>`;
+  return `<span class="online-status">Offline</span>`;
+}
+
 function onlineLiveGameHtml(live, compact) {
-  if (!live) return "";
+  if (!isPlayingLive(live)) return "";
   const cover = live.coverUrl
     ? `<div class="online-live-cover"><img alt="" src="${esc(live.coverUrl)}" onerror="this.parentNode.style.display='none'" /></div>`
     : "";
   const clock = `<span class="online-live-line"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`;
+  const detail = live.detail ? `<p class="meta online-live-detail">${esc(live.detail)}</p>` : "";
   if (compact) {
-    return `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${clock}</p>`;
+    return `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${clock}</p>${detail}`;
   }
   return `<div class="online-live-game">
     ${cover}
     <div class="grow">
       <strong>${esc(live.gameName || "a game")}</strong>
       <p class="meta">In session · ${clock}</p>
+      ${detail}
     </div>
   </div>`;
 }
 
 function onlinePersonRow(user, actions, live) {
   if (!user) return "";
-  return `<article class="online-row${live ? " is-live" : ""}">
+  return `<article class="online-row${isPlayingLive(live) ? " is-live" : ""}">
     ${onlineAvatar(user, "md")}
     <div class="grow"><strong>${esc(user.displayName || user.username || "Player")}</strong><p class="meta">@${esc(user.username || "")}</p>${onlineLiveGameHtml(live, true)}</div>
     <div class="actions">${actions || ""}</div>
   </article>`;
+}
+
+function onlineFriendCompareValue(item) {
+  const mode = ui.onlineFriendCompare || "hours";
+  if (mode === "games") return item && item.playtime ? Number(item.playtime.gameCount) || 0 : -1;
+  if (mode === "session") {
+    if (!isPlayingLive(item && item.live)) return -1;
+    return Math.max(0, Math.floor(Number(item.live.sessionSeconds) || 0));
+  }
+  return item && item.playtime ? Number(item.playtime.totalSeconds) || 0 : -1;
+}
+
+function onlineFriendStatusKey(item) {
+  const live = item && item.live;
+  if (isPlayingLive(live)) return "playing";
+  if (isIdleLive(live)) return "idle";
+  return "offline";
+}
+
+function onlineVisibleFriends() {
+  const filter = ui.onlineFriendStatus || "all";
+  const rows = arr(ui.online.friends).filter((item) => filter === "all" || onlineFriendStatusKey(item) === filter);
+  const rank = { playing: 0, idle: 1, offline: 2 };
+  rows.sort((a, b) => {
+    const status = (rank[onlineFriendStatusKey(a)] ?? 9) - (rank[onlineFriendStatusKey(b)] ?? 9);
+    if (status) return status;
+    return onlineFriendCompareValue(b) - onlineFriendCompareValue(a);
+  });
+  return rows;
 }
 
 function onlineFriendCard(item) {
@@ -2830,24 +2954,25 @@ function onlineFriendCard(item) {
   if (!user) return "";
   const live = item.live || null;
   const play = item.playtime || null;
-  const status = live
-    ? `<span class="online-status is-playing">Playing</span>`
-    : `<span class="online-status">Offline</span>`;
+  const compare = ui.onlineFriendCompare || "hours";
   const hours = play
-    ? `<span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span>`
+    ? `<span class="online-friend-stat${compare === "hours" ? " is-compare" : ""}">${esc(formatHours(play.totalSeconds))}</span>`
     : "";
   const games = play && play.gameCount
-    ? `<span class="online-friend-stat">${esc(String(play.gameCount))} games</span>`
+    ? `<span class="online-friend-stat${compare === "games" ? " is-compare" : ""}">${esc(String(play.gameCount))} games</span>`
     : "";
-  const stats = hours || games
-    ? `<p class="online-friend-stats">${hours}${games}</p>`
+  const session = isPlayingLive(live)
+    ? `<span class="online-friend-stat${compare === "session" ? " is-compare" : ""}"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`
+    : "";
+  const stats = hours || games || session
+    ? `<p class="online-friend-stats">${hours}${games}${session}</p>`
     : `<p class="meta online-friend-stats">Playtime hidden or not synced yet</p>`;
-  return `<article class="online-friend${live ? " is-live" : ""}">
+  return `<article class="online-friend${isPlayingLive(live) ? " is-live" : ""}${isIdleLive(live) ? " is-idle" : ""}">
     ${onlineAvatar(user, "lg")}
     <div class="grow">
       <div class="online-friend-head">
         <strong>${esc(user.displayName || user.username || "Player")}</strong>
-        ${status}
+        ${onlineFriendStatusHtml(live)}
       </div>
       <p class="meta">@${esc(user.username || "")}</p>
       ${stats}
@@ -2861,7 +2986,7 @@ function onlineFriendCard(item) {
 }
 
 function onlineLiveStripHtml() {
-  const live = arr(ui.online.live);
+  const live = arr(ui.online.live).filter((item) => isPlayingLive(item));
   if (!live.length) return "";
   const rows = live.map((item) => {
     const who = item.user ? (item.user.displayName || item.user.username) : (item.isSelf ? "You" : "Someone");
@@ -2880,7 +3005,8 @@ function onlineLiveStripHtml() {
 
 function onlineFriendsHtml() {
   if (!onlineSignedIn()) return onlineAuthHtml();
-  const friends = ui.online.friends;
+  const friends = onlineVisibleFriends();
+  const allFriends = arr(ui.online.friends);
   const pending = ui.online.pending;
   const incoming = pending.filter((item) => item.direction === "incoming");
   const outgoing = pending.filter((item) => item.direction === "outgoing");
@@ -2889,8 +3015,22 @@ function onlineFriendsHtml() {
   const friendRows = friends.length
     ? friends.map((item) => onlineFriendCard(item)).join("")
     : (ui.online.friendsLoaded
-      ? `<p class="muted">No friends yet. Send a request by username.</p>`
+      ? (allFriends.length
+        ? `<p class="muted">No friends match this filter.</p>`
+        : `<p class="muted">No friends yet. Send a request by username.</p>`)
       : `<p class="muted">Loading friends…</p>`);
+  const statusFilter = ui.onlineFriendStatus || "all";
+  const compare = ui.onlineFriendCompare || "hours";
+  const filterBar = `<div class="filters online-friend-filters">
+      <button type="button" class="${statusFilter === "all" ? "on" : ""}" data-act="online-friend-status" data-status="all">All</button>
+      <button type="button" class="${statusFilter === "playing" ? "on" : ""}" data-act="online-friend-status" data-status="playing">In a game</button>
+      <button type="button" class="${statusFilter === "idle" ? "on" : ""}" data-act="online-friend-status" data-status="idle">Idle</button>
+      <button type="button" class="${statusFilter === "offline" ? "on" : ""}" data-act="online-friend-status" data-status="offline">Offline</button>
+      <span class="meta">Compare</span>
+      <button type="button" class="${compare === "hours" ? "on" : ""}" data-act="online-friend-compare" data-compare="hours">Hours</button>
+      <button type="button" class="${compare === "games" ? "on" : ""}" data-act="online-friend-compare" data-compare="games">Games</button>
+      <button type="button" class="${compare === "session" ? "on" : ""}" data-act="online-friend-compare" data-compare="session">Session</button>
+    </div>`;
   const incomingRows = incoming.length
     ? incoming.map((item) => onlinePersonRow(item.user, `
         <button type="button" class="primary" data-act="online-friend-accept" data-id="${esc(item.id)}">Accept</button>
@@ -2914,7 +3054,8 @@ function onlineFriendsHtml() {
     ${onlineLiveStripHtml()}
     <section class="panel online-friends-panel">
       <h2>Friends</h2>
-      <p class="meta online-friends-lead">${friends.length ? friends.length + " friend" + (friends.length === 1 ? "" : "s") : "Add people to see playtime and live games here."}</p>
+      <p class="meta online-friends-lead">${allFriends.length ? allFriends.length + " friend" + (allFriends.length === 1 ? "" : "s") : "Add people to see playtime and live games here."}</p>
+      ${filterBar}
       <div class="stack online-friends-stack">${friendRows}</div>
     </section>
     <div class="online-grid">
@@ -3999,6 +4140,8 @@ async function onClick(event) {
     const username = ((document.getElementById("online-username") || {}).value || "").trim();
     const displayName = ((document.getElementById("online-display") || {}).value || "").trim();
     const bio = ((document.getElementById("online-bio") || {}).value || "").trim();
+    const discordUrl = ((document.getElementById("online-discord") || {}).value || "").trim();
+    const steamUrl = ((document.getElementById("online-steam") || {}).value || "").trim();
     ui.onlineBusy = true;
     ui.onlineError = "";
     render(true);
@@ -4007,6 +4150,8 @@ async function onClick(event) {
       if (username) body.username = username;
       if (displayName) body.displayName = displayName;
       body.bio = bio;
+      body.discordUrl = discordUrl || null;
+      body.steamUrl = steamUrl || null;
       const data = await onlineApi("/api/me/profile", { method: "PATCH", body });
       ui.online.profile = data.profile || ui.online.profile;
       ui.online.accountEdited = false;
@@ -4515,6 +4660,8 @@ async function onClick(event) {
     return;
   }
   if (act === "close") { closeDrawer(); return; }
+  if (act === "online-friend-status") { ui.onlineFriendStatus = target.dataset.status || "all"; saveUi(); render(true); return; }
+  if (act === "online-friend-compare") { ui.onlineFriendCompare = target.dataset.compare || "hours"; saveUi(); render(true); return; }
   if (act === "status") { ui.status = target.dataset.status; saveUi(); render(true); return; }
   if (act === "fav-filter") { ui.onlyFav = !ui.onlyFav; saveUi(); render(true); return; }
   if (act === "off-filter") { ui.onlyOff = !ui.onlyOff; saveUi(); render(true); return; }
@@ -4820,7 +4967,7 @@ document.body.addEventListener("input", (event) => {
     fieldTimers.exe = setTimeout(() => { if (target.value.trim().length > 3) identifyManual(target.value.trim()); }, 500);
   }
   if (target.dataset.field === "name" || target.dataset.field === "notes") scheduleField(target);
-  if (target.id === "online-username" || target.id === "online-display" || target.id === "online-bio") {
+  if (target.id === "online-username" || target.id === "online-display" || target.id === "online-bio" || target.id === "online-discord" || target.id === "online-steam") {
     ui.online.accountEdited = true;
   }
 });
@@ -5073,4 +5220,14 @@ refresh();
 setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(tickLiveClocks, 1000);
-setInterval(function () { checkUpdate(false, { quiet: true }); }, 5000);
+setInterval(function () { checkUpdate(false, { quiet: true }); }, 15000);
+setInterval(function () {
+  if (ui.view !== "online" || ui.onlineTab !== "friends" || !ui.online.token || document.hidden) return;
+  if (onlineFetchInFlight || ui.onlineBusy) return;
+  onlineApi("/api/online/bundle?parts=friends&fast=1", { quiet: true }).then((data) => {
+    if (!data) return;
+    data.fastFriends = true;
+    applyOnlineBundle(data);
+    paintOnlineIfVisible(false);
+  }).catch(() => {});
+}, ONLINE_FRIENDS_LIVE_MS);

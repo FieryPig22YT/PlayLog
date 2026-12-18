@@ -93,6 +93,10 @@ export const profiles = pgTable(
     displayName: text("display_name").notNull(),
     bio: text("bio").default("").notNull(),
     avatarUrl: text("avatar_url"),
+    /** Public Discord profile URL the owner chose to show. */
+    discordUrl: text("discord_url"),
+    /** Public Steam profile URL the owner chose to show. Separate from private steam_links matching. */
+    steamUrl: text("steam_url"),
     /** Last client IP seen on authenticated requests (account security; not public). */
     lastSeenIp: text("last_seen_ip"),
     /** Coarse city from Vercel geo / request headers — not GPS. */
@@ -132,6 +136,7 @@ export const privacySettings = pgTable("privacy_settings", {
   showActivity: boolean("show_activity").default(true).notNull(),
   showOnLeaderboards: boolean("show_on_leaderboards").default(true).notNull(),
   allowFriendRequests: boolean("allow_friend_requests").default(true).notNull(),
+  showLinks: boolean("show_links").default(true).notNull(),
   updatedAt: timestamp("updated_at")
     .defaultNow()
     .$onUpdate(() => new Date())
@@ -222,6 +227,10 @@ export const liveActivity = pgTable(
     coverUrl: text("cover_url"),
     startedAt: timestamp("started_at").notNull(),
     sessionSeconds: integer("session_seconds").default(0).notNull(),
+    /** idle = PlayLog open with no game; playing = a tracked game is running. */
+    status: text("status").default("playing").notNull(),
+    /** Real in-game detail from a local source, or empty when the game exposes none. */
+    detail: text("detail"),
     updatedAt: timestamp("updated_at")
       .defaultNow()
       .$onUpdate(() => new Date())

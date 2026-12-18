@@ -11,6 +11,7 @@ const patchSchema = z.object({
   showActivity: z.boolean().optional(),
   showOnLeaderboards: z.boolean().optional(),
   allowFriendRequests: z.boolean().optional(),
+  showLinks: z.boolean().optional(),
 });
 
 export async function GET(request: Request) {

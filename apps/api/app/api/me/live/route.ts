@@ -21,6 +21,8 @@ const liveSchema = z.object({
     ),
   startedAt: z.string().datetime(),
   sessionSeconds: z.number().int().min(0).max(60 * 60 * 24 * 7).optional(),
+  status: z.enum(["idle", "playing"]).optional(),
+  detail: z.string().max(200).nullable().optional(),
 });
 
 function sanitizeCover(url?: string | null) {
@@ -67,6 +69,8 @@ export async function PUT(request: Request) {
     coverUrl: sanitizeCover(parsed.data.coverUrl),
     startedAt,
     sessionSeconds: parsed.data.sessionSeconds ?? 0,
+    status: parsed.data.status,
+    detail: parsed.data.detail ?? null,
   });
 
   return json({ live }, {}, request);

@@ -709,6 +709,88 @@ function Set-CoverMissCached {
     $script:CoverMissCache[$Key] = Get-Date
 }
 
+function Ensure-CoverRetryState {
+    if (-not $script:CoverRetry) { $script:CoverRetry = @{} }
+    if (-not $script:CoverRetryMax) { $script:CoverRetryMax = 4 }
+}
+
+function Get-CoverRetryDelaySeconds {
+    param([int]$Attempts)
+    if ($Attempts -le 1) { return 20 }
+    if ($Attempts -eq 2) { return 90 }
+    if ($Attempts -eq 3) { return 240 }
+    return 720
+}
+
+function Register-CoverRetry {
+    param([string]$Key)
+    if (-not $Key) { return }
+    Ensure-CoverRetryState
+    $attempts = 1
+    if ($script:CoverRetry.ContainsKey($Key) -and $script:CoverRetry[$Key]) {
+        try { $attempts = [int]$script:CoverRetry[$Key].attempts + 1 } catch { $attempts = 1 }
+    }
+    $delay = Get-CoverRetryDelaySeconds $attempts
+    $script:CoverRetry[$Key] = @{
+        attempts = $attempts
+        nextAt = (Get-Date).AddSeconds($delay)
+    }
+}
+
+function Clear-CoverRetry {
+    param([string]$Key)
+    Ensure-CoverRetryState
+    if ($Key -and $script:CoverRetry.ContainsKey($Key)) {
+        $script:CoverRetry.Remove($Key)
+    }
+}
+
+function Test-CoverRetryWaiting {
+    param([string]$Key)
+    if (-not $Key) { return $false }
+    Ensure-CoverRetryState
+    if (-not $script:CoverRetry.ContainsKey($Key)) { return $false }
+    $entry = $script:CoverRetry[$Key]
+    if (-not $entry) { return $false }
+    $attempts = 0
+    try { $attempts = [int]$entry.attempts } catch { $attempts = 0 }
+    if ($attempts -ge [int]$script:CoverRetryMax) { return $false }
+    try { return (Get-Date) -lt [datetime]$entry.nextAt } catch { return $false }
+}
+
+function Test-CoverRetryExhausted {
+    param([string]$Key)
+    if (-not $Key) { return $false }
+    Ensure-CoverRetryState
+    if (-not $script:CoverRetry.ContainsKey($Key)) { return $false }
+    $entry = $script:CoverRetry[$Key]
+    if (-not $entry) { return $false }
+    try { return [int]$entry.attempts -ge [int]$script:CoverRetryMax } catch { return $false }
+}
+
+function Test-CoverRetryDueNow {
+    Ensure-CoverRetryState
+    foreach ($key in @($script:CoverRetry.Keys)) {
+        if (Test-CoverRetryWaiting $key) { continue }
+        if (Test-CoverRetryExhausted $key) { continue }
+        $entry = $script:CoverRetry[$key]
+        if (-not $entry) { continue }
+        try {
+            if ((Get-Date) -ge [datetime]$entry.nextAt) { return $true }
+        } catch {}
+    }
+    return $false
+}
+
+function Test-CoverRetryPending {
+    Ensure-CoverRetryState
+    foreach ($key in @($script:CoverRetry.Keys)) {
+        if (Test-CoverRetryExhausted $key) { continue }
+        if ($script:CoverRetry[$key]) { return $true }
+    }
+    return $false
+}
+
 function Test-GameCoverUsable {
     param($Game)
     if (Test-GameCoverReady $Game) { return $true }
@@ -739,6 +821,7 @@ function Fill-MissingCovers {
     $pending = New-Object System.Collections.Generic.List[object]
     if (-not $script:CoverQuickTried) { $script:CoverQuickTried = @{} }
     if (-not $script:CoverMissCache) { $script:CoverMissCache = @{} }
+    Ensure-CoverRetryState
 
     if (-not $script:CoverFlagsSynced) {
         foreach ($game in @($script:Store.games)) {
@@ -752,7 +835,10 @@ function Fill-MissingCovers {
         if (-not (Test-GameNeedsCoverSearch $game)) { $skipped++; continue }
         $missKey = Get-CoverMissKey $game
         if ($Quick -and $script:CoverQuickTried.ContainsKey($missKey)) { $skipped++; continue }
-        if (Test-CoverMissCached $missKey) { $skipped++; continue }
+        # Timeouts wait on a short backoff. They are not 12h misses and not coverSkip.
+        if (Test-CoverRetryWaiting $missKey) { $skipped++; continue }
+        if (Test-CoverRetryExhausted $missKey) { $skipped++; continue }
+        if ((-not $Quick) -and (Test-CoverMissCached $missKey)) { $skipped++; continue }
         [void]$pending.Add($game)
     }
     $remaining = $pending.Count
@@ -777,6 +863,7 @@ function Fill-MissingCovers {
                 if ($cached -and $cached.StartsWith('/covers/')) {
                     $game.cover = $cached
                     Mark-GameHasCover $game
+                    Clear-CoverRetry $missKey
                     $applied = $true
                     $filled++
                     $dirty = $true
@@ -798,6 +885,7 @@ function Fill-MissingCovers {
                 try {
                     Set-RemoteCover $game $steamUrl $appId -SkipLookup
                     Mark-GameHasCover $game
+                    Clear-CoverRetry $missKey
                     $applied = $true
                     $filled++
                     $dirty = $true
@@ -814,6 +902,7 @@ function Fill-MissingCovers {
                     if ($alias.appId) { $aliasApp = [string]$alias.appId }
                     Set-RemoteCover $game ([string]$alias.image) $aliasApp -SkipLookup
                     Mark-GameHasCover $game
+                    Clear-CoverRetry $missKey
                     $applied = $true
                     $filled++
                     $dirty = $true
@@ -843,10 +932,12 @@ function Fill-MissingCovers {
         $chosen = Pick-CoverSearchHit ([string]$game.name) $hits
         if (-not $chosen) {
             if ($script:CoverSearchYielded) { break }
-            # Timeouts stay retryable. Only a completed empty lookup marks coverSkip.
-            Set-CoverMissCached $missKey
-            if (-not $Quick -and -not $lookupFailed) {
+            # Timeouts stay retryable with a capped backoff. Only a completed empty full lookup marks coverSkip.
+            if ($lookupFailed -or $Quick) {
+                if (-not $Quick) { Register-CoverRetry $missKey }
+            } else {
                 Mark-GameCoverSkipped $game
+                Clear-CoverRetry $missKey
                 $dirty = $true
             }
             $skipped++
@@ -857,21 +948,25 @@ function Fill-MissingCovers {
             if ($chosen.appId) { $chosenApp = [string]$chosen.appId }
             Set-RemoteCover $game ([string]$chosen.image) $chosenApp -SkipLookup
             Mark-GameHasCover $game
+            Clear-CoverRetry $missKey
             $filled++
             $dirty = $true
         } catch {
-            Set-CoverMissCached $missKey
+            Register-CoverRetry $missKey
             $skipped++
         }
     }
     $untried = 0
     $unresolved = 0
+    $waiting = 0
     foreach ($game in @($script:Store.games)) {
         $needsSearch = Test-GameNeedsCoverSearch $game
         if (-not (Get-GameCoverFlag $game 'hasCover')) { $unresolved++ }
         if (-not $needsSearch) { continue }
         $missKey = Get-CoverMissKey $game
-        if (Test-CoverMissCached $missKey) { continue }
+        if (Test-CoverRetryExhausted $missKey) { continue }
+        if (Test-CoverRetryWaiting $missKey) { $waiting++; continue }
+        if ((-not $Quick) -and (Test-CoverMissCached $missKey)) { continue }
         if ($Quick) {
             if (-not $script:CoverQuickTried.ContainsKey($missKey)) { $untried++ }
         } else {
@@ -884,5 +979,5 @@ function Fill-MissingCovers {
         $script:CoverImageOkCache = @{}
         Save-Store -SkipStats
     }
-    [ordered]@{ filled = $filled; skipped = $skipped; remaining = $remaining; unresolved = $unresolved; considered = $considered }
+    [ordered]@{ filled = $filled; skipped = $skipped; remaining = $remaining; waiting = $waiting; unresolved = $unresolved; considered = $considered }
 }
