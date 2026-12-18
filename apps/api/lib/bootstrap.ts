@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "./db";
+import { ensureOnlineSchema } from "./ensure-schema";
 import { preferences, privacySettings, profiles, syncState } from "./schema";
 import { slugifyUsername } from "./http";
 
@@ -19,6 +20,7 @@ export async function ensureUserDefaults(
   if (pending) return pending;
 
   const work = (async () => {
+    await ensureOnlineSchema();
     const existing = await db.query.profiles.findFirst({
       where: eq(profiles.userId, userId),
     });

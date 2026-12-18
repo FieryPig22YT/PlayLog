@@ -89,6 +89,24 @@ export async function PUT(request: Request) {
 
   const state = await loadSync(session.user.id);
   const currentRevision = state?.libraryRevision ?? "0";
+  const contentHash = hashLibrarySnapshot(snapshot);
+  // Same snapshot already stored: the client lost its revision, so adopt the cloud revision.
+  if (
+    !parsed.force &&
+    parsed.baseRevision !== currentRevision &&
+    state?.contentHash &&
+    state.contentHash === contentHash
+  ) {
+    return json(
+      {
+        ok: true,
+        unchanged: true,
+        sync: syncMetaFromState(state),
+      },
+      {},
+      request,
+    );
+  }
   if (!parsed.force && parsed.baseRevision !== currentRevision) {
     return json(
       {
@@ -114,7 +132,6 @@ export async function PUT(request: Request) {
     );
   }
 
-  const contentHash = hashLibrarySnapshot(snapshot);
   const revision = nextRevision(currentRevision);
   const deviceLabel =
     parsed.deviceLabel === undefined

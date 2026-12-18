@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.36</span>
+        <span id="app-version" class="app-version">1.4.37</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -139,16 +139,21 @@
     <p class="muted" id="ask-body"></p>
     <div class="actions">
       <button type="button" class="primary" id="ask-ok">OK</button>
+      <button type="button" class="ghost" id="ask-alt" hidden>Decline</button>
       <button type="button" class="ghost" id="ask-cancel">Cancel</button>
     </div>
   </div>
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.36</h2>
+  <h2 id="changes-version">1.4.37</h2>
   <ul id="changes-notes">
-    <li>If Playlog fails to start, it restarts itself once, then asks whether to restart again</li>
-    <li>Playlog stays a desktop app and no longer opens in Edge or a browser</li>
+    <li>Source SDK and other Steam tools no longer show launcher hours from another game</li>
+    <li>Default profile pictures show again</li>
+    <li>Incoming friend requests open a popup</li>
+    <li>Library sync pulls the cloud copy or asks before overwriting it</li>
+    <li>Friends and pending requests refresh when they change</li>
+    <li>Privacy, terms, licenses, data handling, and account deletion are in Settings</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

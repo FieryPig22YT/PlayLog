@@ -72,6 +72,7 @@ const ui = {
     libraryAutosyncStatus: "",
     libraryAutosyncError: "",
     libraryPushRevision: null,
+    libraryRevisionReady: false,
     libraryRestorePending: false,
     libraryRestoreInFlight: false
   },
@@ -427,29 +428,43 @@ async function onlineApi(path, opts = {}) {
     const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
     if (opts.body !== undefined && !isForm && !opts.rawBody) headers["Content-Type"] = "application/json";
     if (ui.online.token) headers.Authorization = "Bearer " + ui.online.token;
-    const res = await fetch(ONLINE_API + path, {
-      method: opts.method || "GET",
-      headers,
-      signal: opts.signal,
-      body: opts.body === undefined
-        ? undefined
-        : isForm || opts.rawBody
-          ? opts.body
-          : JSON.stringify(opts.body)
-    });
-    const text = await res.text();
-    let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
-    if (!res.ok) {
-      if (res.status === 401 && ui.online.token && !opts.keepSession) {
-        clearOnlineSession();
+    const timeoutMs = opts.timeoutMs == null ? 25000 : Number(opts.timeoutMs);
+    const ctrl = !opts.signal && typeof AbortController !== "undefined" && timeoutMs > 0
+      ? new AbortController()
+      : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs) : 0;
+    try {
+      const res = await fetch(ONLINE_API + path, {
+        method: opts.method || "GET",
+        headers,
+        signal: opts.signal || (ctrl && ctrl.signal),
+        body: opts.body === undefined
+          ? undefined
+          : isForm || opts.rawBody
+            ? opts.body
+            : JSON.stringify(opts.body)
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
+      if (!res.ok) {
+        if (res.status === 401 && ui.online.token && !opts.keepSession) {
+          clearOnlineSession();
+        }
+        const err = new Error((data && (data.error || data.message)) || res.statusText);
+        err.status = res.status;
+        err.data = data;
+        throw err;
       }
-      const err = new Error((data && (data.error || data.message)) || res.statusText);
-      err.status = res.status;
-      err.data = data;
-      throw err;
+      return data;
+    } catch (error) {
+      if (ctrl && error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
+        throw new Error("Online took too long to respond");
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return data;
   } finally {
     if (!quiet) hideBusy();
   }
@@ -490,6 +505,7 @@ function clearOnlineSession() {
   ui.online.libraryAutosyncStatus = "";
   ui.online.libraryAutosyncError = "";
   ui.online.libraryPushRevision = null;
+  ui.online.libraryRevisionReady = false;
   onlineOfFriendsAt = 0;
   if (onlineFetchAbort) {
     try { onlineFetchAbort.abort(); } catch (_) {}
@@ -505,17 +521,23 @@ function onlineSignedIn() {
 }
 
 const DEFAULT_ONLINE_AVATAR = "/avatar-default.svg";
+const DEFAULT_ONLINE_AVATAR_FALLBACK = "data:image/svg+xml," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="32" fill="#17190F"/><circle cx="64" cy="48" r="22" fill="#DFF25A"/><path d="M28 108c4-24 18-36 36-36s32 12 36 36" fill="#DFF25A"/></svg>'
+);
 
 function onlineAvatarUrl(user) {
-  const url = user && user.avatarUrl;
-  return url || DEFAULT_ONLINE_AVATAR;
+  const url = user && user.avatarUrl ? String(user.avatarUrl).trim() : "";
+  if (!url || url === DEFAULT_ONLINE_AVATAR || url.indexOf("avatar-default.svg") >= 0) {
+    return DEFAULT_ONLINE_AVATAR;
+  }
+  return url;
 }
 
 function onlineAvatar(user, size) {
   const name = (user && (user.displayName || user.username || user.name)) || "Player";
   const url = onlineAvatarUrl(user);
   const sizeClass = size === "lg" ? " lg" : size === "md" ? " md" : size === "tiny" ? " tiny" : "";
-  return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
+  return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR_FALLBACK}'" /></div>`;
 }
 
 function writeOnlineCacheNow() {
@@ -1090,7 +1112,11 @@ async function refreshOnline(force, opts) {
     syncLiveActivity(!!force);
     ensureLibraryAutosyncLoop();
     await maybeRestoreCloudLibrary();
+    if (ui.online.sync || snapshotLibraryPushRevision() || ui.online.libraryPushRevision) {
+      ui.online.libraryRevisionReady = true;
+    }
     if (tab === "account" || force) scheduleLibraryAutosync("online-ready");
+    noteIncomingFriendRequests();
     if (tab === "ranks" || (ui.view === "online" && ui.onlineTab === "ranks")) {
       await maybeAlignRankPlaytime();
     }
@@ -1237,6 +1263,7 @@ function cloudGameIdentityKeys(game) {
     const base = String(exeName || "").replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "").toLowerCase();
     if (!base) return;
     if (/^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)/.test(base)) return;
+    if (/^(hl2|hl2_linux|srcds)$/.test(base)) return;
     add("exename:" + base);
   });
   const nameKey = cloudGameNameKey(game && game.name);
@@ -1581,6 +1608,10 @@ async function runLibraryAutosync(reason) {
   if (ui.online.libraryAutosyncPaused) return null;
   if (ui.online.libraryAutosyncConflict) return null;
   if (ui.online.libraryRestorePending) return null;
+  if (!(await ensureLibraryRevisionReady())) {
+    scheduleLibraryAutosync("retry");
+    return null;
+  }
   if (ui.online.libraryAutosyncInFlight || ui.onlineBusy) {
     scheduleLibraryAutosync("retry");
     return null;
@@ -1609,10 +1640,10 @@ async function runLibraryAutosync(reason) {
     if (error && error.conflict) {
       ui.online.libraryAutosyncConflict = true;
       ui.online.libraryAutosyncStatus = "conflict";
-      ui.online.libraryAutosyncError = "Cloud changed on another device — pull or force push";
+      ui.online.libraryAutosyncError = "Cloud changed on another device — pull or keep this PC";
       if (!ui.online.libraryConflictToasted) {
         ui.online.libraryConflictToasted = true;
-        toast("Cloud library conflict — open Online to pull or force push");
+        promptLibraryConflict(error);
       }
     } else {
       ui.online.libraryAutosyncStatus = "error";
@@ -1722,6 +1753,28 @@ async function maybeRestoreCloudLibrary() {
   }
 }
 
+async function ensureLibraryRevisionReady() {
+  if (!libraryAutosyncEnabled()) return false;
+  const localRev = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision || "");
+  if (localRev) {
+    ui.online.libraryPushRevision = String(localRev);
+    ui.online.libraryRevisionReady = true;
+    return true;
+  }
+  if (!ui.online.sync) {
+    try {
+      const data = await onlineApi("/api/me/library?meta=1", { quiet: true, timeoutMs: 20000 });
+      if (data && data.sync) ui.online.sync = data.sync;
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!ui.online.sync) return false;
+  await maybeRestoreCloudLibrary();
+  ui.online.libraryRevisionReady = true;
+  return true;
+}
+
 function libraryBaseRevision() {
   if (ui.online.libraryPushRevision != null && ui.online.libraryPushRevision !== "") {
     return String(ui.online.libraryPushRevision);
@@ -1733,6 +1786,60 @@ function libraryBaseRevision() {
   return "0";
 }
 
+function askLibraryConflict(revision) {
+  return askDialog({
+    title: "Cloud library changed",
+    body: "The Online library changed (rev " + (revision || "?") + "). Pull the cloud copy onto this PC, or keep this PC and overwrite the cloud.",
+    confirmLabel: "Pull cloud",
+    altLabel: "Keep this PC",
+    cancelLabel: "Later"
+  });
+}
+
+async function promptLibraryConflict(error) {
+  const revision = error && error.data && error.data.sync && error.data.sync.libraryRevision;
+  const choice = await askLibraryConflict(revision);
+  if (choice === true) {
+    try {
+      await pullLibraryOnline();
+      toast("Pulled the cloud library");
+    } catch (pullError) {
+      toast((pullError && pullError.message) || "Library pull failed");
+    }
+    return;
+  }
+  if (choice === "alt") {
+    try {
+      const data = await pushLibraryOnline(true);
+      toast("Kept this PC (rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
+    } catch (pushError) {
+      toast((pushError && pushError.message) || "Force push failed");
+    }
+  }
+}
+
+async function resolveLibraryRevisionConflict(error, opts) {
+  const sync = error && error.data && error.data.sync;
+  const serverRev = sync && sync.libraryRevision != null ? String(sync.libraryRevision) : "";
+  const stored = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision ? String(ui.online.libraryPushRevision) : "");
+  if (sync) ui.online.sync = sync;
+  const missingRevision = !stored || stored === "0";
+  if (missingRevision && serverRev && serverRev !== "0") {
+    await maybeRestoreCloudLibrary();
+    const adopted = libraryBaseRevision();
+    if (adopted && adopted !== "0") {
+      return pushLibraryOnline(false, Object.assign({}, opts || {}, { noResolve: true }));
+    }
+    return null;
+  }
+  const localFp = cloudLibraryFingerprint(ui.snap);
+  if (ui.online.librarySyncedFp && localFp && localFp === ui.online.librarySyncedFp) {
+    await pullLibraryOnline();
+    return { ok: true, sync: ui.online.sync, resolved: "pull" };
+  }
+  return null;
+}
+
 async function pushLibraryOnline(force, opts) {
   const quiet = !!(opts && opts.quiet);
   const library = await buildLibraryCloudPayload();
@@ -1740,6 +1847,7 @@ async function pushLibraryOnline(force, opts) {
   try {
     const data = await onlineApi("/api/me/library", {
       method: "PUT",
+      timeoutMs: 60000,
       body: {
         baseRevision,
         force: !!force,
@@ -1756,17 +1864,21 @@ async function pushLibraryOnline(force, opts) {
     return data;
   } catch (error) {
     if (error && error.status === 409 && error.data) {
-      // Keep display meta from the server, but do not advance libraryPushRevision —
-      // otherwise the next non-force PUT would silently overwrite after a conflict.
+      // Keep display meta from the server, but do not advance libraryPushRevision
+      // until a pull, an unchanged snapshot, or an explicit keep-this-PC push.
       if (error.data.sync) ui.online.sync = error.data.sync;
       error.conflict = true;
+      if (!force && !(opts && opts.noResolve)) {
+        const resolved = await resolveLibraryRevisionConflict(error, opts);
+        if (resolved) return resolved;
+      }
     }
     throw error;
   }
 }
 
 async function pullLibraryOnline() {
-  const data = await onlineApi("/api/me/library");
+  const data = await onlineApi("/api/me/library", { timeoutMs: 60000 });
   if (data && data.sync) ui.online.sync = data.sync;
   const library = data && data.library;
   if (!library || !arr(library.games).length) {
@@ -1780,7 +1892,7 @@ async function pullLibraryOnline() {
   };
   ui.online.libraryAutosyncPaused = true;
   try {
-    const snap = await api("/api/restore", { method: "POST", body });
+    const snap = await api("/api/restore", { method: "POST", body, timeoutMs: 60000 });
     apply(snap, true);
     ui.online.lastSyncAt = new Date().toISOString();
     markLibrarySyncedLocally(data.sync);
@@ -1994,7 +2106,14 @@ async function refresh() {
   try {
     const headers = {};
     if (snapshotEtag) headers["If-None-Match"] = snapshotEtag;
-    const res = await fetch("/api/snapshot", { headers });
+    const snapCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const snapTimer = snapCtrl ? setTimeout(() => { try { snapCtrl.abort(); } catch (_) {} }, 30000) : 0;
+    let res;
+    try {
+      res = await fetch("/api/snapshot", { headers, signal: snapCtrl ? snapCtrl.signal : undefined });
+    } finally {
+      if (snapTimer) clearTimeout(snapTimer);
+    }
     if (res.status === 304) {
       ui.offline = false;
       setBanner("");
@@ -2013,11 +2132,17 @@ async function refresh() {
     apply(snap);
     setBanner("");
     markBootReady();
-  } catch (_) {
+  } catch (error) {
+    const timedOut = error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")));
     if (!ui.snap) {
-      setBanner("Playlog stopped responding. Keep the Playlog window open.");
+      setBanner(timedOut
+        ? "Playlog took too long to load. Retrying…"
+        : "Playlog stopped responding. Keep the Playlog window open.");
       clearTimeout(snapshotRetryTimer);
-      snapshotRetryTimer = setTimeout(refresh, 400);
+      snapshotRetryTimer = setTimeout(refresh, timedOut ? 800 : 400);
+    } else if (timedOut) {
+      clearTimeout(snapshotRetryTimer);
+      snapshotRetryTimer = setTimeout(refresh, 800);
     }
   } finally {
     snapshotInFlight = false;
@@ -2073,9 +2198,11 @@ function toast(message) {
 function closeAskDialog(result) {
   const layer = document.getElementById("ask");
   if (layer) layer.hidden = true;
+  const alt = document.getElementById("ask-alt");
+  if (alt) alt.hidden = true;
   const pending = askDialogState;
   askDialogState = null;
-  if (pending) pending(!!result);
+  if (pending) pending(result);
 }
 
 function askDialog(opts) {
@@ -2088,6 +2215,7 @@ function askDialog(opts) {
     const body = document.getElementById("ask-body");
     const ok = document.getElementById("ask-ok");
     const cancel = document.getElementById("ask-cancel");
+    const alt = document.getElementById("ask-alt");
     if (!layer || !title || !body || !ok || !cancel) {
       askDialogState = null;
       resolve(false);
@@ -2098,6 +2226,10 @@ function askDialog(opts) {
     ok.textContent = options.confirmLabel || "OK";
     cancel.textContent = options.cancelLabel || "Cancel";
     cancel.hidden = options.cancel === false;
+    if (alt) {
+      alt.hidden = !options.altLabel;
+      alt.textContent = options.altLabel || "";
+    }
     layer.hidden = false;
     ok.focus();
   });
@@ -2111,7 +2243,7 @@ function askConfirm(body, opts) {
     confirmLabel: options.confirmLabel || "Continue",
     cancelLabel: options.cancelLabel || "Cancel",
     cancel: true
-  });
+  }).then((result) => result === true);
 }
 function setBanner(text) {
   const el = document.getElementById("banner");
@@ -2413,6 +2545,8 @@ function viewKey(viewName) {
     const friendsFp = arr(o.friends).map((item) => [
       item.id || "",
       item.user && item.user.username || "",
+      item.user && item.user.displayName || "",
+      item.user && item.user.avatarUrl || "",
       item.live && item.live.gameKey || "",
       item.live && item.live.status || "",
       item.live && item.live.detail || "",
@@ -2441,10 +2575,16 @@ function viewKey(viewName) {
       ui.snap && ui.snap.discord && ui.snap.discord.userId || "",
       o.friends.length,
       o.friendsLoaded ? 1 : 0,
-      arr(o.steamKnown).map((user) => user.username || "").join(","),
+      arr(o.steamKnown).map((user) => [user.username || "", user.displayName || "", user.avatarUrl || ""].join("~")).join(","),
       friendsFp,
-      o.pending.length,
-      o.ofFriends.length,
+      arr(o.pending).map((item) => [
+        item.id || "",
+        item.direction || "",
+        item.user && item.user.username || "",
+        item.user && item.user.displayName || "",
+        item.user && item.user.avatarUrl || ""
+      ].join("~")).join(","),
+      arr(o.ofFriends).map((user) => [user.username || "", user.displayName || "", user.avatarUrl || ""].join("~")).join(","),
       o.leaderboard.length,
       Object.keys(o.leaderboards || {}).join(","),
       o.feed.length,
@@ -2843,6 +2983,17 @@ function settingsHtml() {
       <p>Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC.</p>
       <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? "Open online account" : "Sign in online"}</button>
     </section>
+    <section class="panel">
+      <h2>Legal</h2>
+      <p>Privacy, terms, licenses, and data handling for the desktop app and Playlog Online.</p>
+      <div class="actions">
+        <a class="texty" href="/legal/privacy">Privacy</a>
+        <a class="texty" href="/legal/terms">Terms</a>
+        <a class="texty" href="/legal/licenses">Licenses</a>
+        <a class="texty" href="/legal/data">Data handling</a>
+        <a class="texty" href="/legal/deletion">Account deletion</a>
+      </div>
+    </section>
   </div>`;
 }
 
@@ -2865,6 +3016,7 @@ function onlineAuthHtml() {
         <button type="button" class="primary" data-act="online-signup" ${ui.onlineBusy ? "disabled" : ""}>Create account</button>
         <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-in">Have an account?</button>
       </div>
+      <p class="meta">Creating an account means you agree to the <a href="/legal/terms">terms</a> and <a href="/legal/privacy">privacy policy</a>.</p>
     </div>`;
   }
   return `<div class="online-auth panel">
@@ -2937,6 +3089,8 @@ function onlineAccountHtml() {
         <button type="button" class="primary" data-act="online-save-profile" ${ui.onlineBusy ? "disabled" : ""}>Save profile</button>
         <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>Refresh</button>
         <button type="button" class="ghost" data-act="online-signout">Sign out</button>
+        <button type="button" class="ghost" data-act="online-export">Download my Online data</button>
+        <button type="button" class="danger" data-act="online-delete-account">Delete account</button>
       </div>
       <button type="button" class="switch${ui.online.autoSignIn !== false ? " on" : ""}" data-act="online-autosignin" aria-pressed="${ui.online.autoSignIn !== false ? "true" : "false"}"><span>Auto sign-in when opening Playlog</span></button>
       <p class="meta">When this is off, Playlog asks you to sign in again the next time the app opens. This session stays signed in.</p>
@@ -4250,6 +4404,38 @@ async function onClick(event) {
     toast("Signed out");
     return;
   }
+  if (act === "online-export") {
+    try {
+      const data = await onlineApi("/api/me/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "playlog-online-data.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      toast("Online data downloaded");
+    } catch (error) {
+      toast(error.message || "Could not download Online data");
+    }
+    return;
+  }
+  if (act === "online-delete-account") {
+    const ok = await askConfirm("This deletes the Online account, profile, friends, synced library, and playtime on Playlog Online. Local library files on this PC stay until you clear them.", {
+      title: "Delete account",
+      confirmLabel: "Delete account"
+    });
+    if (!ok) return;
+    try {
+      await onlineApi("/api/me/account", { method: "DELETE" });
+      clearOnlineSession();
+      render(true);
+      toast("Account deleted");
+    } catch (error) {
+      toast(error.message || "Could not delete account");
+    }
+    return;
+  }
   if (act === "online-refresh") {
     const had = !!ui.online.user;
     await refreshOnline(true, { soft: had, tab: ui.onlineTab });
@@ -4426,24 +4612,7 @@ async function onClick(event) {
       toast("Pushed library (" + count + " games, rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
     } catch (error) {
       if (error && error.conflict) {
-        const force = await askConfirm(
-          "Cloud library changed on another device (rev " +
-          ((error.data && error.data.sync && error.data.sync.libraryRevision) || "?") +
-          "). Force push this PC and overwrite the cloud copy?",
-          { title: "Cloud library changed", confirmLabel: "Force push" }
-        );
-        if (force) {
-          try {
-            const data = await pushLibraryOnline(true);
-            toast("Force-pushed library (rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
-          } catch (forced) {
-            ui.onlineError = forced.message || "Force push failed";
-            toast(ui.onlineError);
-          }
-        } else {
-          ui.onlineError = "Push cancelled — pull first or force overwrite";
-          toast(ui.onlineError);
-        }
+        await promptLibraryConflict(error);
       } else {
         ui.onlineError = error.message || "Library push failed";
         toast(ui.onlineError);
@@ -5046,6 +5215,7 @@ async function addManual() {
 
 document.body.addEventListener("click", (event) => { onClick(event); });
 document.getElementById("ask-ok").addEventListener("click", () => closeAskDialog(true));
+document.getElementById("ask-alt").addEventListener("click", () => closeAskDialog("alt"));
 document.getElementById("ask-cancel").addEventListener("click", () => closeAskDialog(false));
 document.getElementById("ask").addEventListener("click", (event) => {
   if (event.target && event.target.id === "ask") closeAskDialog(false);
@@ -5342,13 +5512,82 @@ setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(tickLiveClocks, 1000);
 setInterval(function () { checkUpdate(false, { quiet: true }); }, 15000);
-setInterval(function () {
-  if (ui.view !== "online" || ui.onlineTab !== "friends" || !ui.online.token || document.hidden) return;
+const seenFriendRequestIds = Object.create(null);
+let friendRequestPromptOpen = false;
+
+function incomingFriendRequests() {
+  return arr(ui.online.pending).filter((item) => item && item.direction === "incoming" && item.id);
+}
+
+async function respondToFriendRequest(item, accept) {
+  if (!item || !item.id) return;
+  const id = String(item.id);
+  seenFriendRequestIds[id] = true;
+  if (accept) {
+    ui.online.pending = arr(ui.online.pending).filter((row) => String(row.id) !== id);
+    ui.online.friends = arr(ui.online.friends).concat([{
+      id: item.id,
+      status: "accepted",
+      direction: item.direction,
+      user: item.user,
+      live: null,
+      playtime: null
+    }]);
+  } else {
+    ui.online.pending = arr(ui.online.pending).filter((row) => String(row.id) !== id);
+  }
+  cacheOnlineState();
+  paintOnlineIfVisible(true);
+  try {
+    await onlineApi("/api/friends/" + encodeURIComponent(id) + (accept ? "/accept" : "/remove"), {
+      method: "POST",
+      body: {}
+    });
+    toast(accept ? "Friend added" : "Friend request declined");
+    refreshOnline(true, { soft: true, background: true, tab: "friends" });
+  } catch (error) {
+    toast((error && error.message) || "Could not update friendship");
+    refreshOnline(true, { soft: true, background: true, tab: "friends" });
+  }
+}
+
+async function noteIncomingFriendRequests() {
+  if (!ui.online.token || friendRequestPromptOpen || askDialogState) return;
+  const next = incomingFriendRequests().find((item) => !seenFriendRequestIds[String(item.id)]);
+  if (!next) return;
+  friendRequestPromptOpen = true;
+  const who = (next.user && (next.user.displayName || next.user.username)) || "Someone";
+  const handle = next.user && next.user.username ? " (@" + next.user.username + ")" : "";
+  try {
+    const choice = await askDialog({
+      title: "Friend request",
+      body: who + handle + " sent you a friend request.",
+      confirmLabel: "Accept",
+      altLabel: "Decline",
+      cancelLabel: "Later"
+    });
+    if (choice === true) await respondToFriendRequest(next, true);
+    else if (choice === "alt") await respondToFriendRequest(next, false);
+    else seenFriendRequestIds[String(next.id)] = true;
+  } finally {
+    friendRequestPromptOpen = false;
+    if (incomingFriendRequests().some((item) => !seenFriendRequestIds[String(item.id)])) {
+      setTimeout(noteIncomingFriendRequests, 0);
+    }
+  }
+}
+
+async function pollOnlineSocial() {
+  if (!ui.online.token || document.hidden || ui.exiting) return;
   if (onlineFetchInFlight || ui.onlineBusy) return;
-  onlineApi("/api/online/bundle?parts=friends&fast=1", { quiet: true }).then((data) => {
+  try {
+    const data = await onlineApi("/api/online/bundle?parts=friends,live&fast=1", { quiet: true });
     if (!data) return;
     data.fastFriends = true;
     applyOnlineBundle(data);
-    paintOnlineIfVisible(false);
-  }).catch(() => {});
-}, ONLINE_FRIENDS_LIVE_MS);
+    noteIncomingFriendRequests();
+    if (ui.view === "online") paintOnlineIfVisible(false);
+  } catch (_) {}
+}
+
+setInterval(pollOnlineSocial, ONLINE_FRIENDS_LIVE_MS);

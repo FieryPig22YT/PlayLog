@@ -1,7 +1,11 @@
 {
-  "version": "1.4.36",
+  "version": "1.4.37",
   "notes": [
-    "If Playlog fails to start, it restarts itself once, then asks whether to restart again",
-    "Playlog stays a desktop app and no longer opens in Edge or a browser"
+    "Source SDK and other Steam tools no longer show launcher hours from another game",
+    "Default profile pictures show again",
+    "Incoming friend requests open a popup",
+    "Library sync pulls the cloud copy or asks before overwriting it",
+    "Friends and pending requests refresh when they change",
+    "Privacy, terms, licenses, data handling, and account deletion are in Settings"
   ]
 }

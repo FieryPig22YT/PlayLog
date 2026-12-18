@@ -39,6 +39,7 @@ jobs:
             'Start-Playlog.vbs',
             'version.json',
             'README.md',
+            'LICENSE',
             'Microsoft.Web.WebView2.Core.dll',
             'Microsoft.Web.WebView2.WinForms.dll',
             'WebView2Loader.dll'
@@ -50,6 +51,7 @@ jobs:
           }
           Copy-Item -LiteralPath (Join-Path $PWD 'src') -Destination (Join-Path $stage 'src') -Recurse -Force
           Copy-Item -LiteralPath (Join-Path $PWD 'web') -Destination (Join-Path $stage 'web') -Recurse -Force
+          Copy-Item -LiteralPath (Join-Path $PWD 'legal') -Destination (Join-Path $stage 'legal') -Recurse -Force
           $zip = Join-Path $PWD 'Playlog-windows.zip'
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force

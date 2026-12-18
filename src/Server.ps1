@@ -316,6 +316,94 @@ function Send-Snapshot {
     Send-Bytes $Stream $Status 'application/json; charset=utf-8' $script:SnapshotBytes 'no-cache' "ETag: $etag`r`n"
 }
 
+function Convert-LegalMarkdown {
+    param([string]$Markdown)
+    $html = New-Object System.Text.StringBuilder
+    $list = $false
+    foreach ($raw in @($Markdown -split "`n")) {
+        $line = $raw.TrimEnd()
+        if (-not $line.Trim()) {
+            if ($list) { [void]$html.AppendLine('</ul>'); $list = $false }
+            continue
+        }
+        $encoded = [System.Net.WebUtility]::HtmlEncode($line)
+        if ($line.StartsWith('# ')) {
+            if ($list) { [void]$html.AppendLine('</ul>'); $list = $false }
+            [void]$html.AppendLine('<h1>' + [System.Net.WebUtility]::HtmlEncode($line.Substring(2)) + '</h1>')
+            continue
+        }
+        if ($line.StartsWith('## ')) {
+            if ($list) { [void]$html.AppendLine('</ul>'); $list = $false }
+            [void]$html.AppendLine('<h2>' + [System.Net.WebUtility]::HtmlEncode($line.Substring(3)) + '</h2>')
+            continue
+        }
+        if ($line.StartsWith('- ')) {
+            if (-not $list) { [void]$html.AppendLine('<ul>'); $list = $true }
+            [void]$html.AppendLine('<li>' + [System.Net.WebUtility]::HtmlEncode($line.Substring(2)) + '</li>')
+            continue
+        }
+        if ($list) { [void]$html.AppendLine('</ul>'); $list = $false }
+        [void]$html.AppendLine('<p>' + $encoded + '</p>')
+    }
+    if ($list) { [void]$html.AppendLine('</ul>') }
+    return $html.ToString()
+}
+
+function Send-LegalPage {
+    param($Stream, [string]$Path)
+    $name = 'privacy'
+    if ($Path -match '^/legal/([a-z-]+)') { $name = $Matches[1] }
+    $allowed = @{
+        privacy = 'privacy.md'
+        terms = 'terms.md'
+        licenses = 'licenses.md'
+        data = 'data.md'
+        deletion = 'deletion.md'
+        gaps = 'remaining-gaps.md'
+    }
+    if (-not $allowed.ContainsKey($name)) {
+        Send-Json $Stream 404 @{ error = 'Not found' }
+        return
+    }
+    $file = Join-Path (Join-Path $script:Root 'legal') $allowed[$name]
+    if (-not (Test-Path -LiteralPath $file)) {
+        Send-Json $Stream 404 @{ error = 'Not found' }
+        return
+    }
+    $markdown = Get-Content -LiteralPath $file -Raw -Encoding UTF8
+    $body = Convert-LegalMarkdown $markdown
+    $page = @"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Playlog</title>
+<style>
+body { margin: 0; background: #0b0f14; color: #e8eef5; font: 16px/1.5 Segoe UI, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+a { color: #8fd3ff; }
+nav { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+</style>
+</head>
+<body>
+<main>
+<nav>
+<a href="/">Back to Playlog</a>
+<a href="/legal/privacy">Privacy</a>
+<a href="/legal/terms">Terms</a>
+<a href="/legal/licenses">Licenses</a>
+<a href="/legal/data">Data handling</a>
+<a href="/legal/deletion">Account deletion</a>
+</nav>
+$body
+</main>
+</body>
+</html>
+"@
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($page)
+    Send-Bytes $Stream 200 'text/html; charset=utf-8' $bytes 'no-cache'
+}
+
 function Send-File {
     param($Stream, [string]$Path, [string]$ContentType, [string]$CacheControl = 'no-cache')
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -385,7 +473,11 @@ function Invoke-Route {
         Send-File $Stream (Join-Path (Join-Path $script:Root 'web') 'index.html') 'text/html; charset=utf-8'
         return
     }
-    if ($path -eq '/app.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png') {
+    if ($path -eq '/legal' -or $path.StartsWith('/legal/')) {
+        Send-LegalPage $Stream $path
+        return
+    }
+    if ($path -eq '/app.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png' -or $path -eq '/avatar-default.svg') {
         $file = Join-Path (Join-Path $script:Root 'web') ($path.TrimStart('/'))
         Send-File $Stream $file (Get-ContentType $file)
         return

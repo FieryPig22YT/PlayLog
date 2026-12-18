@@ -14,7 +14,19 @@ export default function Home() {
           Auth: <code>/api/auth/*</code> (Better Auth)
         </li>
         <li>
-          Docs live in the Project store: <code>docs/playlog-online-backend.md</code>
+          <a href="/privacy">Privacy</a>
+        </li>
+        <li>
+          <a href="/terms">Terms</a>
+        </li>
+        <li>
+          <a href="/licenses">Licenses</a>
+        </li>
+        <li>
+          <a href="/data">Data handling</a>
+        </li>
+        <li>
+          <a href="/account-deletion">Account deletion</a>
         </li>
       </ul>
     </main>

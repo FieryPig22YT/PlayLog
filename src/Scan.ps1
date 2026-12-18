@@ -41,6 +41,13 @@ $script:ForceIncludeAppIds = @{
     '218' = $true   # Source SDK Base 2007
     '730' = $true   # Counter-Strike 2
 }
+# Steam records FiveM and some Source hosts as Source SDK playtime. Those minutes are not SDK play.
+$script:SteamToolPlaytimeAppIds = @{
+    '211' = $true
+    '215' = $true
+    '218' = $true
+    '243750' = $true
+}
 $script:UtilityExes = @{
     'crosshairx.exe' = $true
     'wallpaper32.exe' = $true
@@ -1759,7 +1766,8 @@ function New-GameFromCandidate {
     if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
     [void](Add-LibraryGame $game)
     # Seed launcher hours as the baseline as soon as the game enters the library.
-    if ([int]$candidate.playtimeMinutes -gt 0) {
+    # Source SDK tools keep Steam minutes that belong to FiveM or another host, so they start at zero.
+    if ([int]$candidate.playtimeMinutes -gt 0 -and -not (Test-SteamToolPlaytimeApp $game)) {
         $started = Get-Date
         if ($Item.lastPlayedUnix) {
             try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$Item.lastPlayedUnix).LocalDateTime } catch { $started = Get-Date }
