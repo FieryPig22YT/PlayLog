@@ -62,36 +62,23 @@ function Stop-PlaylogHostProcesses {
     }
 }
 
-function Reset-PlaylogWebViewProfile {
+function Clear-PlaylogWebViewLocks {
     param([string]$Root)
+    # Keep the profile folder so the signed-in session survives restart.
     foreach ($name in @('webview', 'webview-boot')) {
         $path = Join-Path $Root ('data\' + $name)
         if (-not (Test-Path -LiteralPath $path)) { continue }
-        $stamp = Get-Date -Format 'yyyyMMddHHmmss'
-        $moved = Join-Path $Root ('data\' + $name + '.bak-' + $stamp)
-        try {
-            Move-Item -LiteralPath $path -Destination $moved -Force -ErrorAction Stop
-            Write-PlaylogRestartLog ("Rotated WebView profile " + $name)
-        } catch {
-            foreach ($lockName in @('lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket')) {
-                foreach ($candidate in @(
-                    (Join-Path $path $lockName),
-                    (Join-Path $path ('EBWebView\' + $lockName))
-                )) {
-                    if (Test-Path -LiteralPath $candidate) {
-                        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
-                    }
+        foreach ($lockName in @('lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket')) {
+            foreach ($candidate in @(
+                (Join-Path $path $lockName),
+                (Join-Path $path ('EBWebView\' + $lockName))
+            )) {
+                if (Test-Path -LiteralPath $candidate) {
+                    Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
                 }
             }
-            Write-PlaylogRestartLog ("Could not rotate " + $name + "; cleared lock files")
         }
-        Get-ChildItem -LiteralPath (Join-Path $Root 'data') -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like ($name + '.bak-*') } |
-            Sort-Object Name -Descending |
-            Select-Object -Skip 1 |
-            ForEach-Object {
-                try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-            }
+        Write-PlaylogRestartLog ("Cleared WebView lock files for " + $name)
     }
 }
 
@@ -106,7 +93,7 @@ do {
 } while ((Get-Date) -lt $deadline)
 
 Start-Sleep -Milliseconds 400
-Reset-PlaylogWebViewProfile -Root $Dest
+Clear-PlaylogWebViewLocks -Root $Dest
 $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $server = Join-Path $Dest 'Start-Playlog.ps1'
 Start-Process -FilePath $shell -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$server`" -server" -WorkingDirectory $Dest -WindowStyle Hidden | Out-Null

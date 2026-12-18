@@ -1,7 +1,7 @@
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { activityEvents, playtimeAggregates, syncState } from "@/lib/schema";
+import { activityEvents, syncState } from "@/lib/schema";
 import { error, json, newId, options } from "@/lib/http";
 import {
   hashLibrarySnapshot,
@@ -10,6 +10,7 @@ import {
   sanitizeLibrarySnapshot,
   syncMetaFromState,
 } from "@/lib/library-sync";
+import { replaceUserPlaytime } from "@/lib/playtime-write";
 import { requireSession } from "@/lib/session";
 
 const putSchema = z.object({
@@ -20,63 +21,10 @@ const putSchema = z.object({
   library: z.unknown(),
 });
 
-const UPSERT_CHUNK = 120;
-
 async function loadSync(userId: string) {
   return db.query.syncState.findFirst({
     where: eq(syncState.userId, userId),
   });
-}
-
-async function upsertPlaytimeFromLibrary(
-  userId: string,
-  games: ReturnType<typeof playtimeFromLibrary>,
-) {
-  if (games.length === 0) return 0;
-
-  const existing = await db
-    .select({
-      id: playtimeAggregates.id,
-      gameKey: playtimeAggregates.gameKey,
-      sessionCount: playtimeAggregates.sessionCount,
-    })
-    .from(playtimeAggregates)
-    .where(eq(playtimeAggregates.userId, userId));
-  const priorByKey = new Map(existing.map((row) => [row.gameKey, row]));
-
-  const rows = games.map((game) => {
-    const prior = priorByKey.get(game.gameKey);
-    return {
-      id: prior?.id || newId("pt_"),
-      userId,
-      gameKey: game.gameKey,
-      gameName: game.gameName,
-      steamAppId: game.steamAppId,
-      totalSeconds: game.totalSeconds,
-      sessionCount: game.sessionCount || prior?.sessionCount || 0,
-      lastPlayedAt: game.lastPlayedAt ? new Date(game.lastPlayedAt) : null,
-    };
-  });
-
-  for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-    const chunk = rows.slice(i, i + UPSERT_CHUNK);
-    await db
-      .insert(playtimeAggregates)
-      .values(chunk)
-      .onConflictDoUpdate({
-        target: [playtimeAggregates.userId, playtimeAggregates.gameKey],
-        set: {
-          gameName: sql`excluded.game_name`,
-          steamAppId: sql`excluded.steam_app_id`,
-          totalSeconds: sql`excluded.total_seconds`,
-          sessionCount: sql`excluded.session_count`,
-          lastPlayedAt: sql`excluded.last_played_at`,
-          updatedAt: sql`now()`,
-        },
-      });
-  }
-
-  return rows.length;
 }
 
 export async function GET(request: Request) {
@@ -203,7 +151,7 @@ export async function PUT(request: Request) {
 
   let playtimeUpserted = 0;
   if (parsed.syncPlaytime !== false) {
-    playtimeUpserted = await upsertPlaytimeFromLibrary(
+    playtimeUpserted = await replaceUserPlaytime(
       session.user.id,
       playtimeFromLibrary(snapshot),
     );

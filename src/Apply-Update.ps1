@@ -90,44 +90,30 @@ function Wait-PlaylogShutdown {
     return $false
 }
 
-function Reset-PlaylogWebViewProfile {
+function Clear-PlaylogWebViewLocks {
     param([string]$Root)
     # Force-killed hosts leave msedgewebview2 locks; a locked profile paints a blank window.
+    # Keep the profile folder so the signed-in session in local storage survives the update.
     foreach ($name in @('webview', 'webview-boot')) {
         $path = Join-Path $Root ('data\' + $name)
         if (-not (Test-Path -LiteralPath $path)) { continue }
-        $stamp = Get-Date -Format 'yyyyMMddHHmmss'
-        $moved = Join-Path $Root ('data\' + $name + '.bak-' + $stamp)
-        try {
-            Move-Item -LiteralPath $path -Destination $moved -Force -ErrorAction Stop
-            Write-PlaylogUpdateLog ("Rotated WebView profile " + $name)
-        } catch {
-            foreach ($lockName in @('lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket')) {
-                foreach ($candidate in @(
-                    (Join-Path $path $lockName),
-                    (Join-Path $path ('EBWebView\' + $lockName))
-                )) {
-                    if (Test-Path -LiteralPath $candidate) {
-                        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
-                    }
+        foreach ($lockName in @('lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket')) {
+            foreach ($candidate in @(
+                (Join-Path $path $lockName),
+                (Join-Path $path ('EBWebView\' + $lockName))
+            )) {
+                if (Test-Path -LiteralPath $candidate) {
+                    Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
                 }
             }
-            Write-PlaylogUpdateLog ("Could not rotate " + $name + "; cleared lock files")
         }
-        # Keep only the newest backup folder to avoid unbounded growth.
-        Get-ChildItem -LiteralPath (Join-Path $Root 'data') -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like ($name + '.bak-*') } |
-            Sort-Object Name -Descending |
-            Select-Object -Skip 1 |
-            ForEach-Object {
-                try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-            }
+        Write-PlaylogUpdateLog ("Cleared WebView lock files for " + $name)
     }
 }
 
 function Start-PlaylogFresh {
     param([string]$Root)
-    Reset-PlaylogWebViewProfile -Root $Root
+    Clear-PlaylogWebViewLocks -Root $Root
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $server = Join-Path $Root 'Start-Playlog.ps1'
     if (Test-Path -LiteralPath $server) {
