@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.42</span>
+        <span id="app-version" class="app-version">1.4.43</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -146,11 +146,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.42</h2>
+  <h2 id="changes-version">1.4.43</h2>
   <ul id="changes-notes">
-    <li>More games get covers from Steam, Epic, GOG, and the web</li>
-    <li>Search for missing covers retries titles that missed before</li>
-    <li>Timeouts are retried, and titles with no art stay blank</li>
+    <li>More missing games get a cover, including short and launcher names</li>
+    <li>Cover lookup finishes Steam, Epic, GOG, and web instead of stopping early</li>
+    <li>Missing covers are filled in small parallel batches and stay responsive</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>

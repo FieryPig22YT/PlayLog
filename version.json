@@ -1,8 +1,8 @@
 {
-  "version": "1.4.42",
+  "version": "1.4.43",
   "notes": [
-    "More games get covers from Steam, Epic, GOG, and the web",
-    "Search for missing covers retries titles that missed before",
-    "Timeouts are retried, and titles with no art stay blank"
+    "More missing games get a cover, including short and launcher names",
+    "Cover lookup finishes Steam, Epic, GOG, and web instead of stopping early",
+    "Missing covers are filled in small parallel batches and stay responsive"
   ]
 }

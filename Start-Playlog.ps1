@@ -162,10 +162,10 @@ function Step-PlaylogBackgroundWork {
                 }
             }
             if ($quick) {
-                $result = Fill-MissingCovers -Limit 2 -BudgetMs 900 -Quick
+                $result = Fill-MissingCovers -Limit 8 -BudgetMs 2500 -Quick
             } else {
                 # Full pass includes Wikipedia/Commons after the cheap Steam/Epic/GOG slice.
-                $result = Fill-MissingCovers -Limit 2 -BudgetMs 1100
+                $result = Fill-MissingCovers -Limit 6 -BudgetMs 4000
             }
             $remaining = 0
             $waiting = 0

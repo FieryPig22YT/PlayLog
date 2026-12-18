@@ -2971,7 +2971,7 @@ function settingsHtml() {
     </section>
     <section class="panel">
       <h2>Covers</h2>
-      <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank.</p>
+      <p>Missing art is looked up on Steam, Epic, GOG, and the web. A started lookup finishes those sources. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank.</p>
       <div class="actions">
         <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? "Searching…" : "Search for missing covers"}</button>
         <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>

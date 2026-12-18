@@ -701,7 +701,7 @@ function Invoke-Route {
             }
         }
         $script:CoverFlagsSynced = $true
-        $result = Fill-MissingCovers -Limit 6 -BudgetMs 2200
+        $result = Fill-MissingCovers -Limit 12 -BudgetMs 8000
         try {
             $left = 0
             $waiting = 0
