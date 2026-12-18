@@ -4,9 +4,22 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 
 ## Quick start (Windows)
 
-1. From a GitHub Release, download **Playlog-Setup.exe** and run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog` and can add a Start menu shortcut. **Playlog-windows.zip** remains the package in-app updates apply. **Playlog.exe** is only the desktop host. The repository source zip is not the installer. The repository stays public.
-2. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`.
-3. Closing the window leaves Playlog in the **system tray** so time keeps counting. Quit from the tray to stop tracking.
+1. Open the [latest GitHub Release](https://github.com/FieryPig22YT/PlayLog/releases/latest) and download **Playlog-Setup.exe**. Run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog`, adds a Start menu shortcut, and can add a desktop shortcut. Uninstall from the Start menu.
+2. **Playlog-windows.zip** is the package in-app updates apply. **Playlog.exe** is only the desktop host, for an install that already has the rest of the files. The repository source zip is not the installer. The repository stays public.
+3. Playlog opens in its own window. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`. If that window fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser.
+4. Closing the window leaves Playlog in the **system tray** so time keeps counting. Quit from the tray to stop tracking.
+
+## Using the app
+
+The sidebar opens Library, Board, Activity, Online, Add game, and Settings.
+
+- **Library** lists your games, hours, and covers. Filters cover status, favorites, and games that are not installed.
+- **Search for missing games** rescans Steam, Epic, GOG, Riot, Xbox, and the other launchers Playlog already knows, then adds installed games that are not in the library yet. The button says **Searching…** while that runs. Games you removed stay out. Owned games that are not installed are left for the normal scan and wishlist path. Every installed title, including tools such as Source SDK Base 2007, is added, scanned, and given playtime the same way as other games.
+- **Search for missing covers** looks up art for games that do not have a cover yet. The button says **Searching…** while that runs. Open a game to search for a new cover or pick a file.
+- **Add game** can scan this PC, find a title by name or Steam App ID, or add an exe or shortcut yourself.
+- **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions.
+- **Settings** can turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too.
+- The version row can check for updates, show the latest changes, refresh the page, or restart Playlog.
 
 PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
@@ -15,7 +28,7 @@ PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
 Personal data lives in `data/` (gitignored): library, cover cache, window profile, Discord settings, install paths. Do not commit that folder.
 
-Legal notices live in `legal/`: privacy, terms, licenses, data handling, and account deletion. The desktop app serves them at `/legal/privacy` and the Online site serves the same notices.
+Legal notices live in `legal/`: privacy, terms, licenses, data handling, and account deletion. In the desktop app, Settings links to `/legal/privacy`, `/legal/terms`, `/legal/licenses`, `/legal/data`, and `/legal/deletion`. The same notices are public on Online at [privacy](https://playlog-online.vercel.app/privacy), [terms](https://playlog-online.vercel.app/terms), [licenses](https://playlog-online.vercel.app/licenses), [data handling](https://playlog-online.vercel.app/data), and [account deletion](https://playlog-online.vercel.app/account-deletion).
 
 ## How it fits together
 
@@ -45,7 +58,7 @@ Static UI (web/index.html, app.js, styles.css)
 
 While Playlog is running it:
 
-1. Detects installed / account games from local launcher caches and auto-adds them (dismissed games stay out).
+1. Detects installed and owned games from local launcher caches and auto-adds them. Dismissed games stay out. **Search for missing games** runs that installed-game add again on demand.
 2. Matches running processes to library entries.
 3. Keeps an **open auto session** while the process lives (focus is not required).
 4. Shows a 1-second live clock in the UI for the active game.
@@ -55,11 +68,13 @@ Hours shown are typically **launcher import + Playlog-tracked time**, with Steam
 
 ## Online (optional)
 
-Signed-in Online features use `https://playlog-online.vercel.app` from the desktop UI (`web/app.js`). Local tracking never depends on Online.
+Signed-in Online features use `https://playlog-online.vercel.app` from the desktop UI (`web/app.js`). Local tracking never depends on Online. If auto sign-in is on, Playlog keeps the session and loads the profile after sign-in.
 
 What Online can do:
 
-- Account, friends, feed, leaderboards
+- Account and profile, including a default avatar when none is set, plus Discord and Steam links
+- Friends, friend requests, and whether a friend is idle or in a game
+- Feed and leaderboards, using the same logged hours as the local library
 - Live “playing now” heartbeats
 - Cloud library push/pull (and autosync while signed in with sync enabled)
 
