@@ -27,9 +27,20 @@ export async function PATCH(request: Request) {
   const body = patchSchema.safeParse(await request.json());
   if (!body.success) return error("Invalid body", 400, request, body.error.flatten());
 
+  const current = await db.query.preferences.findFirst({
+    where: eq(preferences.userId, session.user.id),
+  });
+  const nextExtra =
+    body.data.extra && typeof body.data.extra === "object"
+      ? { ...(current?.extra || {}), ...body.data.extra }
+      : undefined;
+
   await db
     .update(preferences)
-    .set(body.data)
+    .set({
+      ...body.data,
+      ...(nextExtra ? { extra: nextExtra } : {}),
+    })
     .where(eq(preferences.userId, session.user.id));
 
   const prefs = await db.query.preferences.findFirst({

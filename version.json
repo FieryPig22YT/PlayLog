@@ -1,9 +1,10 @@
 {
-  "version": "1.4.31",
+  "version": "1.4.32",
   "notes": [
-    "Restarting Playlog no longer adds a second or third copy of every Steam, Epic, and scanned game",
-    "Library add, launcher import, process scan, snapshot restore, and Online pull now merge by title, app id, path, exe, and launch URL",
-    "Boot merges any leftover duplicate rows once, and Fix duplicates is still available in Settings",
-    "Online library push and pull keep one row per game so a cloud restore cannot append the same titles again"
+    "Settings Fix duplicates finishes promptly, merges matching library rows, and always clears the loading bar with a result",
+    "Cover load and apply are faster; missing covers are filled again, known fallbacks retry, and unmatched titles stay skipped until you search again",
+    "Online Playing now shows the current session length instead of a leftover clock from an earlier session",
+    "Profile settings include a saved Auto sign-in toggle that is honored the next time Playlog opens",
+    "Account profile picture, name, and other fields load automatically on open, focus, and sign-in"
   ]
 }

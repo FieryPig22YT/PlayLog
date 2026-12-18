@@ -85,16 +85,31 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
     where: eq(liveActivity.userId, userId),
   });
 
-  const sameGame = existing && existing.gameKey === input.gameKey;
-  const startedAt = sameGame && existing ? existing.startedAt : input.startedAt;
-  const sessionSeconds = Math.max(0, Math.floor(input.sessionSeconds || 0));
+  const sameGame = !!(existing && existing.gameKey === input.gameKey);
   const now = Date.now();
+  const incomingStart = input.startedAt.getTime();
+  const existingStart = existing ? existing.startedAt.getTime() : 0;
+  const existingFresh = !!(existing && isLiveFresh(existing.updatedAt, now));
+  const startedMoved =
+    !!existing &&
+    Number.isFinite(incomingStart) &&
+    Number.isFinite(existingStart) &&
+    incomingStart > existingStart + 45_000;
+  const sessionRestarted =
+    !!existing &&
+    existingFresh &&
+    sameGame &&
+    input.sessionSeconds + 90 < Math.max(0, Math.floor((now - existingStart) / 1000));
+  // A leftover row from an earlier session of the same game must not keep the old startedAt.
+  // Heartbeats send the current session start, so a newer start or a stale row begins a new clock.
+  const continueSession = sameGame && existingFresh && !startedMoved && !sessionRestarted;
+  const startedAt = continueSession && existing ? existing.startedAt : input.startedAt;
+  const sessionSeconds = Math.max(0, Math.floor(input.sessionSeconds || 0));
 
   // Same game + recent write: skip the UPDATE (desktop ticks clocks from startedAt).
   if (
-    sameGame &&
+    continueSession &&
     existing &&
-    isLiveFresh(existing.updatedAt, now) &&
     now - existing.updatedAt.getTime() < LIVE_WRITE_THROTTLE_MS
   ) {
     return publicLiveFields({
@@ -126,7 +141,7 @@ export async function upsertLive(userId: string, input: UpsertLiveInput) {
     await db.insert(liveActivity).values(values);
   }
 
-  const switched = !sameGame;
+  const switched = !continueSession;
   if (switched) {
     await maybeEmitStartedPlaying(userId, values);
   }
