@@ -4,6 +4,105 @@ function Get-SteamRootPath {
     return $null
 }
 
+function ConvertTo-PlaylogSteamId64 {
+    param([string]$AccountId)
+    if (-not $AccountId -or $AccountId -notmatch '^\d+$') { return '' }
+    try {
+        $id = [uint64]$AccountId
+        if ($id -ge [uint64]76561197960265728) { return [string]$id }
+        return [string]($id + [uint64]76561197960265728)
+    } catch {
+        return ''
+    }
+}
+
+function Find-PlaylogVdfNode {
+    param($Node, [string]$Key)
+    if ($Node -isnot [System.Collections.IDictionary]) { return $null }
+    if ($Node.ContainsKey($Key)) { return $Node[$Key] }
+    foreach ($childKey in @($Node.Keys)) {
+        $hit = Find-PlaylogVdfNode $Node[$childKey] $Key
+        if ($null -ne $hit) { return $hit }
+    }
+    return $null
+}
+
+function Get-PlaylogSteamAccountId {
+    $root = Get-SteamRootPath
+    if (-not $root) { return '' }
+    $login = Join-Path $root 'config\loginusers.vdf'
+    if (Test-Path -LiteralPath $login) {
+        try {
+            $tree = Read-VdfFile $login
+            $users = Find-PlaylogVdfNode $tree 'users'
+            if ($users -is [System.Collections.IDictionary]) {
+                $fallback = ''
+                foreach ($key in @($users.Keys)) {
+                    $steamId = ConvertTo-PlaylogSteamId64 ([string]$key)
+                    if (-not $steamId) { continue }
+                    if (-not $fallback) { $fallback = $steamId }
+                    $row = $users[$key]
+                    if ($row -is [System.Collections.IDictionary]) {
+                        $recent = ''
+                        if ($row.ContainsKey('MostRecent')) { $recent = [string]$row['MostRecent'] }
+                        elseif ($row.ContainsKey('mostrecent')) { $recent = [string]$row['mostrecent'] }
+                        if ($recent -eq '1') { return $steamId }
+                    }
+                }
+                if ($fallback) { return $fallback }
+            }
+        } catch {}
+    }
+    $userRoot = Join-Path $root 'userdata'
+    if (-not (Test-Path -LiteralPath $userRoot)) { return '' }
+    $best = $null
+    foreach ($dir in @(Get-ChildItem -LiteralPath $userRoot -Directory -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -notmatch '^\d+$') { continue }
+        $config = Join-Path $dir.FullName 'config\localconfig.vdf'
+        if (-not (Test-Path -LiteralPath $config)) { continue }
+        $item = Get-Item -LiteralPath $config
+        if (-not $best -or $item.LastWriteTime -gt $best.LastWriteTime) {
+            $best = [pscustomobject]@{ AccountId = $dir.Name; LastWriteTime = $item.LastWriteTime }
+        }
+    }
+    if ($best) { return (ConvertTo-PlaylogSteamId64 $best.AccountId) }
+    return ''
+}
+
+function Get-PlaylogSteamFriends {
+    $steamId = Get-PlaylogSteamAccountId
+    $friends = New-Object System.Collections.Generic.List[object]
+    $root = Get-SteamRootPath
+    if (-not $root -or -not $steamId) {
+        return @{ steamId = $steamId; friends = @() }
+    }
+    $accountId = ''
+    try { $accountId = [string]([uint64]$steamId - [uint64]76561197960265728) } catch { $accountId = '' }
+    $config = Join-Path $root ("userdata\" + $accountId + "\config\localconfig.vdf")
+    if (-not (Test-Path -LiteralPath $config)) {
+        return @{ steamId = $steamId; friends = @() }
+    }
+    try {
+        $tree = Read-VdfFile $config
+        $node = Find-PlaylogVdfNode $tree 'friends'
+        if ($node -is [System.Collections.IDictionary]) {
+            foreach ($key in @($node.Keys)) {
+                $friendId = ConvertTo-PlaylogSteamId64 ([string]$key)
+                if (-not $friendId -or $friendId -eq $steamId) { continue }
+                $name = ''
+                $row = $node[$key]
+                if ($row -is [System.Collections.IDictionary]) {
+                    if ($row.ContainsKey('name')) { $name = [string]$row['name'] }
+                    elseif ($row.ContainsKey('Name')) { $name = [string]$row['Name'] }
+                }
+                $friends.Add([pscustomobject]@{ steamId = $friendId; name = $name })
+                if ($friends.Count -ge 2000) { break }
+            }
+        }
+    } catch {}
+    return @{ steamId = $steamId; friends = $friends.ToArray() }
+}
+
 function Find-SteamLibraryCache {
     param([string]$AppId)
     $root = Get-SteamRootPath

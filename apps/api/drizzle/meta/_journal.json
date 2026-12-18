@@ -36,6 +36,13 @@
       "when": 1797010000000,
       "tag": "0004_live_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797020000000,
+      "tag": "0005_steam_links",
+      "breakpoints": true
     }
   ]
 }
