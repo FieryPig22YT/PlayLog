@@ -8,7 +8,10 @@
         $clean = [regex]::Replace($clean, '\s+', ' ').Trim()
         if ($clean.Length -ge 2 -and -not $list.Contains($clean)) { $list.Add($clean) }
     }
+    $raw = $(if ($Name) { $Name.Trim() } else { '' })
+    if ($raw.Length -ge 2 -and -not $list.Contains($raw)) { $list.Add($raw) }
     Add-CoverQuery $Name
+    Add-CoverQuery ([regex]::Replace($Name, '[:\-–]', ' '))
     foreach ($sep in @(':', ' - ', ' – ')) {
         $idx = $Name.IndexOf($sep)
         if ($idx -gt 2) { Add-CoverQuery $Name.Substring(0, $idx) }
@@ -16,6 +19,70 @@
     $stripped = [regex]::Replace($Name, '(?i)\b(game of the year|goty|definitive|remastered|remake|edition|deluxe|ultimate|complete|enhanced|anniversary)\b', ' ')
     Add-CoverQuery $stripped
     return $list
+}
+
+function Get-CoverSearchCache {
+    if (-not $script:CoverSearchCache) { $script:CoverSearchCache = @{} }
+    return $script:CoverSearchCache
+}
+
+function Get-CachedCoverSearch {
+    param([string]$Key)
+    $cache = Get-CoverSearchCache
+    if (-not $Key -or -not $cache.ContainsKey($Key)) { return $null }
+    $entry = $cache[$Key]
+    if (-not $entry) { return $null }
+    try {
+        if (((Get-Date) - [datetime]$entry.at).TotalMinutes -ge 30) {
+            $cache.Remove($Key)
+            return $null
+        }
+    } catch { return $null }
+    return $entry.hits
+}
+
+function Set-CachedCoverSearch {
+    param([string]$Key, $Hits)
+    if (-not $Key) { return }
+    $cache = Get-CoverSearchCache
+    $rows = New-Object System.Collections.Generic.List[object]
+    if ($Hits) {
+        if ($Hits -is [System.Collections.IDictionary]) { [void]$rows.Add($Hits) }
+        else { foreach ($hit in $Hits) { if ($hit) { [void]$rows.Add($hit) } } }
+    }
+    $cache[$Key] = @{ at = Get-Date; hits = $rows.ToArray() }
+}
+
+function Test-CoverLookupTimeout {
+    param($ErrorRecord)
+    $text = ''
+    try { $text = [string]$ErrorRecord.Exception.Message } catch { $text = [string]$ErrorRecord }
+    return [bool]($text -match '(?i)timeout|timed out|canceled|cancelled|task was canceled')
+}
+
+function Test-CoverAddonName {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    return [bool]($Name -match '(?i)\b(soundtrack|ost|demo|artbook|upgrade|dlc|season pass|year pass|texture pack|starter pack|bundle|dedicated server|\bsdk\b|toolkit|redkit|benchmark|donation|ranked access|operators)\b')
+}
+
+function Get-CoverNameTokens {
+    param([string]$Name)
+    if (-not $Name) { return @() }
+    $text = ([string]$Name).ToLowerInvariant()
+    $text = [regex]::Replace($text, '[®™©]', '')
+    return @([regex]::Matches($text, '[a-z0-9]+') | ForEach-Object { $_.Value })
+}
+
+function Get-CoverIgnoreTokens {
+    return @{
+        'the' = $true; 'a' = $true; 'of' = $true; 'and' = $true
+        'game' = $true; 'edition' = $true; 'goty' = $true; 'definitive' = $true
+        'remastered' = $true; 'remake' = $true; 'deluxe' = $true; 'ultimate' = $true
+        'complete' = $true; 'enhanced' = $true; 'anniversary' = $true; 'video' = $true
+        'year' = $true; 'directors' = $true; 'director' = $true; 'cut' = $true
+        'special' = $true; 'gold' = $true
+    }
 }
 
 function Search-SteamCoverTerm {
@@ -45,6 +112,9 @@ function Search-SteamCoverTerm {
 
 function Search-SteamCovers {
     param([string]$Query, [int]$TimeoutSec = 8, [int]$Cap = 12)
+    $cacheKey = 'steam|' + ([string]$Query).ToLowerInvariant() + '|' + $TimeoutSec + '|' + $Cap
+    $cached = Get-CachedCoverSearch $cacheKey
+    if ($null -ne $cached) { return $cached }
     $list = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
@@ -52,8 +122,12 @@ function Search-SteamCovers {
         if (Get-Command Test-CoverFillShouldYield -ErrorAction SilentlyContinue) {
             if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
         }
-        try { Search-SteamCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
+        try { Search-SteamCoverTerm $term $list $seen $TimeoutSec $Cap } catch {
+            $script:CoverLookupFailed = $true
+        }
+        if (Pick-CoverSearchHit $Query $list.ToArray()) { break }
     }
+    if (-not $script:CoverLookupFailed -and -not $script:CoverSearchYielded) { Set-CachedCoverSearch $cacheKey $list }
     return $list
 }
 
@@ -61,7 +135,8 @@ function Search-GogCoverTerm {
     param([string]$Query, $List, $Seen, [int]$TimeoutSec = 8, [int]$Cap = 12)
     $query = $(if ($Query) { $Query.Trim() } else { '' })
     if ($query.Length -lt 2) { return }
-    $url = 'https://embed.gog.com/games/ajax/filtered?mediaType=game&search=' + [Uri]::EscapeDataString($query)
+    # The old embed.gog.com ajax search now returns an empty product list.
+    $url = 'https://catalog.gog.com/v1/catalog?limit=8&query=like:' + [Uri]::EscapeDataString($query)
     $response = Invoke-RestMethod -Uri $url -TimeoutSec $TimeoutSec
     foreach ($item in @($response.products)) {
         if (-not $item -or -not $item.title) { continue }
@@ -71,12 +146,15 @@ function Search-GogCoverTerm {
         $key = 'gog:' + $id
         if ($Seen.ContainsKey($key)) { continue }
         $image = ''
-        if ($item.image) {
-            $image = [string]$item.image
-            if ($image -and $image -notmatch '^https?:') { $image = 'https:' + $image }
-            if ($image -notmatch '\.(png|jpg|jpeg|webp)(\?|$)') { $image = $image + '.jpg' }
+        foreach ($field in @('coverVertical', 'coverHorizontal', 'galaxyBackgroundImage', 'logo')) {
+            try {
+                if ($item.$field -and ([string]$item.$field -match '^https://')) {
+                    $image = [string]$item.$field
+                    break
+                }
+            } catch {}
         }
-        if (-not $image -or $image -notmatch '^https://') { continue }
+        if (-not $image) { continue }
         $Seen[$key] = $true
         $List.Add([ordered]@{
             name = [string]$item.title
@@ -90,13 +168,18 @@ function Search-GogCoverTerm {
 
 function Search-GogCovers {
     param([string]$Query, [int]$TimeoutSec = 8, [int]$Cap = 12)
+    $cacheKey = 'gog|' + ([string]$Query).ToLowerInvariant() + '|' + $TimeoutSec + '|' + $Cap
+    $cached = Get-CachedCoverSearch $cacheKey
+    if ($null -ne $cached) { return $cached }
     $list = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
         if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
         try { Search-GogCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
+        if (Pick-CoverSearchHit $Query $list.ToArray()) { break }
     }
+    if (-not $script:CoverLookupFailed -and -not $script:CoverSearchYielded) { Set-CachedCoverSearch $cacheKey $list }
     return $list
 }
 
@@ -219,15 +302,20 @@ function Search-EpicCoverTerm {
         $url = 'https://store-content.ak.epicgames.com/api/en-US/content/products/' + [Uri]::EscapeDataString($candidate)
         try {
             $response = Invoke-RestMethod -Uri $url -TimeoutSec $TimeoutSec
-        } catch { continue }
+        } catch {
+            if (Test-CoverLookupTimeout $_) { $script:CoverLookupFailed = $true }
+            continue
+        }
         $pages = @()
         if ($response.pages) { $pages = @($response.pages) }
         elseif ($response) { $pages = @($response) }
         $rootProduct = ''
         try { if ($response.productName) { $rootProduct = [string]$response.productName } } catch { $rootProduct = '' }
+        $slugMatchesQuery = ($candidate -eq (Convert-ToEpicSlug $query))
         foreach ($page in $pages) {
-            $title = Get-EpicCoverTitle $page $(if ($rootProduct) { $rootProduct } else { $query })
+            $title = Get-EpicCoverTitle $page $(if ($rootProduct) { $rootProduct } elseif ($slugMatchesQuery) { $query } else { $query })
             if (-not $title) { $title = $query }
+            if ($slugMatchesQuery -and ($title.Length -lt 3 -or $title -match '^(?i)(og|home|about|index|faq)$')) { $title = $query }
             $image = Get-EpicCoverImageFromPage $page
             if (-not $image -or $image -notmatch '^https://') { continue }
             $key = 'epic:' + $candidate + ':' + $image
@@ -246,33 +334,39 @@ function Search-EpicCoverTerm {
 
 function Search-EpicCovers {
     param([string]$Query, [int]$TimeoutSec = 8, [int]$Cap = 12)
+    $cacheKey = 'epic|' + ([string]$Query).ToLowerInvariant() + '|' + $TimeoutSec + '|' + $Cap
+    $cached = Get-CachedCoverSearch $cacheKey
+    if ($null -ne $cached) { return $cached }
     $list = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     foreach ($term in @(Get-CoverQueries $Query)) {
         if ($list.Count -ge $Cap) { break }
         if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
         try { Search-EpicCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
+        if (Pick-CoverSearchHit $Query $list.ToArray()) { break }
     }
+    if (-not $script:CoverLookupFailed -and -not $script:CoverSearchYielded) { Set-CachedCoverSearch $cacheKey $list }
     return $list
 }
 
 function Test-CoverTitleMatch {
     param([string]$Query, [string]$HitName)
+    return ((Get-CoverTitleScore $Query $HitName) -ge 55)
+}
+
+function Get-CoverTitleScore {
+    param([string]$Query, [string]$HitName)
     $needle = Normalize-GameName $Query
     $hitKey = Normalize-GameName $HitName
-    if (-not $needle -or -not $hitKey) { return $false }
-    if ($hitKey -eq $needle) { return $true }
+    if (-not $needle -or -not $hitKey) { return 0 }
+    if ($hitKey -eq $needle) { return 100 }
+    if ((Test-CoverAddonName $HitName) -and -not (Test-CoverAddonName $Query)) { return 0 }
 
-    $queryTokens = @([regex]::Matches(([string]$Query).ToLowerInvariant(), '[a-z0-9]+') | ForEach-Object { $_.Value })
-    $hitTokens = @([regex]::Matches(([string]$HitName).ToLowerInvariant(), '[a-z0-9]+') | ForEach-Object { $_.Value })
-    if ($queryTokens.Count -eq 0 -or $hitTokens.Count -eq 0) { return $false }
+    $queryTokens = @(Get-CoverNameTokens $Query)
+    $hitTokens = @(Get-CoverNameTokens $HitName)
+    if ($queryTokens.Count -eq 0 -or $hitTokens.Count -eq 0) { return 0 }
 
-    $ignore = @{
-        'the' = $true; 'a' = $true; 'of' = $true; 'and' = $true
-        'game' = $true; 'edition' = $true; 'goty' = $true; 'definitive' = $true
-        'remastered' = $true; 'remake' = $true; 'deluxe' = $true; 'ultimate' = $true
-        'complete' = $true; 'enhanced' = $true; 'anniversary' = $true; 'video' = $true
-    }
+    $ignore = Get-CoverIgnoreTokens
     $queryCore = @($queryTokens | Where-Object { -not $ignore.ContainsKey($_) })
     $hitCore = @($hitTokens | Where-Object { -not $ignore.ContainsKey($_) })
     if ($queryCore.Count -eq 0) { $queryCore = $queryTokens }
@@ -291,9 +385,35 @@ function Test-CoverTitleMatch {
     foreach ($token in $hitCore) {
         if (-not $querySet.ContainsKey($token)) { $extra++ }
     }
-    # Require the same core tokens. Edition words are already stripped above.
-    if ($missing -eq 0 -and $extra -eq 0) { return $true }
-    return $false
+    if ($missing -eq 0 -and $extra -eq 0) { return 90 }
+
+    $prefix = $true
+    if ($queryCore.Count -gt $hitCore.Count) { $prefix = $false }
+    else {
+        for ($i = 0; $i -lt $queryCore.Count; $i++) {
+            if ($queryCore[$i] -ne $hitCore[$i]) { $prefix = $false; break }
+        }
+    }
+    $suffix = $true
+    if ($queryCore.Count -gt $hitCore.Count) { $suffix = $false }
+    else {
+        $offset = $hitCore.Count - $queryCore.Count
+        for ($i = 0; $i -lt $queryCore.Count; $i++) {
+            if ($queryCore[$i] -ne $hitCore[$offset + $i]) { $suffix = $false; break }
+        }
+    }
+    if (-not $prefix -and -not $suffix) { return 0 }
+    if ($extra -gt 4) { return 0 }
+
+    # One-word queries only match a longer title when Pick can see it is unique.
+    if ($queryCore.Count -lt 2) {
+        if ($prefix) { return 55 }
+        return 0
+    }
+    if ($prefix) { return [Math]::Max(60, 78 - $extra) }
+    # Publisher prefixes such as "Tom Clancy's Rainbow Six Siege".
+    if ($suffix -and $extra -le 3) { return [Math]::Max(60, 70 - $extra) }
+    return 0
 }
 
 function Add-WebCoverHit {
@@ -327,11 +447,15 @@ function Search-WebCoverTerm {
         $url = 'https://en.wikipedia.org/api/rest_v1/page/summary/' + [Uri]::EscapeDataString($title.Replace(' ', '_'))
         try {
             $response = Invoke-RestMethod -Uri $url -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
-        } catch { continue }
+        } catch {
+            if (Test-CoverLookupTimeout $_) { $script:CoverLookupFailed = $true }
+            continue
+        }
         $pageTitle = $query
         if ($response.title) { $pageTitle = [string]$response.title }
         # FiveM redirects to "Grand Theft Auto modding"; do not accept that unrelated screenshot.
-        if (-not (Test-CoverTitleMatch $query $pageTitle) -and -not (Test-CoverTitleMatch $title $pageTitle)) { continue }
+        $pageScore = [Math]::Max((Get-CoverTitleScore $query $pageTitle), (Get-CoverTitleScore $title $pageTitle))
+        if ($pageScore -lt 55) { continue }
         $image = ''
         if ($response.originalimage -and $response.originalimage.source) { $image = [string]$response.originalimage.source }
         elseif ($response.thumbnail -and $response.thumbnail.source) { $image = [string]$response.thumbnail.source }
@@ -342,18 +466,23 @@ function Search-WebCoverTerm {
         try {
             $mediaUrl = 'https://en.wikipedia.org/api/rest_v1/page/media-list/' + [Uri]::EscapeDataString($pageTitle.Replace(' ', '_'))
             $media = Invoke-RestMethod -Uri $mediaUrl -TimeoutSec $TimeoutSec -Headers @{ 'Api-User-Agent' = 'Playlog/1.0 (local game library)' }
+            $addedMedia = 0
             foreach ($item in @($media.items)) {
-                if ($List.Count -ge $Cap) { break }
+                if ($List.Count -ge $Cap -or $addedMedia -ge 2) { break }
                 if (-not $item) { continue }
                 $src = ''
                 try { $src = [string](@($item.srcset)[0].src) } catch { $src = '' }
                 if (-not $src) { continue }
                 $fileTitle = [string]$item.title
                 if ($fileTitle -match '(?i)\.(svg)$' -and $src -notmatch '(?i)\.(png|jpg|jpeg|webp)(\?|$)') { continue }
-                if ($src -match '(?i)(icon|flag|commons-logo|wiki\.png|edit-icon)') { continue }
-                Add-WebCoverHit $List $Seen $(if ($fileTitle) { $fileTitle } else { $pageTitle }) $src $Cap
+                if ($src -match '(?i)(icon|flag|commons-logo|wiki\.png|edit-icon|map_of)') { continue }
+                # Keep the Wikipedia page title so a matching article can still be picked.
+                Add-WebCoverHit $List $Seen $pageTitle $src $Cap
+                $addedMedia++
             }
-        } catch {}
+        } catch {
+            if (Test-CoverLookupTimeout $_) { $script:CoverLookupFailed = $true }
+        }
     }
 
     if ($List.Count -ge $Cap) { return }
@@ -381,13 +510,21 @@ function Search-WebCoverTerm {
 
 function Search-WebCovers {
     param([string]$Query, [int]$TimeoutSec = 8, [int]$Cap = 12)
+    $cacheKey = 'web|' + ([string]$Query).ToLowerInvariant() + '|' + $TimeoutSec + '|' + $Cap
+    $cached = Get-CachedCoverSearch $cacheKey
+    if ($null -ne $cached) { return $cached }
     $list = New-Object System.Collections.Generic.List[object]
     $seen = @{}
-    foreach ($term in @(Get-CoverQueries $Query)) {
+    # Full-name Wikipedia lookup is enough; extra prefix queries are slow and noisy.
+    $terms = @(Get-CoverQueries $Query)
+    if ($terms.Count -gt 2) { $terms = @($terms[0], $terms[1]) }
+    foreach ($term in $terms) {
         if ($list.Count -ge $Cap) { break }
         if ($script:CoverFillStarted -and (Test-CoverFillShouldYield $script:CoverFillStarted ([int]$script:CoverFillBudgetMs))) { $script:CoverSearchYielded = $true; break }
         try { Search-WebCoverTerm $term $list $seen $TimeoutSec $Cap } catch { $script:CoverLookupFailed = $true }
+        if (Pick-CoverSearchHit $Query $list.ToArray()) { break }
     }
+    if (-not $script:CoverLookupFailed -and -not $script:CoverSearchYielded) { Set-CachedCoverSearch $cacheKey $list }
     return $list
 }
 
@@ -422,34 +559,40 @@ function Search-GameCovers {
     # Prefer the game's own store first, then Steam, then other launchers, then the open web.
     if ($platform -eq 'epic' -or $platform -eq 'ea' -or $platform -eq 'ubisoft') {
         try {
-            if (Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+            [void](Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+            if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
         } catch { $script:CoverLookupFailed = $true }
     }
     if ($platform -eq 'gog') {
         try {
-            if (Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+            [void](Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+            if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
         } catch { $script:CoverLookupFailed = $true }
     }
 
     try {
-        if (Add-CoverSearchHits $list $seen (Search-SteamCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+        [void](Add-CoverSearchHits $list $seen (Search-SteamCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+        if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
     } catch { $script:CoverLookupFailed = $true }
 
     if ($platform -ne 'epic' -and $platform -ne 'ea' -and $platform -ne 'ubisoft') {
         try {
-            if (Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+            [void](Add-CoverSearchHits $list $seen (Search-EpicCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+            if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
         } catch { $script:CoverLookupFailed = $true }
     }
     if ($platform -ne 'gog') {
         try {
-            if (Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+            [void](Add-CoverSearchHits $list $seen (Search-GogCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+            if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
         } catch { $script:CoverLookupFailed = $true }
     }
 
     # Wikipedia/web is last-resort and relatively slow — skip during boot/quick fill.
     if (-not $Quick) {
         try {
-            if (Add-CoverSearchHits $list $seen (Search-WebCovers $Query $timeout $cap) $cap -StopOnFirst:$StopOnFirst) { return $list }
+            [void](Add-CoverSearchHits $list $seen (Search-WebCovers $Query $timeout $cap) ([Math]::Max($cap, 12)) -StopOnFirst:$StopOnFirst)
+            if (Pick-CoverSearchHit $Query $list.ToArray()) { return $list }
         } catch { $script:CoverLookupFailed = $true }
     }
 
@@ -513,21 +656,49 @@ function Pick-CoverSearchHit {
     param([string]$Name, $Hits)
     $needle = Normalize-GameName $Name
     if (-not $needle) { return $null }
-    $exact = $null
-    $fuzzy = $null
+    $best = $null
+    $bestScore = 0
+    $bestLen = 9999
+    $oneWordHits = New-Object System.Collections.Generic.List[object]
     $firstTrusted = $null
-    foreach ($hit in @($Hits)) {
+    $rows = New-Object System.Collections.Generic.List[object]
+    if ($Hits) {
+        if ($Hits -is [System.Collections.IDictionary] -or ($Hits.PSObject -and $Hits.PSObject.Properties['image'] -and -not ($Hits -is [System.Array]) -and -not ($Hits -is [System.Collections.IList]))) {
+            [void]$rows.Add($Hits)
+        } else {
+            foreach ($hit in $Hits) { if ($hit) { [void]$rows.Add($hit) } }
+        }
+    }
+    foreach ($hit in $rows) {
         if (-not $hit -or -not $hit.image -or [string]$hit.image -notmatch '^https://') { continue }
         $source = [string]$hit.source
-        if (-not $firstTrusted -and ($source -eq 'epic' -or $source -eq 'web' -or $source -eq 'alias')) { $firstTrusted = $hit }
         $hitName = [string]$hit.name
-        $hitKey = Normalize-GameName $hitName
-        if (-not $hitKey) { continue }
-        if ($hitKey -eq $needle) { $exact = $hit; break }
-        if (-not $fuzzy -and (Test-CoverTitleMatch $Name $hitName)) { $fuzzy = $hit }
+        if (-not $firstTrusted -and ($source -eq 'epic' -or $source -eq 'alias') -and ((Get-CoverTitleScore $Name $hitName) -ge 50 -or (Normalize-GameName $hitName) -eq $needle)) {
+            $firstTrusted = $hit
+        }
+        if (-not $hitName) { continue }
+        $score = Get-CoverTitleScore $Name $hitName
+        if ($score -le 0) { continue }
+        if ($score -eq 55) {
+            [void]$oneWordHits.Add($hit)
+            continue
+        }
+        $len = $hitName.Length
+        if ($score -gt $bestScore -or ($score -eq $bestScore -and $len -lt $bestLen)) {
+            $best = $hit
+            $bestScore = $score
+            $bestLen = $len
+        }
     }
-    if ($exact) { return $exact }
-    if ($fuzzy) { return $fuzzy }
+    if ($best -and $bestScore -ge 60) { return $best }
+    # Accept a one-word prefix only when every remaining candidate is the same title family.
+    if ($oneWordHits.Count -eq 1) { return $oneWordHits[0] }
+    if ($oneWordHits.Count -gt 1) {
+        $keys = @{}
+        foreach ($hit in $oneWordHits) { $keys[(Normalize-GameName ([string]$hit.name))] = $true }
+        if ($keys.Count -eq 1) { return $oneWordHits[0] }
+    }
+    if ($best) { return $best }
     # Epic product pages can return one good image with a section slug title.
     if ($firstTrusted -and ([string]$firstTrusted.source -eq 'epic' -or [string]$firstTrusted.source -eq 'alias')) { return $firstTrusted }
     return $null
@@ -661,13 +832,52 @@ function Test-GameNeedsCoverSearch {
     param($Game)
     if (-not $Game) { return $false }
     if (-not $script:CoverFlagsSynced) { [void](Sync-GameCoverFlags $Game) }
-    if (Get-GameCoverFlag $Game 'hasCover') { return $false }
+    if (Test-GameCoverReady $Game) { return $false }
+    # hasCover with only a remote URL still needs a local cache or a fresh lookup.
+    if (Get-GameCoverFlag $Game 'hasCover') { return $true }
     if (Get-GameCoverFlag $Game 'coverSkip') {
         # Known fallbacks (Fortnite, FiveM, CS2, Source SDK Base 2007, Minecraft) still get a retry.
         $alias = $null
         try { $alias = Get-KnownCoverOverride ([string]$Game.name) ([string]$Game.appId) ([string]$Game.platform) } catch { $alias = $null }
         if ($alias -and $alias.image) { return $true }
         return $false
+    }
+    return $true
+}
+
+function Get-CoverFillRev {
+    $rev = 0
+    try {
+        if ($script:Store -and $script:Store.settings -and $script:Store.settings.PSObject.Properties['coverFillRev']) {
+            $rev = [int]$script:Store.settings.coverFillRev
+        }
+    } catch { $rev = 0 }
+    return $rev
+}
+
+function Reset-StaleCoverSkips {
+    if ((Get-CoverFillRev) -ge 2) { return $false }
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if (-not $game) { continue }
+        if (Test-GameCoverReady $game) { continue }
+        if (Get-GameCoverFlag $game 'coverSkip') {
+            Set-GameCoverFlag $game 'coverSkip' $false
+            $changed = $true
+        }
+        if ((Get-GameCoverFlag $game 'hasCover') -and -not (Test-GameCoverReady $game)) {
+            $cover = ''
+            try { if ($game.cover) { $cover = [string]$game.cover } } catch { $cover = '' }
+            if (-not $cover -or $cover.StartsWith('/covers/')) {
+                Set-GameCoverFlag $game 'hasCover' $false
+                $changed = $true
+            }
+        }
+    }
+    if (-not $script:Store.settings.PSObject.Properties['coverFillRev']) {
+        Set-NoteProperty $script:Store.settings 'coverFillRev' 2
+    } else {
+        $script:Store.settings.coverFillRev = 2
     }
     return $true
 }
@@ -829,6 +1039,7 @@ function Fill-MissingCovers {
         }
         $script:CoverFlagsSynced = $true
     }
+    if (Reset-StaleCoverSkips) { $dirty = $true }
 
     foreach ($game in @($script:Store.games)) {
         # hasCover true means this title already has a saved cover — never search it again.
@@ -892,6 +1103,21 @@ function Fill-MissingCovers {
                     break
                 } catch { $applied = $false }
             }
+            if (-not $applied -and -not $Quick -and (Get-Command Get-SteamAppDetails -ErrorAction SilentlyContinue)) {
+                if (-not (Test-CoverFillShouldYield $started $BudgetMs)) {
+                    try {
+                        $info = Get-SteamAppDetails $appId
+                        if ($info -and $info.cover -and ([string]$info.cover -match '^https://')) {
+                            Set-RemoteCover $game ([string]$info.cover) $appId -SkipLookup
+                            Mark-GameHasCover $game
+                            Clear-CoverRetry $missKey
+                            $applied = $true
+                            $filled++
+                            $dirty = $true
+                        }
+                    } catch { $applied = $false }
+                }
+            }
         }
 
         if (-not $applied) {
@@ -918,12 +1144,19 @@ function Fill-MissingCovers {
         $script:CoverSearchYielded = $false
         try {
             # Do not StopOnFirst: a Steam miss-hit (FiveM → Five More Minutes) used to hide later sources.
+            $foundHits = $null
             if ($Quick) {
                 # Boot/quick pass: one Steam name search only. Epic/GOG/web wait for the full pass.
-                $hits = @(Search-SteamCovers ([string]$game.name) 2 4)
+                $foundHits = Search-SteamCovers ([string]$game.name) 2 4
             } else {
-                $hits = @(Search-GameCovers -Query ([string]$game.name) -Platform $platform)
+                $foundHits = Search-GameCovers -Query ([string]$game.name) -Platform $platform
             }
+            $hitRows = New-Object System.Collections.Generic.List[object]
+            if ($foundHits) {
+                if ($foundHits -is [System.Collections.IDictionary]) { [void]$hitRows.Add($foundHits) }
+                else { foreach ($hit in $foundHits) { if ($hit) { [void]$hitRows.Add($hit) } } }
+            }
+            $hits = $hitRows.ToArray()
         } catch {
             $hits = @()
             $script:CoverLookupFailed = $true

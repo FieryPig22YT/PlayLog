@@ -692,7 +692,14 @@ function Invoke-Route {
         $script:CoverQuickTried = @{}
         $script:CoverMissCache = @{}
         $script:CoverRetry = @{}
-        # Manual fill retries timeout misses. hasCover and a completed empty lookup (coverSkip) stay put.
+        $script:CoverSearchCache = @{}
+        # Manual fill retries timeouts and titles that previously found no art.
+        foreach ($game in @($script:Store.games)) {
+            if (Test-GameCoverReady $game) { continue }
+            if (Get-GameCoverFlag $game 'coverSkip') {
+                Set-GameCoverFlag $game 'coverSkip' $false
+            }
+        }
         $script:CoverFlagsSynced = $true
         $result = Fill-MissingCovers -Limit 6 -BudgetMs 2200
         try {

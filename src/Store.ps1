@@ -107,7 +107,7 @@ function Convert-RawStore {
         }
     }
     if ($Raw.settings -and $Raw.settings.theme) { $store.settings.theme = [string]$Raw.settings.theme }
-    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel', 'libraryPushRevision', 'stats', 'toolPlaytimeRepair')) {
+    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel', 'libraryPushRevision', 'stats', 'toolPlaytimeRepair', 'coverFillRev')) {
         if ($Raw.settings -and $Raw.settings.PSObject.Properties[$key]) {
             Set-NoteProperty $store.settings $key $Raw.settings.$key
         }

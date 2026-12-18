@@ -1,6 +1,8 @@
 {
-  "version": "1.4.41",
+  "version": "1.4.42",
   "notes": [
-    "Search for missing covers says Searching while the lookup runs"
+    "More games get covers from Steam, Epic, GOG, and the web",
+    "Search for missing covers retries titles that missed before",
+    "Timeouts are retried, and titles with no art stay blank"
   ]
 }
