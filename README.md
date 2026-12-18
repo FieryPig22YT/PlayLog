@@ -33,7 +33,7 @@ Static UI (web/index.html, app.js, styles.css)
 | Piece | Role |
 | --- | --- |
 | **Desktop shell** | `Playlog.exe` — C# WinForms host with WebView2 (`src/PlaylogApp/Program.cs`). Ships with WebView2 DLLs at the repo root. Single-instance tray app; second launch focuses the existing window. Optional Windows startup (`--background`) opens quietly in the tray. |
-| **Fallback host** | If the exe path is unavailable, `src/Host.ps1` can open Edge in app mode against the same loopback URL. |
+| **Launch** | `Playlog.exe` is the desktop window. If the UI fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser. |
 | **Loopback server** | `src/Server.ps1` listens only on `127.0.0.1:48123` (TcpListener). Serves the static UI and JSON APIs for library, snapshots, updates, Discord config, etc. Nothing binds to the LAN. Required for Windows process/library tracking — Online (`playlog-online.vercel.app`) does not replace it. Quiet `/api/snapshot` polls use ETag/304. |
 | **Store & scan** | `src/Store.ps1` persists JSON under `data/`. `src/Scan.ps1` discovers Steam, Epic, GOG, Riot, Xbox, Minecraft, FiveM, and related titles; Epic hours come from the launcher playtime API when signed in. Covers try Steam, then Epic/GOG, then web thumbnails (`src/Covers.ps1`). |
 | **Tracker** | `src/Tracker.ps1` watches matching game processes and credits time while they are alive — including when unfocused/tabbed out. Sessions under ~20 seconds are dropped. Launcher totals seed the baseline; local auto sessions accumulate on top. Mid-session attach seeds the live clock from the Windows process start time. |
@@ -123,4 +123,4 @@ Optional presence while a game is playing (`src/Discord.ps1`):
 
 ## Platform note
 
-Playlog targets **Windows** (WinForms, WebView2 / Edge, PowerShell tracker, Win32 process metadata). Linux/macOS environments can edit docs, UI static files, and the Online API, but cannot run the full desktop tracker end-to-end.
+Playlog targets **Windows** (WinForms, WebView2, PowerShell tracker, Win32 process metadata). Linux/macOS environments can edit docs, UI static files, and the Online API, but cannot run the full desktop tracker end-to-end.

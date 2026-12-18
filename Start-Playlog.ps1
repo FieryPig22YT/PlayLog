@@ -256,5 +256,11 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
     exit
 }
 
+$playlogExe = Join-Path $script:Root 'Playlog.exe'
+if (Test-Path -LiteralPath $playlogExe) {
+    Start-Process -FilePath $playlogExe -WorkingDirectory $script:Root | Out-Null
+    exit
+}
+
 . (Join-Path (Join-Path $script:Root 'src') 'Host.ps1')
 Start-PlaylogTray

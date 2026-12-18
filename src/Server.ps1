@@ -65,7 +65,6 @@ function Start-PlaylogServer {
         Write-Host "Playlog is running at $url"
         Write-Host "Tracking stays on while this window is open. Close it to stop."
         Write-Host ""
-        try { Start-Process $url } catch {}
     } else {
         Write-Host "Playlog tracker ready at $url"
     }

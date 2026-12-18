@@ -83,7 +83,7 @@
       <button type="button" id="btn-restore" class="texty">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.35</span>
+        <span id="app-version" class="app-version">1.4.36</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -145,11 +145,10 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.35</h2>
+  <h2 id="changes-version">1.4.36</h2>
   <ul id="changes-notes">
-    <li>Online stays signed in after an update or restart</li>
-    <li>Signing in loads the real profile photo, name, and fields right away</li>
-    <li>Logged hours and the ranks page use the same playtime totals</li>
+    <li>If Playlog fails to start, it restarts itself once, then asks whether to restart again</li>
+    <li>Playlog stays a desktop app and no longer opens in Edge or a browser</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes">Close</button>
 </div>
