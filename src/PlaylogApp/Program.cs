@@ -30,9 +30,11 @@ namespace Playlog
                 own = true;
             }
             bool background = false;
+            bool recovered = false;
             foreach (string arg in args)
             {
                 if (arg == "--background" || arg == "--tray") background = true;
+                if (arg == "--recover") recovered = true;
             }
             if (!own)
             {
@@ -60,9 +62,10 @@ namespace Playlog
                 }
                 if (!own) return;
             }
+            if (!recovered) PlaylogWindow.ClearRecoverMarker();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new PlaylogWindow(background, mutex));
+            Application.Run(new PlaylogWindow(background, recovered, mutex));
         }
 
         static bool WaitForPort(int timeoutMs)
@@ -109,6 +112,7 @@ namespace Playlog
         readonly string root;
         readonly Mutex mutex;
         readonly bool startHidden;
+        bool recoveryPending;
         readonly EventWaitHandle showRequest;
         readonly NotifyIcon tray;
         readonly Label status;
@@ -123,6 +127,7 @@ namespace Playlog
         bool bootFailsafeArmed;
         bool historyLocked;
         bool restoringApp;
+        bool recovering;
         BackMessageFilter backFilter;
         Process trackerProc;
         int trackerStarts;
@@ -155,10 +160,11 @@ namespace Playlog
             "function stay(){try{history.replaceState({playlog:1},'',location.href);history.pushState({playlog:1},'',location.href);}catch(e){}}" +
             "stay();window.addEventListener('popstate',stay);})();";
 
-        public PlaylogWindow(bool background, Mutex mutex)
+        public PlaylogWindow(bool background, bool recovered, Mutex mutex)
         {
             this.mutex = mutex;
             startHidden = background;
+            recoveryPending = recovered;
             root = Path.GetDirectoryName(Application.ExecutablePath);
             Text = "Playlog";
             Width = 1280;
@@ -336,7 +342,7 @@ namespace Playlog
             }
             catch
             {
-                FallBackToEdgeOrError();
+                RecoverFromFailure();
             }
         }
 
@@ -546,6 +552,9 @@ namespace Playlog
             if (!AppDocumentLoaded()) return false;
             appNavigated = true;
             appPainted = true;
+            recoveryPending = false;
+            recovering = false;
+            ClearRecoverMarker();
             status.Visible = false;
             KeepMainScreen();
             return true;
@@ -603,35 +612,111 @@ namespace Playlog
                     appPainted = false;
                     historyLocked = false;
                     webViewHooked = false;
-                    FallBackToEdgeOrError();
+                    RecoverFromFailure();
                 }));
             }
             catch { }
         }
 
-        void FallBackToEdgeOrError()
+        void RecoverFromFailure()
         {
-            ThreadPool.QueueUserWorkItem(delegate
+            if (InvokeRequired)
             {
-                try
-                {
-                    if (!PortOpen()) StartTracker();
-                    WaitForTrackerPort(40);
-                }
-                catch { }
-                BeginInvoke(new Action(delegate
-                {
-                    if (PortOpen())
-                    {
-                        OpenEdge();
-                        ShowStatus("WebView failed — opened Playlog in its Edge app window.");
-                    }
-                    else
-                    {
-                        ShowStatus("Playlog could not start its tracker. Quit from the tray, then open Playlog again. See data\\tracker-start.log.");
-                    }
-                }));
-            });
+                try { BeginInvoke(new Action(RecoverFromFailure)); } catch { }
+                return;
+            }
+            if (quitting || recovering) return;
+            recovering = true;
+            bool alreadyRetried = recoveryPending || RecoverMarkerExists();
+            if (!alreadyRetried)
+            {
+                WriteRecoverMarker();
+                RelaunchDesktop();
+                return;
+            }
+            AskWhetherToRestart();
+        }
+
+        void AskWhetherToRestart()
+        {
+            ForceShowForError();
+            ShowStatus("Playlog could not start.");
+            DialogResult answer = MessageBox.Show(
+                this,
+                "Playlog could not start. Restart Playlog?",
+                "Playlog",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button1);
+            if (answer == DialogResult.Yes)
+            {
+                WriteRecoverMarker();
+                RelaunchDesktop();
+                return;
+            }
+            recoveryPending = true;
+            recovering = false;
+            ClearRecoverMarker();
+            ShowStatus("Playlog could not start. Restart it from the tray, or quit and open Playlog again.");
+        }
+
+        void RelaunchDesktop()
+        {
+            quitting = true;
+            recovering = true;
+            try { tray.Visible = false; } catch { }
+            try { if (mutex != null) mutex.ReleaseMutex(); } catch { }
+            try
+            {
+                ProcessStartInfo info = new ProcessStartInfo();
+                info.FileName = Application.ExecutablePath;
+                info.Arguments = "--recover";
+                info.WorkingDirectory = root;
+                info.UseShellExecute = false;
+                Process.Start(info);
+            }
+            catch
+            {
+                quitting = false;
+                recovering = false;
+                recoveryPending = true;
+                ShowStatus("Playlog could not restart. Quit from the tray, then open Playlog again.");
+                return;
+            }
+            Close();
+        }
+
+        static string RecoverMarkerPath()
+        {
+            string rootDir = Path.GetDirectoryName(Application.ExecutablePath);
+            return Path.Combine(rootDir, "data", "recover-attempt");
+        }
+
+        internal static void ClearRecoverMarker()
+        {
+            try
+            {
+                string path = RecoverMarkerPath();
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch { }
+        }
+
+        static bool RecoverMarkerExists()
+        {
+            try { return File.Exists(RecoverMarkerPath()); }
+            catch { return false; }
+        }
+
+        static void WriteRecoverMarker()
+        {
+            try
+            {
+                string path = RecoverMarkerPath();
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, DateTime.UtcNow.ToString("o"));
+            }
+            catch { }
         }
 
         async Task StartWebViewWithFallback()
@@ -737,9 +822,9 @@ namespace Playlog
                 }
                 BeginInvoke(new Action(NavigateToApp));
             }
-            catch (Exception ex)
+            catch
             {
-                BeginInvoke(new Action(delegate { ShowStatus(ex.Message); }));
+                BeginInvoke(new Action(RecoverFromFailure));
             }
         }
 
@@ -768,7 +853,7 @@ namespace Playlog
                 if (MaybeFinishAppPaint()) return;
                 if (view == null || view.CoreWebView2 == null)
                 {
-                    FallBackToEdgeOrError();
+                    RecoverFromFailure();
                     return;
                 }
                 appNavigated = true;
@@ -784,7 +869,7 @@ namespace Playlog
             }
             catch
             {
-                FallBackToEdgeOrError();
+                RecoverFromFailure();
             }
         }
 
@@ -849,7 +934,7 @@ namespace Playlog
                     {
                         if (gen != bootFailsafeGen || quitting) return;
                         if (MaybeFinishAppPaint()) return;
-                        FallBackToEdgeOrError();
+                        RecoverFromFailure();
                     }));
                 }
                 catch { }
@@ -864,7 +949,7 @@ namespace Playlog
                 if (MaybeFinishAppPaint()) return;
                 if (view == null || view.CoreWebView2 == null)
                 {
-                    FallBackToEdgeOrError();
+                    RecoverFromFailure();
                     return;
                 }
                 if (!PortOpen())
@@ -877,18 +962,8 @@ namespace Playlog
             }
             catch
             {
-                FallBackToEdgeOrError();
+                RecoverFromFailure();
             }
-        }
-
-        void OpenEdge()
-        {
-            string edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
-            if (!File.Exists(edge)) edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe");
-            if (!File.Exists(edge)) return;
-            string profile = Path.Combine(root, "data", "app-window");
-            Directory.CreateDirectory(profile);
-            Process.Start(edge, "--app=http://127.0.0.1:48123/ --user-data-dir=\"" + profile + "\" --no-first-run --disable-extensions --disable-sync");
         }
 
         internal static bool PortOpen()

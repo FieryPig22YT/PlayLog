@@ -1,26 +1,11 @@
-function Get-PlaylogEdge {
-    foreach ($path in @(
-        (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
-        (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
-    )) {
-        if ($path -and (Test-Path -LiteralPath $path)) { return $path }
-    }
-    return $null
-}
-
 function Open-PlaylogWindow {
-    $url = 'http://127.0.0.1:48123/'
-    $edge = Get-PlaylogEdge
-    if (-not $edge) {
-        Start-Process $url
+    $exe = Join-Path $script:Root 'Playlog.exe'
+    if (Test-Path -LiteralPath $exe) {
+        Start-Process -FilePath $exe -WorkingDirectory $script:Root | Out-Null
         return
     }
-    $profile = Join-Path $script:Root 'data\app-window'
-    if (-not (Test-Path -LiteralPath $profile)) {
-        New-Item -ItemType Directory -Force -Path $profile | Out-Null
-    }
-    $args = "--app=$url --user-data-dir=`"$profile`" --no-first-run --disable-extensions --disable-sync"
-    Start-Process -FilePath $edge -ArgumentList $args | Out-Null
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show('Playlog.exe is missing. Reinstall Playlog, then open it again.', 'Playlog') | Out-Null
 }
 
 function Close-PlaylogWindow {

@@ -1,8 +1,7 @@
 {
-  "version": "1.4.35",
+  "version": "1.4.36",
   "notes": [
-    "Online stays signed in after an update or restart",
-    "Signing in loads the real profile photo, name, and fields right away",
-    "Logged hours and the ranks page use the same playtime totals"
+    "If Playlog fails to start, it restarts itself once, then asks whether to restart again",
+    "Playlog stays a desktop app and no longer opens in Edge or a browser"
   ]
 }
