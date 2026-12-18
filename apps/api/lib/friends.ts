@@ -1,6 +1,6 @@
 import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "./db";
-import { friendships, privacySettings, profiles } from "./schema";
+import { friendships, privacySettings, profiles, steamLinks } from "./schema";
 
 /** Warm-instance cache so bundle friends/live/feed share one friendship query. */
 const friendIdCache = new Map<string, { at: number; ids: string[] }>();
@@ -158,3 +158,76 @@ export async function ofFriendsSuggestions(userId: string, limit = 50) {
   }
   return results;
 }
+
+function normalizeSteamId(value: string) {
+  const id = String(value || "").trim();
+  return /^7656119\d{10}$/.test(id) ? id : "";
+}
+
+/** PlayLog users whose linked Steam ID is in the caller's Steam friends list. */
+export async function steamKnownSuggestions(
+  userId: string,
+  friendSteamIds: string[],
+  limit = 40,
+) {
+  const ids = Array.from(
+    new Set(friendSteamIds.map(normalizeSteamId).filter(Boolean)),
+  ).slice(0, 2000);
+  if (ids.length === 0) return [];
+
+  const links = await db
+    .select({
+      userId: steamLinks.userId,
+      steamId: steamLinks.steamId,
+    })
+    .from(steamLinks)
+    .where(inArray(steamLinks.steamId, ids));
+
+  const candidateIds = links
+    .map((row) => row.userId)
+    .filter((id) => id && id !== userId);
+  if (candidateIds.length === 0) return [];
+
+  const related = await db
+    .select({
+      requesterId: friendships.requesterId,
+      addresseeId: friendships.addresseeId,
+    })
+    .from(friendships)
+    .where(
+      or(
+        eq(friendships.requesterId, userId),
+        eq(friendships.addresseeId, userId),
+      ),
+    );
+  const blocked = new Set<string>([userId]);
+  for (const row of related) {
+    blocked.add(row.requesterId === userId ? row.addresseeId : row.requesterId);
+  }
+
+  const openIds = candidateIds.filter((id) => !blocked.has(id)).slice(0, limit);
+  if (openIds.length === 0) return [];
+
+  const [profileMap, privacyMap] = await Promise.all([
+    profilesByUserIds(openIds),
+    privacyByUserIds(openIds),
+  ]);
+  const steamByUser = new Map(links.map((row) => [row.userId, row.steamId]));
+  const results = [];
+  for (const id of openIds) {
+    const privacy = privacyMap.get(id);
+    if (privacy && privacy.allowFriendRequests === false) continue;
+    const profile = profileMap.get(id);
+    if (!profile) continue;
+    results.push({
+      userId: profile.userId,
+      username: profile.username,
+      displayName: profile.displayName,
+      avatarUrl: profile.avatarUrl,
+      steamId: steamByUser.get(id) || "",
+    });
+  }
+  return results;
+}
+
+export { normalizeSteamId };

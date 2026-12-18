@@ -44,6 +44,10 @@ const ui = {
     friends: [],
     pending: [],
     ofFriends: [],
+    steamKnown: [],
+    friendsLoaded: false,
+    friendsDetailed: false,
+    accountEdited: false,
     leaderboard: [],
     leaderboards: {},
     feed: [],
@@ -96,8 +100,11 @@ const ONLINE_OF_FRIENDS_CACHE_MS = 5 * 60 * 1000;
 const ONLINE_PREFETCH_KINDS = ["hours", "top_game", "library", "sessions"];
 let onlineRefreshQueued = null;
 let onlineFetchAbort = null;
+let onlineFetchInFlight = false;
 let onlineCacheTimer = 0;
 let onlineOfFriendsAt = 0;
+let onlineSteamKnownAt = 0;
+let askDialogState = null;
 const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 18000;
 const LIBRARY_AUTOSYNC_PERIOD_MS = 8 * 60 * 1000;
 const LIBRARY_AUTOSYNC_RETRY_MS = 60000;
@@ -396,6 +403,10 @@ function clearOnlineSession() {
   ui.online.friends = [];
   ui.online.pending = [];
   ui.online.ofFriends = [];
+  ui.online.steamKnown = [];
+  ui.online.friendsLoaded = false;
+  ui.online.friendsDetailed = false;
+  ui.online.accountEdited = false;
   ui.online.leaderboard = [];
   ui.online.leaderboards = {};
   ui.online.feed = [];
@@ -458,6 +469,8 @@ function writeOnlineCacheNow() {
       friends: ui.online.friends,
       pending: ui.online.pending,
       ofFriends: ui.online.ofFriends,
+      steamKnown: ui.online.steamKnown,
+      friendsLoaded: !!ui.online.friendsLoaded,
       leaderboard: ui.online.leaderboard,
       leaderboards: ui.online.leaderboards,
       feed: ui.online.feed,
@@ -500,6 +513,9 @@ function hydrateOnlineFromCache() {
   ui.online.friends = arr(cached.friends);
   ui.online.pending = arr(cached.pending);
   ui.online.ofFriends = arr(cached.ofFriends);
+  ui.online.steamKnown = arr(cached.steamKnown);
+  ui.online.friendsLoaded = !!cached.friendsLoaded || arr(cached.friends).length > 0 || arr(cached.pending).length > 0;
+  ui.online.friendsDetailed = ui.online.friendsLoaded && arr(cached.friends).some((item) => item && item.playtime);
   ui.online.leaderboard = arr(cached.leaderboard);
   ui.online.leaderboards = cached.leaderboards && typeof cached.leaderboards === "object" ? cached.leaderboards : {};
   ui.online.feed = arr(cached.feed);
@@ -509,10 +525,14 @@ function hydrateOnlineFromCache() {
   if (cached.onlineBoard) ui.onlineBoard = cached.onlineBoard;
   ui.online.loadedAt = cached.at || 0;
   if (!ui.online.tabLoadedAt) ui.online.tabLoadedAt = Object.create(null);
-  // Mark tabs warm so first paint is instant; soft refresh will revalidate.
-  ["account", "friends", "ranks", "feed"].forEach((tab) => {
-    ui.online.tabLoadedAt[tab] = cached.at || Date.now();
-  });
+  // Mark a tab warm only when that tab's data was actually cached.
+  const at = cached.at || Date.now();
+  if (onlineProfileReady()) ui.online.tabLoadedAt.account = at;
+  if (ui.online.friendsLoaded) ui.online.tabLoadedAt.friends = at;
+  if (arr(cached.leaderboard).length || (cached.leaderboards && Object.keys(cached.leaderboards).length)) {
+    ui.online.tabLoadedAt.ranks = at;
+  }
+  if (arr(cached.feed).length) ui.online.tabLoadedAt.feed = at;
   return true;
 }
 
@@ -579,8 +599,31 @@ function playtimePayload() {
   });
 }
 
+function accountProfilePaintStale() {
+  if (ui.view !== "online" || ui.onlineTab !== "account" || ui.online.accountEdited) return false;
+  if (!onlineProfileReady()) return false;
+  const profile = ui.online.profile || {};
+  const username = document.getElementById("online-username");
+  if (!username) return true;
+  const display = document.getElementById("online-display");
+  const bio = document.getElementById("online-bio");
+  const avatar = document.querySelector(".online-head .online-avatar img");
+  const shownAvatar = avatar ? avatar.getAttribute("src") || "" : "";
+  return (username.value || "") !== (profile.username || "")
+    || ((display && display.value) || "") !== (profile.displayName || "")
+    || ((bio && bio.value) || "") !== (profile.bio || "")
+    || (!!profile.avatarUrl && shownAvatar !== profile.avatarUrl);
+}
+
 function paintOnlineIfVisible(force) {
-  if (ui.view === "online" && !editingText("#view")) render(!!force);
+  if (ui.view !== "online") return;
+  // Account fields can be focused before the profile arrives. Fill them unless the user has typed.
+  if (accountProfilePaintStale()) {
+    render(true);
+    ui.online.accountEdited = false;
+    return;
+  }
+  if (!editingText("#view")) render(!!force);
 }
 
 function onlineProfileReady() {
@@ -599,10 +642,8 @@ function onlineTabParts(tab, opts) {
     ? (tab === "account" ? ["sync"] : [])
     : ["profile", "privacy", "preferences", "sync"];
   if (tab === "friends") {
-    const parts = core.concat(["friends", "live"]);
-    const ofFriendsStale = !onlineOfFriendsAt || (Date.now() - onlineOfFriendsAt > ONLINE_OF_FRIENDS_CACHE_MS);
-    if (ofFriendsStale || !arr(ui.online.ofFriends).length) parts.push("ofFriends");
-    return parts;
+    // First paint is friends + live only. Suggestions and playtime load after the list is on screen.
+    return core.concat(["friends", "live"]);
   }
   // Ranks: one board per request — never load all 7 snapshot boards on first paint.
   if (tab === "ranks") return core.concat(["leaderboard"]);
@@ -667,9 +708,15 @@ function applyOnlineBundle(data) {
     ui.online.privacy = Object.assign({}, data.privacy || {}, ui.privacyHold || {});
   }
   if (data.preferences !== undefined) ui.online.preferences = data.preferences || null;
-  if (data.friends !== undefined) ui.online.friends = arr(data.friends);
+  if (data.friends !== undefined) {
+    ui.online.friends = arr(data.friends);
+    ui.online.friendsLoaded = true;
+    if (data.fastFriends) ui.online.friendsDetailed = false;
+    else ui.online.friendsDetailed = true;
+  }
   if (data.pending !== undefined) ui.online.pending = arr(data.pending);
   if (data.ofFriends !== undefined) ui.online.ofFriends = arr(data.ofFriends);
+  if (data.steamKnown !== undefined) ui.online.steamKnown = arr(data.steamKnown);
   if (data.leaderboards !== undefined && data.leaderboards && typeof data.leaderboards === "object") {
     ui.online.leaderboards = Object.assign({}, ui.online.leaderboards || {}, data.leaderboards);
   }
@@ -769,6 +816,83 @@ async function syncLiveActivity(force) {
   }
 }
 
+async function loadOnlineProfileNow(signal) {
+  if (!ui.online.token) return false;
+  try {
+    const data = await onlineApi("/api/me/profile", { signal, quiet: true });
+    if (!data) return false;
+    if (data.user) ui.online.user = data.user;
+    if (data.profile) ui.online.profile = data.profile;
+    cacheOnlineState();
+    paintOnlineIfVisible(false);
+    return onlineProfileReady();
+  } catch (error) {
+    if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) throw error;
+    return false;
+  }
+}
+
+function scheduleFriendsExtras() {
+  if (!ui.online.token) return;
+  const ofFriendsStale = !onlineOfFriendsAt || (Date.now() - onlineOfFriendsAt > ONLINE_OF_FRIENDS_CACHE_MS);
+  const needDetail = !ui.online.friendsDetailed;
+  const needSuggest = ofFriendsStale || !arr(ui.online.ofFriends).length;
+  if (needDetail || needSuggest) {
+    const parts = [];
+    if (needDetail) parts.push("friends", "live");
+    if (needSuggest) parts.push("ofFriends");
+    onlineApi(
+      "/api/online/bundle?parts=" + encodeURIComponent(parts.join(",")) +
+      "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
+      "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
+      "&limit=50",
+      { quiet: true }
+    ).then((extra) => {
+      if (!extra) return;
+      applyOnlineBundle(extra);
+      if (parts.indexOf("ofFriends") >= 0) onlineOfFriendsAt = Date.now();
+      paintOnlineIfVisible(false);
+    }).catch(() => {});
+  }
+  loadSteamKnownPeople();
+}
+
+async function loadSteamKnownPeople() {
+  if (!ui.online.token) return;
+  if (onlineSteamKnownAt && Date.now() - onlineSteamKnownAt < ONLINE_OF_FRIENDS_CACHE_MS && arr(ui.online.steamKnown).length) {
+    return;
+  }
+  try {
+    const local = await api("/api/steam/friends", { quiet: true });
+    const steamId = local && local.steamId ? String(local.steamId) : "";
+    const friends = arr(local && local.friends);
+    if (!steamId && !friends.length) {
+      ui.online.steamKnown = [];
+      return;
+    }
+    const data = await onlineApi("/api/me/steam", {
+      method: "POST",
+      quiet: true,
+      body: {
+        steamId: steamId || null,
+        friendSteamIds: friends.map((item) => String(item.steamId || "")).filter(Boolean).slice(0, 2000)
+      }
+    });
+    const names = Object.create(null);
+    friends.forEach((item) => {
+      if (item && item.steamId && item.name) names[String(item.steamId)] = item.name;
+    });
+    ui.online.steamKnown = arr(data && data.known).map((user) => Object.assign({}, user, {
+      steamName: user.steamId && names[String(user.steamId)] || user.steamName || ""
+    }));
+    onlineSteamKnownAt = Date.now();
+    cacheOnlineState();
+    if (ui.view === "online" && ui.onlineTab === "friends") paintOnlineIfVisible(false);
+  } catch (_) {
+    // Steam matching is optional; Friends still works without it.
+  }
+}
+
 async function refreshOnline(force, opts) {
   if (!ui.online.token) return false;
   if (!ui.online.user) hydrateOnlineFromCache();
@@ -780,28 +904,33 @@ async function refreshOnline(force, opts) {
     ui.online.tabLoadedAt = Object.create(null);
     ui.online.loadedAt = 0;
     onlineOfFriendsAt = 0;
+    onlineSteamKnownAt = 0;
+    ui.online.friendsDetailed = false;
   }
   const tabAt = (ui.online.tabLoadedAt && ui.online.tabLoadedAt[tab]) || 0;
   const age = tabAt ? Date.now() - tabAt : Infinity;
   const fresh = !!ui.online.user && age < ONLINE_TAB_CACHE_MS;
   const warm = !!ui.online.user && age < ONLINE_CACHE_MS;
+  const tabReady = tab !== "friends" || !!ui.online.friendsLoaded;
 
-  if (!force && !revalidate && fresh && onlineAccountWarm()) {
+  if (!force && !revalidate && fresh && onlineAccountWarm() && tabReady) {
     syncLiveActivity(false);
+    if (tab === "friends") scheduleFriendsExtras();
     // Stale-while-revalidate once — background fetch bypasses the fresh short-circuit.
     if (age >= ONLINE_STALE_MS && !ui.onlineBusy && !background) {
       setTimeout(() => {
-        if (!ui.online.token || ui.onlineBusy) return;
+        if (!ui.online.token || ui.onlineBusy || onlineFetchInFlight) return;
         refreshOnline(false, { tab, soft: true, background: true, revalidate: true });
       }, 0);
     }
     return true;
   }
-  if (!force && !revalidate && warm && tabAt && onlineAccountWarm()) {
+  if (!force && !revalidate && warm && tabAt && onlineAccountWarm() && tabReady) {
     syncLiveActivity(false);
+    if (tab === "friends") scheduleFriendsExtras();
     if (!ui.onlineBusy && !background) {
       setTimeout(() => {
-        if (!ui.online.token || ui.onlineBusy) return;
+        if (!ui.online.token || ui.onlineBusy || onlineFetchInFlight) return;
         refreshOnline(false, { tab, soft: true, background: true, revalidate: true });
       }, 0);
     }
@@ -810,7 +939,7 @@ async function refreshOnline(force, opts) {
 
   // Soft / optimistic path: keep showing cached Online data; never block with a busy spinner.
   const hadUser = !!ui.online.user;
-  if (ui.onlineBusy) {
+  if (ui.onlineBusy || onlineFetchInFlight) {
     onlineRefreshQueued = { force: !!force, tab, soft: true, background: true, revalidate: true };
     return false;
   }
@@ -819,31 +948,37 @@ async function refreshOnline(force, opts) {
     paintOnlineIfVisible(false);
   }
   ui.onlineError = "";
-  if (onlineFetchAbort) {
-    try { onlineFetchAbort.abort(); } catch (_) {}
-  }
+  onlineFetchInFlight = true;
   onlineFetchAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
   const signal = onlineFetchAbort && onlineFetchAbort.signal;
   try {
+    if (tab === "account" || !onlineProfileReady()) {
+      await loadOnlineProfileNow(signal);
+    }
     const parts = onlineTabParts(tab, { lean: !force && soft && onlineAccountWarm(), force: force || !onlineAccountWarm() });
     if (!onlineAccountWarm() && parts.indexOf("profile") < 0) parts.unshift("profile", "privacy", "preferences");
     if (!parts.length) {
       ui.onlineBusy = false;
       return true;
     }
+    const fastFriends = tab === "friends" && !ui.online.friendsDetailed;
     const query = "/api/online/bundle?parts=" + encodeURIComponent(parts.join(",")) +
       "&scope=" + encodeURIComponent(ui.onlineScope || "global") +
       "&kind=" + encodeURIComponent(ui.onlineBoard || "hours") +
-      "&limit=50";
+      "&limit=50" +
+      (fastFriends ? "&fast=1" : "");
     const data = await onlineApi(query, { signal, quiet: background });
+    if (data && fastFriends) data.fastFriends = true;
     applyOnlineBundle(data);
-    if (parts.indexOf("ofFriends") >= 0) onlineOfFriendsAt = Date.now();
     ui.online.loadedAt = Date.now();
     if (!ui.online.tabLoadedAt) ui.online.tabLoadedAt = Object.create(null);
-    ui.online.tabLoadedAt[tab] = Date.now();
+    if (tab !== "friends" || (data && data.friends !== undefined)) {
+      ui.online.tabLoadedAt[tab] = Date.now();
+    }
     ui.onlineBusy = false;
     paintOnlineIfVisible(false);
 
+    if (tab === "friends") scheduleFriendsExtras();
     // Soft-prefetch lean rank boards only after the visible board paints.
     if (tab === "ranks") scheduleRanksPrefetch();
     syncLiveActivity(!!force);
@@ -871,6 +1006,7 @@ async function refreshOnline(force, opts) {
     paintOnlineIfVisible(false);
     return false;
   } finally {
+    onlineFetchInFlight = false;
     ui.onlineBusy = false;
   }
 }
@@ -1569,6 +1705,28 @@ function noteUnlocks() {
   seenUnlocks = open;
 }
 
+function hostChromeColor(value, fallback) {
+  const raw = String(value || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+  const rgb = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!rgb) return fallback;
+  return "#" + [rgb[1], rgb[2], rgb[3]].map((part) => Number(part).toString(16).padStart(2, "0")).join("");
+}
+
+function syncHostChrome() {
+  const style = getComputedStyle(document.documentElement);
+  const bg = hostChromeColor(style.getPropertyValue("--bg"), "#060a18");
+  const text = hostChromeColor(style.getPropertyValue("--text"), "#eef3ff");
+  const dark = (style.colorScheme || "dark").indexOf("light") < 0;
+  document.documentElement.style.background = bg;
+  const payload = { type: "chrome", dark: dark, bg: bg, text: text };
+  try {
+    if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+      window.chrome.webview.postMessage(payload);
+    }
+  } catch (_) {}
+}
+
 function applyTheme(name) {
   const match = THEMES.find((theme) => theme.id === name);
   const theme = match && themeOpen(match) ? match.id : "ink";
@@ -1577,6 +1735,7 @@ function applyTheme(name) {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("playlog-theme", theme);
   if (!same) paintThemes();
+  syncHostChrome();
 }
 applyTheme(localStorage.getItem("playlog-theme") || "ink");
 
@@ -1751,6 +1910,50 @@ function toast(message) {
   el.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+}
+
+function closeAskDialog(result) {
+  const layer = document.getElementById("ask");
+  if (layer) layer.hidden = true;
+  const pending = askDialogState;
+  askDialogState = null;
+  if (pending) pending(!!result);
+}
+
+function askDialog(opts) {
+  const options = opts || {};
+  return new Promise((resolve) => {
+    if (askDialogState) closeAskDialog(false);
+    askDialogState = resolve;
+    const layer = document.getElementById("ask");
+    const title = document.getElementById("ask-title");
+    const body = document.getElementById("ask-body");
+    const ok = document.getElementById("ask-ok");
+    const cancel = document.getElementById("ask-cancel");
+    if (!layer || !title || !body || !ok || !cancel) {
+      askDialogState = null;
+      resolve(false);
+      return;
+    }
+    title.textContent = options.title || "Playlog";
+    body.textContent = options.body || "";
+    ok.textContent = options.confirmLabel || "OK";
+    cancel.textContent = options.cancelLabel || "Cancel";
+    cancel.hidden = options.cancel === false;
+    layer.hidden = false;
+    ok.focus();
+  });
+}
+
+function askConfirm(body, opts) {
+  const options = opts || {};
+  return askDialog({
+    title: options.title || "Playlog",
+    body: body,
+    confirmLabel: options.confirmLabel || "Continue",
+    cancelLabel: options.cancelLabel || "Cancel",
+    cancel: true
+  });
 }
 function setBanner(text) {
   const el = document.getElementById("banner");
@@ -2066,8 +2269,11 @@ function viewKey(viewName) {
       o.user && o.user.id || "",
       o.profile && o.profile.username || "",
       o.profile && o.profile.displayName || "",
+      o.profile && o.profile.bio || "",
       o.profile && o.profile.avatarUrl || "",
       o.friends.length,
+      o.friendsLoaded ? 1 : 0,
+      arr(o.steamKnown).map((user) => user.username || "").join(","),
       friendsFp,
       o.pending.length,
       o.ofFriends.length,
@@ -2679,9 +2885,12 @@ function onlineFriendsHtml() {
   const incoming = pending.filter((item) => item.direction === "incoming");
   const outgoing = pending.filter((item) => item.direction === "outgoing");
   const suggestions = ui.online.ofFriends;
+  const steamKnown = arr(ui.online.steamKnown);
   const friendRows = friends.length
     ? friends.map((item) => onlineFriendCard(item)).join("")
-    : `<p class="muted">No friends yet. Send a request by username.</p>`;
+    : (ui.online.friendsLoaded
+      ? `<p class="muted">No friends yet. Send a request by username.</p>`
+      : `<p class="muted">Loading friends…</p>`);
   const incomingRows = incoming.length
     ? incoming.map((item) => onlinePersonRow(item.user, `
         <button type="button" class="primary" data-act="online-friend-accept" data-id="${esc(item.id)}">Accept</button>
@@ -2696,6 +2905,11 @@ function onlineFriendsHtml() {
         <span class="meta">${esc(String(user.mutualFriendCount || 0))} mutual</span>
         <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
     : `<p class="muted">No suggestions yet.</p>`;
+  const steamRows = steamKnown.length
+    ? steamKnown.map((user) => onlinePersonRow(user, `
+        <span class="meta">${esc(user.steamName ? user.steamName : "Steam friend")}</span>
+        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
+    : "";
   return `<div class="online-friends-layout">
     ${onlineLiveStripHtml()}
     <section class="panel online-friends-panel">
@@ -2710,6 +2924,7 @@ function onlineFriendsHtml() {
         <div class="actions"><button type="button" class="primary" data-act="online-friend-request">Send request</button></div>
       </section>
       ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
+      ${steamRows ? `<section class="panel"><h2>People you already know</h2><p class="meta">Steam friends who already have a PlayLog account.</p><div class="stack">${steamRows}</div></section>` : ""}
       <section class="panel">
         <h2>People you may know</h2>
         <div class="stack">${suggestRows}</div>
@@ -3475,6 +3690,7 @@ function setView(view) {
   if (view === "add") loadProcesses();
   if (view === "online" && ui.online.token) {
     if (!ui.online.user) hydrateOnlineFromCache();
+    if (ui.onlineTab === "account" && !onlineProfileReady()) loadOnlineProfileNow();
     refreshOnline(!onlineAccountWarm(), { tab: ui.onlineTab, revalidate: true });
   }
   // Soft render keeps warm panes (and their loaded cover imgs) across tab switches.
@@ -3793,6 +4009,7 @@ async function onClick(event) {
       body.bio = bio;
       const data = await onlineApi("/api/me/profile", { method: "PATCH", body });
       ui.online.profile = data.profile || ui.online.profile;
+      ui.online.accountEdited = false;
       toast("Profile saved");
       await refreshOnline(true);
     } catch (error) {
@@ -3944,10 +4161,11 @@ async function onClick(event) {
       toast("Pushed library (" + count + " games, rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
     } catch (error) {
       if (error && error.conflict) {
-        const force = window.confirm(
+        const force = await askConfirm(
           "Cloud library changed on another device (rev " +
           ((error.data && error.data.sync && error.data.sync.libraryRevision) || "?") +
-          "). Force push this PC and overwrite the cloud copy?"
+          "). Force push this PC and overwrite the cloud copy?",
+          { title: "Cloud library changed", confirmLabel: "Force push" }
         );
         if (force) {
           try {
@@ -4030,11 +4248,15 @@ async function onClick(event) {
     return;
   }
   if (act === "clear-library") {
-    const ok = window.confirm(
-      "Clear your entire local library?\n\nThis removes every game and play session on this PC. It cannot be undone here. Your Online cloud copy is not deleted unless you push afterward."
+    const ok = await askConfirm(
+      "Clear your entire local library? This removes every game and play session on this PC. It cannot be undone here. Your Online cloud copy is not deleted unless you push afterward.",
+      { title: "Clear library", confirmLabel: "Clear library" }
     );
     if (!ok) return;
-    const sure = window.confirm("Are you sure? This permanently empties the local library.");
+    const sure = await askConfirm("This permanently empties the local library.", {
+      title: "Are you sure?",
+      confirmLabel: "Empty library"
+    });
     if (!sure) return;
     ui.onlineBusy = true;
     render(true);
@@ -4064,12 +4286,16 @@ async function onClick(event) {
     if (input) input.value = "";
     // Optimistic outgoing pending row when we already know the person from suggestions/lookup.
     const known = arr(ui.online.ofFriends).find((user) => (user.username || "").toLowerCase() === username)
+      || arr(ui.online.steamKnown).find((user) => (user.username || "").toLowerCase() === username)
       || (ui.online.lookedUp && ui.online.lookedUp.profile && (ui.online.lookedUp.profile.username || "").toLowerCase() === username
         ? ui.online.lookedUp.profile
         : null);
     const tempId = "local-" + username;
+    const prevOfFriends = ui.online.ofFriends;
+    const prevSteamKnown = ui.online.steamKnown;
     if (known) {
       ui.online.ofFriends = arr(ui.online.ofFriends).filter((user) => (user.username || "").toLowerCase() !== username);
+      ui.online.steamKnown = arr(ui.online.steamKnown).filter((user) => (user.username || "").toLowerCase() !== username);
       ui.online.pending = arr(ui.online.pending).concat([{
         id: tempId,
         status: "pending",
@@ -4085,6 +4311,8 @@ async function onClick(event) {
     }).catch((error) => {
       if (known) {
         ui.online.pending = arr(ui.online.pending).filter((item) => item.id !== tempId);
+        ui.online.ofFriends = prevOfFriends;
+        ui.online.steamKnown = prevSteamKnown;
         paintOnlineIfVisible(true);
       }
       toast(error.message || "Could not send request");
@@ -4254,7 +4482,11 @@ async function onClick(event) {
     return;
   }
   if (act === "restart-client") {
-    if (!window.confirm("Restart Playlog?\n\nThe app will close briefly and reopen. Open games keep tracking after restart.")) return;
+    const restart = await askConfirm("The app will close briefly and reopen. Open games keep tracking after restart.", {
+      title: "Restart Playlog?",
+      confirmLabel: "Restart"
+    });
+    if (!restart) return;
     toast("Restarting Playlog");
     showBusy();
     try { await api("/api/restart", { method: "POST", body: {} }); }
@@ -4546,6 +4778,22 @@ async function addManual() {
 }
 
 document.body.addEventListener("click", (event) => { onClick(event); });
+document.getElementById("ask-ok").addEventListener("click", () => closeAskDialog(true));
+document.getElementById("ask-cancel").addEventListener("click", () => closeAskDialog(false));
+document.getElementById("ask").addEventListener("click", (event) => {
+  if (event.target && event.target.id === "ask") closeAskDialog(false);
+});
+document.addEventListener("keydown", (event) => {
+  const layer = document.getElementById("ask");
+  if (!layer || layer.hidden) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeAskDialog(false);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    closeAskDialog(true);
+  }
+});
 document.body.addEventListener("submit", (event) => {
   const button = event.target.querySelector && event.target.querySelector("[data-kind]");
   if (!button) return;
@@ -4572,6 +4820,9 @@ document.body.addEventListener("input", (event) => {
     fieldTimers.exe = setTimeout(() => { if (target.value.trim().length > 3) identifyManual(target.value.trim()); }, 500);
   }
   if (target.dataset.field === "name" || target.dataset.field === "notes") scheduleField(target);
+  if (target.id === "online-username" || target.id === "online-display" || target.id === "online-bio") {
+    ui.online.accountEdited = true;
+  }
 });
 document.getElementById("q").addEventListener("input", (event) => {
   ui.query = event.target.value;

@@ -364,6 +364,10 @@ function Invoke-Route {
         return
     }
 
+    if ($method -eq 'GET' -and $path -eq '/api/steam/friends') {
+        Send-Json $Stream 200 (Get-PlaylogSteamFriends)
+        return
+    }
     if ($method -eq 'GET' -and $path -eq '/api/snapshot') { Send-Snapshot $Stream -Request $Request; return }
     if ($method -eq 'GET' -and $path -eq '/api/changes') {
         Send-Json $Stream 200 @{ version = (Get-PlaylogLocalVersion); notes = (Get-PlaylogLocalNotes) }

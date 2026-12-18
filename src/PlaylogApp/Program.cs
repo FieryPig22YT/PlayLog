@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -129,6 +131,18 @@ namespace Playlog
         int navWatchGen;
         int bootFailsafeGen;
         int paintPollGen;
+        Color chromeBg = Color.FromArgb(6, 10, 24);
+        Color chromeText = Color.FromArgb(238, 243, 255);
+        Color chromeAccent = Color.FromArgb(92, 225, 255);
+        bool chromeDark = true;
+        const int DwmwaUseImmersiveDarkMode = 20;
+        const int DwmwaUseImmersiveDarkModeLegacy = 19;
+        const int DwmwaBorderColor = 34;
+        const int DwmwaCaptionColor = 35;
+        const int DwmwaTextColor = 36;
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         const string AppUrl = "http://127.0.0.1:48123/";
         const string ReadyUrl = "http://127.0.0.1:48123/api/ready";
         const int WmXButtonDown = 0x020B;
@@ -151,15 +165,15 @@ namespace Playlog
             Height = 840;
             MinimumSize = new Size(480, 420);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(6, 10, 24);
+            BackColor = chromeBg;
             string iconPath = Path.Combine(root, "playlog.ico");
             if (File.Exists(iconPath)) Icon = new Icon(iconPath);
 
             status = new Label();
             status.Dock = DockStyle.Fill;
             status.TextAlign = ContentAlignment.MiddleCenter;
-            status.ForeColor = Color.FromArgb(92, 225, 255);
-            status.BackColor = Color.FromArgb(6, 10, 24);
+            status.ForeColor = chromeAccent;
+            status.BackColor = chromeBg;
             status.Font = new Font("Segoe UI", 16f);
             status.Text = "Starting Playlog…";
 
@@ -183,7 +197,9 @@ namespace Playlog
             menu.Items.Add(restartItem);
             menu.Items.Add(quitItem);
             tray.ContextMenuStrip = menu;
+            ApplyTrayTheme(menu);
             tray.DoubleClick += delegate { ShowPlaylog(); };
+            ApplyChromeTheme();
 
             backFilter = new BackMessageFilter(this);
             Application.AddMessageFilter(backFilter);
@@ -199,13 +215,20 @@ namespace Playlog
         {
             WebView2 next = new WebView2();
             next.Dock = DockStyle.Fill;
-            next.DefaultBackgroundColor = Color.FromArgb(6, 10, 24);
+            next.DefaultBackgroundColor = chromeBg;
             return next;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyChromeTheme();
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            ApplyChromeTheme();
             if (startHidden && !shown) Hide();
             KickoffTracker();
             BeginInvoke(new Action(OpenSplashThenApp));
@@ -331,7 +354,93 @@ namespace Playlog
             view.CoreWebView2.SourceChanged += OnSourceChanged;
             view.CoreWebView2.HistoryChanged += OnHistoryChanged;
             view.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
+            view.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             HookAcceleratorKeys();
+            ApplyChromeTheme();
+        }
+
+        void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                string json = e.WebMessageAsJson ?? "";
+                if (json.IndexOf("\"chrome\"", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    json.IndexOf("chrome", StringComparison.OrdinalIgnoreCase) < 0) return;
+                bool dark = json.IndexOf("\"dark\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                    || json.IndexOf("\"dark\": true", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (json.IndexOf("\"dark\":false", StringComparison.OrdinalIgnoreCase) >= 0
+                    || json.IndexOf("\"dark\": false", StringComparison.OrdinalIgnoreCase) >= 0) dark = false;
+                Color bg = ParseChromeColor(json, "bg", chromeBg);
+                Color text = ParseChromeColor(json, "text", chromeText);
+                chromeDark = dark;
+                chromeBg = bg;
+                chromeText = text;
+                chromeAccent = dark ? Color.FromArgb(92, 225, 255) : text;
+                if (InvokeRequired) BeginInvoke(new Action(ApplyChromeTheme));
+                else ApplyChromeTheme();
+            }
+            catch { }
+        }
+
+        static Color ParseChromeColor(string json, string key, Color fallback)
+        {
+            try
+            {
+                Match match = Regex.Match(json ?? "", "\"" + key + "\"\\s*:\\s*\"(#[0-9A-Fa-f]{6})\"");
+                if (!match.Success) return fallback;
+                return ColorTranslator.FromHtml(match.Groups[1].Value);
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        static int ColorRef(Color color)
+        {
+            return color.R | (color.G << 8) | (color.B << 16);
+        }
+
+        void ApplyChromeTheme()
+        {
+            BackColor = chromeBg;
+            if (status != null)
+            {
+                status.BackColor = chromeBg;
+                status.ForeColor = chromeAccent;
+            }
+            if (view != null)
+            {
+                try { view.DefaultBackgroundColor = chromeBg; } catch { }
+            }
+            if (tray != null && tray.ContextMenuStrip != null) ApplyTrayTheme(tray.ContextMenuStrip);
+            if (!IsHandleCreated) return;
+            int dark = chromeDark ? 1 : 0;
+            try
+            {
+                if (DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref dark, 4) != 0)
+                    DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkModeLegacy, ref dark, 4);
+            }
+            catch { }
+            int caption = ColorRef(chromeBg);
+            int text = ColorRef(chromeText);
+            int border = ColorRef(chromeBg);
+            try { DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref caption, 4); } catch { }
+            try { DwmSetWindowAttribute(Handle, DwmwaTextColor, ref text, 4); } catch { }
+            try { DwmSetWindowAttribute(Handle, DwmwaBorderColor, ref border, 4); } catch { }
+        }
+
+        void ApplyTrayTheme(ContextMenuStrip menu)
+        {
+            if (menu == null) return;
+            menu.BackColor = chromeBg;
+            menu.ForeColor = chromeText;
+            menu.RenderMode = ToolStripRenderMode.System;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                item.BackColor = chromeBg;
+                item.ForeColor = chromeText;
+            }
         }
 
         void HookAcceleratorKeys()

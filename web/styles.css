@@ -1497,6 +1497,8 @@ body.exiting #busy-bar { opacity: 0; }
   backdrop-filter: blur(3px);
 }
 .update-layer[hidden] { display: none; }
+#ask { z-index: 70; }
+#ask-body { white-space: pre-line; margin: 8px 0 18px; }
 .update-card {
   width: min(460px, 100%);
   max-height: min(80vh, 100%);

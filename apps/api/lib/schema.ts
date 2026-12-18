@@ -257,6 +257,22 @@ export const syncState = pgTable("sync_state", {
     .notNull(),
 });
 
+/** Private Steam account link used only to match local Steam friends to PlayLog users. */
+export const steamLinks = pgTable(
+  "steam_links",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    steamId: text("steam_id").notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (t) => [uniqueIndex("steam_links_steam_id_uidx").on(t.steamId)],
+);
+
 export type Profile = typeof profiles.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
 export type PlaytimeAggregate = typeof playtimeAggregates.$inferSelect;

@@ -47,7 +47,8 @@ function parseParts(request: Request) {
   );
 }
 
-async function loadFriendsBundle(userId: string) {
+async function loadFriendsBundle(userId: string, opts?: { playtime?: boolean }) {
+  const withPlaytime = !opts || opts.playtime !== false;
   const rows = await db
     .select()
     .from(friendships)
@@ -70,7 +71,9 @@ async function loadFriendsBundle(userId: string) {
     profilesByUserIds(otherIds),
     liveByUserIds(acceptedIds),
     privacyByUserIds(acceptedIds),
-    playtimeTotalsByUserIds(userId, acceptedIds),
+    withPlaytime
+      ? playtimeTotalsByUserIds(userId, acceptedIds)
+      : Promise.resolve(new Map()),
   ]);
 
   const enriched = rows.map((row) => {
@@ -200,6 +203,7 @@ export async function GET(request: Request) {
   const scope =
     url.searchParams.get("scope") === "friends" ? "friends" : "global";
   const limit = Math.min(Number(url.searchParams.get("limit") || 50), 100);
+  const fastFriends = url.searchParams.get("fast") === "1";
 
   const out: Record<string, unknown> = {};
   const tasks: Array<Promise<void>> = [];
@@ -287,9 +291,10 @@ export async function GET(request: Request) {
   if (parts.has("friends")) {
     tasks.push(
       (async () => {
-        const friends = await loadFriendsBundle(selfId);
+        const friends = await loadFriendsBundle(selfId, { playtime: !fastFriends });
         out.friends = friends.friends;
         out.pending = friends.pending;
+        out.fastFriends = fastFriends;
         sharedFriendIds = friends.acceptedIds;
       })(),
     );
