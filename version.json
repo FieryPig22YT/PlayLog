@@ -1,10 +1,8 @@
 {
-  "version": "1.4.34",
+  "version": "1.4.35",
   "notes": [
-    "Missing covers retry after a timeout without becoming a permanent skip, and retries yield so the library stays fast",
-    "Account and profiles can show Discord and Steam links",
-    "Friends show Idle or In a game; battle details appear only when a game actually exposes them",
-    "Online friends can be filtered by status and compared by hours, games, or session",
-    "Update checks and friend status refresh less often so the app stays snappier"
+    "Online stays signed in after an update or restart",
+    "Signing in loads the real profile photo, name, and fields right away",
+    "Logged hours and the ranks page use the same playtime totals"
   ]
 }

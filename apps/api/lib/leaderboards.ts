@@ -114,10 +114,12 @@ function achievementCount(snapshot: LibraryCloudSnapshot | null | undefined) {
 }
 
 function formatHoursLabel(seconds: number) {
-  const hours = seconds / 3600;
-  if (hours >= 100) return `${Math.round(hours)}h`;
-  if (hours >= 10) return `${hours.toFixed(1)}h`;
-  return `${hours.toFixed(2)}h`;
+  // Same rounding as the desktop "logged" total.
+  const total = Math.max(0, Number(seconds) || 0);
+  if (total < 30) return "0m";
+  if (total < 3600) return `${Math.round(total / 60)}m`;
+  const shown = Math.round((total / 3600) * 10) / 10;
+  return `${shown.toFixed(1).replace(/\.0$/, "")}h`;
 }
 
 async function attachProfiles(

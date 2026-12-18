@@ -230,6 +230,7 @@ function autoSignInEnabled() {
 function saveAutoSignIn(on) {
   ui.online.autoSignIn = !!on;
   try { localStorage.setItem(ONLINE_AUTOSIGNIN_KEY, on ? "1" : "0"); } catch (_) {}
+  persistOnlineSessionSoon();
 }
 function loadUi() {
   try {
@@ -269,6 +270,56 @@ function saveOnlineToken(token) {
     if (token) localStorage.setItem(ONLINE_TOKEN_KEY, token);
     else localStorage.removeItem(ONLINE_TOKEN_KEY);
   } catch (_) {}
+  persistOnlineSessionSoon();
+}
+
+let onlineSessionWrite = Promise.resolve();
+let onlineSessionBoot = Promise.resolve();
+
+function persistOnlineSessionSoon() {
+  onlineSessionWrite = onlineSessionWrite.then(() => persistOnlineSessionNow()).catch(() => {});
+  return onlineSessionWrite;
+}
+
+async function persistOnlineSessionNow() {
+  let token = "";
+  try { token = localStorage.getItem(ONLINE_TOKEN_KEY) || ""; } catch (_) { token = ui.online.token || ""; }
+  try {
+    await api("/api/online/session", {
+      method: "PUT",
+      quiet: true,
+      timeoutMs: 4000,
+      body: { token: token || "", autoSignIn: ui.online.autoSignIn !== false }
+    });
+  } catch (_) {}
+}
+
+async function restoreOnlineSessionFromDisk() {
+  let saved = null;
+  try {
+    saved = await api("/api/online/session", { quiet: true, timeoutMs: 4000 });
+  } catch (_) {
+    saved = null;
+  }
+  let storedAuto = null;
+  try { storedAuto = localStorage.getItem(ONLINE_AUTOSIGNIN_KEY); } catch (_) {}
+  if (storedAuto == null && saved && typeof saved.autoSignIn === "boolean") {
+    ui.online.autoSignIn = saved.autoSignIn;
+    try { localStorage.setItem(ONLINE_AUTOSIGNIN_KEY, saved.autoSignIn ? "1" : "0"); } catch (_) {}
+  }
+  ui.online.autoSignIn = autoSignInEnabled();
+  if (!ui.online.autoSignIn) {
+    ui.online.token = "";
+    return;
+  }
+  let token = "";
+  try { token = localStorage.getItem(ONLINE_TOKEN_KEY) || ""; } catch (_) { token = ""; }
+  if (!token && saved && saved.token) token = String(saved.token);
+  if (!token) return;
+  const changed = token !== ui.online.token;
+  saveOnlineToken(token);
+  if (changed || !ui.online.user) hydrateOnlineFromCache();
+  if (ui.online.user && ui.view === "online") render(true);
 }
 
 function esc(value) {
@@ -591,22 +642,34 @@ function gameKeyFor(game) {
 }
 
 function playtimePayload() {
-  return games().filter((game) => !game.hidden).slice(0, 2000).map((game) => {
+  // Same non-hidden library totals the sidebar "logged" figure uses.
+  const byKey = Object.create(null);
+  games().filter((game) => !game.hidden).forEach((game) => {
     const played = sessions().filter((session) => session.gameId === game.id && session.source !== "import");
     let lastPlayedAt = null;
     if (game.lastPlayed) {
       const date = new Date(game.lastPlayed);
       if (!Number.isNaN(date.getTime())) lastPlayedAt = date.toISOString();
     }
-    return {
-      gameKey: gameKeyFor(game),
-      gameName: game.name || "Game",
-      steamAppId: game.platform === "steam" && game.appId ? String(game.appId) : null,
-      totalSeconds: Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0)),
-      sessionCount: played.length,
-      lastPlayedAt
-    };
+    const gameKey = gameKeyFor(game);
+    const totalSeconds = Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0));
+    const prior = byKey[gameKey];
+    if (!prior) {
+      byKey[gameKey] = {
+        gameKey,
+        gameName: game.name || "Game",
+        steamAppId: game.platform === "steam" && game.appId ? String(game.appId) : null,
+        totalSeconds,
+        sessionCount: played.length,
+        lastPlayedAt
+      };
+      return;
+    }
+    prior.totalSeconds += totalSeconds;
+    prior.sessionCount += played.length;
+    if (lastPlayedAt && (!prior.lastPlayedAt || lastPlayedAt > prior.lastPlayedAt)) prior.lastPlayedAt = lastPlayedAt;
   });
+  return Object.keys(byKey).slice(0, 2000).map((key) => byKey[key]);
 }
 
 function accountProfilePaintStale() {
@@ -981,7 +1044,8 @@ async function refreshOnline(force, opts) {
 
   // Soft / optimistic path: keep showing cached Online data; never block with a busy spinner.
   const hadUser = !!ui.online.user;
-  if (ui.onlineBusy || onlineFetchInFlight) {
+  // Sign-in and save set onlineBusy as a button lock. A forced refresh still has to run.
+  if (onlineFetchInFlight || (ui.onlineBusy && !force)) {
     onlineRefreshQueued = { force: !!force, tab, soft: true, background: true, revalidate: true };
     return false;
   }
@@ -1027,6 +1091,9 @@ async function refreshOnline(force, opts) {
     ensureLibraryAutosyncLoop();
     await maybeRestoreCloudLibrary();
     if (tab === "account" || force) scheduleLibraryAutosync("online-ready");
+    if (tab === "ranks" || (ui.view === "online" && ui.onlineTab === "ranks")) {
+      await maybeAlignRankPlaytime();
+    }
     if (onlineRefreshQueued) {
       const next = onlineRefreshQueued;
       onlineRefreshQueued = null;
@@ -1053,16 +1120,36 @@ async function refreshOnline(force, opts) {
   }
 }
 
+async function applyOnlineAuth(data) {
+  if (!data || !data.token) throw new Error("No session token returned");
+  saveOnlineToken(data.token);
+  ui.online.user = data.user || null;
+  ui.online.profile = null;
+  ui.online.accountEdited = false;
+  await persistOnlineSessionNow();
+  await loadOnlineProfileNow();
+  if (!onlineProfileReady()) await loadOnlineProfileNow();
+  const heldBusy = ui.onlineBusy;
+  ui.onlineBusy = false;
+  try {
+    await refreshOnline(true, { tab: "account" });
+  } finally {
+    ui.onlineBusy = heldBusy;
+  }
+  if (!onlineProfileReady()) await loadOnlineProfileNow();
+  if (ui.view === "online") {
+    ui.online.accountEdited = false;
+    render(true);
+  }
+}
+
 async function onlineSignIn(email, password) {
   const data = await onlineApi("/api/auth/sign-in/email", {
     method: "POST",
     body: { email, password },
     keepSession: true
   });
-  if (!data || !data.token) throw new Error("No session token returned");
-  saveOnlineToken(data.token);
-  ui.online.user = data.user || null;
-  await refreshOnline(true);
+  await applyOnlineAuth(data);
 }
 
 async function onlineSignUp(name, email, password) {
@@ -1071,10 +1158,7 @@ async function onlineSignUp(name, email, password) {
     body: { name, email, password },
     keepSession: true
   });
-  if (!data || !data.token) throw new Error("No session token returned");
-  saveOnlineToken(data.token);
-  ui.online.user = data.user || null;
-  await refreshOnline(true);
+  await applyOnlineAuth(data);
 }
 
 async function onlineSignOut() {
@@ -1354,6 +1438,37 @@ async function buildLibraryCloudPayload() {
     sessions: cloudSessions.slice(0, 20000),
     settings: sanitizeSettingsForCloud(raw.settings, ui.snap)
   };
+}
+
+let rankPlaytimeAligning = false;
+
+async function maybeAlignRankPlaytime() {
+  if (!ui.online.token || !ui.snap || rankPlaytimeAligning) return;
+  const rows = onlineBoardRows("hours");
+  const self = rows.find((row) => row && row.isSelf);
+  if (!self) return;
+  const local = Math.max(0, Math.floor(Number(totalSeconds()) || 0));
+  const remote = Math.max(0, Math.floor(Number(self.totalSeconds != null ? self.totalSeconds : self.value) || 0));
+  if (Math.abs(local - remote) < 2) return;
+  rankPlaytimeAligning = true;
+  try {
+    await onlineApi("/api/me/playtime", {
+      method: "PUT",
+      quiet: true,
+      body: { games: playtimePayload() }
+    });
+    const data = await onlineApi(
+      "/api/online/bundle?parts=leaderboard&scope=" + encodeURIComponent(ui.onlineScope || "global") +
+      "&kind=hours&limit=50",
+      { quiet: true }
+    );
+    if (data) applyOnlineBundle(data);
+    paintOnlineIfVisible(false);
+  } catch (_) {
+    // Ranks stay on the last cloud total if playtime sync is unavailable.
+  } finally {
+    rankPlaytimeAligning = false;
+  }
 }
 
 async function syncPlaytimeOnline() {
@@ -3082,10 +3197,12 @@ function onlineBoardRows(kind) {
 }
 
 function onlineRankValue(row, kind) {
-  if (row.label) return row.label;
+  // The signed-in row uses the same local logged total as the sidebar.
+  if (row && row.isSelf && kind === "hours") return formatHours(totalSeconds());
   if (kind === "hours" || kind === "top_game" || kind === "today" || kind === "week") {
     return formatHours(row.totalSeconds != null ? row.totalSeconds : row.value);
   }
+  if (row.label) return row.label;
   if (row.value != null) return String(row.value);
   if (row.totalSeconds != null) return formatHours(row.totalSeconds);
   if (row.gameCount != null) return String(row.gameCount);
@@ -3863,8 +3980,11 @@ function scheduleDeferredBootWork() {
   ui.bootDeferred = true;
   const run = () => {
     if (ui.exiting) return;
-    checkUpdate(false, { quiet: false });
-    if (ui.online.token) refreshOnline(!onlineAccountWarm(), { tab: "account", revalidate: true });
+    Promise.resolve(onlineSessionBoot).catch(() => {}).then(() => {
+      if (ui.exiting) return;
+      checkUpdate(false, { quiet: false });
+      if (ui.online.token) refreshOnline(!onlineAccountWarm(), { tab: "account", revalidate: true });
+    });
   };
   if (typeof requestIdleCallback === "function") {
     requestIdleCallback(run, { timeout: 2200 });
@@ -5199,6 +5319,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 loadUi();
+onlineSessionBoot = restoreOnlineSessionFromDisk();
 ui.updateDismissed = false;
 ui.updateChecked = false;
 ui.updateChecking = false;

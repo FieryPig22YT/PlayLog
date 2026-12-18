@@ -217,6 +217,54 @@ function Send-Bytes {
     $Stream.Flush()
 }
 
+function Get-PlaylogOnlineSessionPath {
+    $dir = $script:DataDir
+    if (-not $dir) { $dir = Join-Path $script:Root 'data' }
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    return Join-Path $dir 'online-session.json'
+}
+
+function Read-PlaylogOnlineSession {
+    $path = Get-PlaylogOnlineSessionPath
+    $token = ''
+    $autoSignIn = $true
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+            if ($raw) {
+                $saved = $raw | ConvertFrom-Json
+                if ($saved -and $saved.token) { $token = [string]$saved.token }
+                if ($saved -and $null -ne $saved.autoSignIn) { $autoSignIn = [bool]$saved.autoSignIn }
+            }
+        } catch {
+            $token = ''
+        }
+    }
+    if ($token.Length -gt 4096) { $token = '' }
+    return @{ token = $token; autoSignIn = $autoSignIn }
+}
+
+function Write-PlaylogOnlineSession {
+    param($Body)
+    $current = Read-PlaylogOnlineSession
+    $token = [string]$current.token
+    $autoSignIn = [bool]$current.autoSignIn
+    if ($Body) {
+        if ($null -ne $Body.token) { $token = [string]$Body.token }
+        if ($null -ne $Body.autoSignIn) { $autoSignIn = [bool]$Body.autoSignIn }
+    }
+    $token = $token.Trim()
+    if ($token.Length -gt 4096 -or $token -match '[\r\n]') { throw 'Session token is not valid.' }
+    $path = Get-PlaylogOnlineSessionPath
+    $payload = @{ token = $token; autoSignIn = $autoSignIn } | ConvertTo-Json -Compress
+    $tmp = $path + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, $payload)
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    return @{ token = $token; autoSignIn = $autoSignIn }
+}
+
 function Send-Json {
     param($Stream, [int]$Status, $Object)
     $json = $Object | ConvertTo-Json -Depth 12 -Compress
@@ -363,6 +411,21 @@ function Invoke-Route {
     # Tiny ready probe for the WinForms host — must stay cheaper than snapshot / index.html.
     if ($method -eq 'GET' -and $path -eq '/api/ready') {
         Send-Json $Stream 200 @{ ok = $true; ready = $true }
+        return
+    }
+
+    # Loopback-only copy of the Online session. WebView local storage is not enough:
+    # a fallback profile or a wiped browser store would otherwise sign the user out.
+    if ($method -eq 'GET' -and $path -eq '/api/online/session') {
+        Send-Json $Stream 200 (Read-PlaylogOnlineSession)
+        return
+    }
+    if ($method -eq 'PUT' -and $path -eq '/api/online/session') {
+        Send-Json $Stream 200 (Write-PlaylogOnlineSession $Request.Body)
+        return
+    }
+    if ($method -eq 'DELETE' -and $path -eq '/api/online/session') {
+        Send-Json $Stream 200 (Write-PlaylogOnlineSession @{ token = '' })
         return
     }
 

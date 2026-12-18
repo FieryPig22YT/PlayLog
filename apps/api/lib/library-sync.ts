@@ -421,7 +421,7 @@ export function playtimeFromLibrary(snapshot: LibraryCloudSnapshot) {
     sessionCounts.set(gameId, (sessionCounts.get(gameId) || 0) + 1);
   }
 
-  return snapshot.games
+  const rows = snapshot.games
     .filter((game) => !game.hidden)
     .slice(0, MAX_GAMES)
     .map((game) => {
@@ -445,6 +445,21 @@ export function playtimeFromLibrary(snapshot: LibraryCloudSnapshot) {
         lastPlayedAt,
       };
     });
+
+  const byKey = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const prior = byKey.get(row.gameKey);
+    if (!prior) {
+      byKey.set(row.gameKey, { ...row });
+      continue;
+    }
+    prior.totalSeconds += row.totalSeconds;
+    prior.sessionCount += row.sessionCount;
+    if (row.lastPlayedAt && (!prior.lastPlayedAt || row.lastPlayedAt > prior.lastPlayedAt)) {
+      prior.lastPlayedAt = row.lastPlayedAt;
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 export function nextRevision(prior: string | null | undefined) {
