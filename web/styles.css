@@ -969,7 +969,7 @@ body.has-now .view { padding-bottom: 120px; }
     0 8px 22px color-mix(in srgb, var(--lime) 28%, transparent),
     0 0 18px color-mix(in srgb, var(--lime) 22%, transparent);
 }
-.inline { display: flex; gap: 8px; align-items: center; }
+.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .inline select, .check {
   background: var(--field);
   border: 1px solid var(--line);

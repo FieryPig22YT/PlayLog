@@ -1,6 +1,6 @@
 {
-  "version": "1.4.39",
+  "version": "1.4.40",
   "notes": [
-    "Source SDK Base 2007 is added, scanned, and given playtime the same way as other games"
+    "Search for missing games adds installed titles that are not in the library yet"
   ]
 }
