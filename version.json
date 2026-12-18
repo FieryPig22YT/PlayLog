@@ -1,6 +1,6 @@
 {
-  "version": "1.4.40",
+  "version": "1.4.41",
   "notes": [
-    "Search for missing games adds installed titles that are not in the library yet"
+    "Search for missing covers says Searching while the lookup runs"
   ]
 }
