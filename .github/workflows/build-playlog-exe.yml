@@ -5,10 +5,18 @@ on:
     branches:
       - main
     paths:
-      - "src/PlaylogApp/**"
+      - "src/**"
+      - "web/**"
+      - "legal/**"
+      - "installer/**"
       - "playlog.ico"
       - "version.json"
       - "Playlog.exe"
+      - "Start-Playlog.ps1"
+      - "Start-Playlog.bat"
+      - "Start-Playlog.vbs"
+      - "README.md"
+      - "LICENSE"
       - ".github/workflows/build-playlog-exe.yml"
   workflow_dispatch:
 
@@ -24,6 +32,14 @@ jobs:
       - name: Rebuild Playlog.exe
         shell: pwsh
         run: .\src\PlaylogApp\Build-Playlog.ps1
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build Playlog-Setup.exe
+        shell: pwsh
+        run: .\src\PlaylogApp\Build-Installer.ps1
 
       - name: Package Playlog-windows.zip
         shell: pwsh
@@ -64,9 +80,10 @@ jobs:
           path: |
             Playlog.exe
             Playlog-windows.zip
+            Playlog-Setup.exe
           if-no-files-found: error
 
-      - name: Attach Playlog.exe and Playlog-windows.zip to the matching GitHub Release
+      - name: Attach Playlog-Setup.exe, Playlog.exe, and Playlog-windows.zip to the matching GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +104,7 @@ jobs:
             Write-Host "Release $version is not published yet; artifact is still available from this run."
             exit 0
           }
+          gh release upload $version Playlog-Setup.exe --clobber
           gh release upload $version Playlog.exe --clobber
           gh release upload $version Playlog-windows.zip --clobber
-          Write-Host "Uploaded Playlog.exe and Playlog-windows.zip to release $version."
+          Write-Host "Uploaded Playlog-Setup.exe, Playlog.exe, and Playlog-windows.zip to release $version."

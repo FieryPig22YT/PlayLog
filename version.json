@@ -1,11 +1,8 @@
 {
-  "version": "1.4.37",
+  "version": "1.4.38",
   "notes": [
-    "Source SDK and other Steam tools no longer show launcher hours from another game",
-    "Default profile pictures show again",
-    "Incoming friend requests open a popup",
-    "Library sync pulls the cloud copy or asks before overwriting it",
-    "Friends and pending requests refresh when they change",
-    "Privacy, terms, licenses, data handling, and account deletion are in Settings"
+    "Source SDK is added only when it is installed, and its Steam playtime is kept",
+    "The 1.4.37 repair no longer clears legitimate Source SDK hours",
+    "Windows installs use Playlog-Setup.exe from the GitHub Release"
   ]
 }
