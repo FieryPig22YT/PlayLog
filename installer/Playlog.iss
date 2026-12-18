@@ -1,0 +1,67 @@
+; Playlog Windows installer. Built on Windows by Build-Installer.ps1.
+; The repository stays public. This setup installs the desktop app.
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.0.0"
+#endif
+
+#define MyAppName "Playlog"
+#define MyAppPublisher "Playlog"
+#define MyAppExeName "Playlog.exe"
+
+[Setup]
+AppId={{8F3C2A71-6B14-4E90-9D55-1C7A4B8E2F01}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL=https://github.com/FieryPig22YT/PlayLog
+AppSupportURL=https://github.com/FieryPig22YT/PlayLog
+DefaultDirName={localappdata}\Playlog
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+OutputDir=..
+OutputBaseFilename=Playlog-Setup
+SetupIconFile=..\playlog.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
+LicenseFile=..\LICENSE
+InfoBeforeFile=..\README.md
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
+
+[Files]
+Source: "..\Playlog.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\playlog.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Start-Playlog.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Start-Playlog.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Start-Playlog.vbs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\version.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Microsoft.Web.WebView2.WinForms.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src\*.ps1"; DestDir: "{app}\src"; Flags: ignoreversion
+Source: "..\src\catalog.json"; DestDir: "{app}\src"; Flags: ignoreversion
+Source: "..\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\legal\*"; DestDir: "{app}\legal"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\Playlog"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{group}\Uninstall Playlog"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Playlog"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Open Playlog"; Flags: nowait postinstall skipifsilent

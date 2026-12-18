@@ -36,12 +36,11 @@ $script:ToolAppIds = @{
     '2180100' = $true
     '858280' = $true
 }
-# Steam "tool"/helper apps that players still launch (old FiveM used Source SDK Base 2007).
+# Counter-Strike 2 can be labeled oddly by Steam, so keep it in the owned-game scan.
 $script:ForceIncludeAppIds = @{
-    '218' = $true   # Source SDK Base 2007
     '730' = $true   # Counter-Strike 2
 }
-# Steam records FiveM and some Source hosts as Source SDK playtime. Those minutes are not SDK play.
+# Source SDK titles are tools. Add them only when that Steam app is installed on this PC.
 $script:SteamToolPlaytimeAppIds = @{
     '211' = $true
     '215' = $true
@@ -993,10 +992,10 @@ function Add-FiveM {
 
 function Add-ForcedSteamTitles {
     param($Playtimes)
-    # Ensure Counter-Strike 2 / Source SDK Base 2007 appear even when Steam labels them oddly or omits type=game.
+    # Ensure Counter-Strike 2 appears even when Steam labels it oddly or omits type=game.
+    # Source SDK is not forced. Steam can record another game's time on app 218 without the SDK being installed.
     $forced = @(
-        @{ appId = '730'; name = 'Counter-Strike 2'; exes = @('cs2.exe', 'csgo.exe'); tags = @('fps') },
-        @{ appId = '218'; name = 'Source SDK Base 2007'; exes = @('hl2.exe'); tags = @('mod') }
+        @{ appId = '730'; name = 'Counter-Strike 2'; exes = @('cs2.exe', 'csgo.exe'); tags = @('fps') }
     )
     foreach ($entry in $forced) {
         $appId = [string]$entry.appId
@@ -1142,6 +1141,9 @@ function Add-SteamOwnedGames {
         if ($type -and $type -ne 'game' -and -not $force) { continue }
         $name = ([string]$hit.Name).Trim()
         if (-not $name) { continue }
+        # Source SDK stays out unless this PC has the app installed. Playtime alone is not ownership of the tool.
+        $sdkProbe = [pscustomobject]@{ platform = 'steam'; appId = $appId; name = $name }
+        if ((Test-SteamToolPlaytimeApp $sdkProbe) -and -not (Test-SteamAppInstalled $appId)) { continue }
         if (-not $force -and ($name -match 'Redistributable|Dedicated Server|Proton |Linux Runtime|Steamworks Common|Soundtrack|Server$')) { continue }
         if ($script:ToolAppIds.ContainsKey($appId) -and -not $force) { continue }
         $minutes = 0
@@ -1766,8 +1768,7 @@ function New-GameFromCandidate {
     if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
     [void](Add-LibraryGame $game)
     # Seed launcher hours as the baseline as soon as the game enters the library.
-    # Source SDK tools keep Steam minutes that belong to FiveM or another host, so they start at zero.
-    if ([int]$candidate.playtimeMinutes -gt 0 -and -not (Test-SteamToolPlaytimeApp $game)) {
+    if ([int]$candidate.playtimeMinutes -gt 0) {
         $started = Get-Date
         if ($Item.lastPlayedUnix) {
             try { $started = [DateTimeOffset]::FromUnixTimeSeconds([int64]$Item.lastPlayedUnix).LocalDateTime } catch { $started = Get-Date }

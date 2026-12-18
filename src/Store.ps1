@@ -458,36 +458,86 @@ function Test-SteamToolPlaytimeApp {
     return $false
 }
 
-function Clear-SteamToolPlaytime {
-    param($Game, [switch]$DropAuto)
-    if (-not (Test-SteamToolPlaytimeApp $Game)) { return $false }
-    $id = [string]$Game.id
-    $changed = $false
-    foreach ($session in @(Get-GameSessions $id)) {
-        $source = [string]$session.source
-        # Steam tool minutes are often FiveM or another host. Old auto sessions could also match shared hl2.exe.
-        if ($source -eq 'import' -or ($DropAuto -and $source -eq 'auto')) {
-            [void]$script:Store.sessions.Remove($session)
-            $changed = $true
-        }
+function Test-SteamAppInstalled {
+    param([string]$AppId)
+    if (-not $AppId) { return $false }
+    if (-not (Get-Command Get-SteamLibraryPaths -ErrorAction SilentlyContinue)) { return $false }
+    foreach ($library in @(Get-SteamLibraryPaths)) {
+        if ($library -isnot [string]) { continue }
+        $manifest = Join-Path (Join-Path $library 'steamapps') ("appmanifest_$AppId.acf")
+        if (-not (Test-Path -LiteralPath $manifest)) { continue }
+        try {
+            $tree = Read-VdfFile $manifest
+            $state = Get-VdfChild $tree 'AppState'
+            if ($state -isnot [System.Collections.IDictionary]) { continue }
+            $rel = [string]$state['installdir']
+            if (-not $rel) { continue }
+            $dir = Join-Path (Join-Path (Join-Path $library 'steamapps') 'common') $rel
+            if (Test-Path -LiteralPath $dir) { return $true }
+        } catch {}
     }
-    if ($changed) { Update-GameTotals $id }
+    return $false
+}
+
+function Test-SourceSdkInstalled {
+    param($Game)
+    if (-not $Game) { return $false }
+    try { if ($Game.installed) { return $true } } catch {}
+    $installDir = ''
+    try { if ($Game.installDir) { $installDir = [string]$Game.installDir } } catch { $installDir = '' }
+    if ($installDir -and (Test-Path -LiteralPath $installDir)) { return $true }
+    $appId = ''
+    try { if ($Game.appId) { $appId = ([string]$Game.appId).Trim() } } catch { $appId = '' }
+    if ($appId -and (Test-SteamAppInstalled $appId)) { return $true }
+    return $false
+}
+
+function Test-SourceSdkCustomized {
+    param($Game)
+    if (-not $Game) { return $false }
+    try { if ($Game.favorite) { return $true } } catch {}
+    try { if ([int]$Game.rating -gt 0) { return $true } } catch {}
+    try { if ($Game.notes -and ([string]$Game.notes).Trim()) { return $true } } catch {}
+    foreach ($session in @(Get-GameSessions ([string]$Game.id))) {
+        if ([string]$session.source -eq 'manual') { return $true }
+    }
+    return $false
+}
+
+function Remove-UninstalledSourceSdk {
+    # 1.4.37 force-added Source SDK whenever Steam had playtime for the tool app.
+    # Drop those rows when the SDK is not installed and the person has not edited them.
+    # Do not dismiss, so a later install can add the game again.
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if (-not (Test-SteamToolPlaytimeApp $game)) { continue }
+        if (Test-SourceSdkInstalled $game) { continue }
+        if (Test-SourceSdkCustomized $game) { continue }
+        $id = [string]$game.id
+        foreach ($session in @(Get-GameSessions $id)) {
+            [void]$script:Store.sessions.Remove($session)
+        }
+        [void]$script:Store.games.Remove($game)
+        if ($script:ActiveGameId -eq $id) { $script:ActiveGameId = $null }
+        $changed = $true
+    }
+    if ($changed) { $script:GameIndex = $null }
     return $changed
 }
 
 function Repair-SteamToolPlaytime {
+    # 1.4.37 deleted Source SDK launcher hours and auto sessions. Do not clear hours again.
+    # The next launcher sync restores Steam minutes for an installed SDK.
     $changed = $false
-    $dropAuto = $true
+    if (Remove-UninstalledSourceSdk) { $changed = $true }
+    $already = ''
     try {
-        if ($script:Store.settings.PSObject.Properties['toolPlaytimeRepair'] -and [string]$script:Store.settings.toolPlaytimeRepair -eq '1') {
-            $dropAuto = $false
+        if ($script:Store.settings.PSObject.Properties['toolPlaytimeRepair']) {
+            $already = [string]$script:Store.settings.toolPlaytimeRepair
         }
-    } catch { $dropAuto = $true }
-    foreach ($game in @($script:Store.games)) {
-        if (Clear-SteamToolPlaytime $game -DropAuto:$dropAuto) { $changed = $true }
-    }
-    if ($dropAuto) {
-        Set-NoteProperty $script:Store.settings 'toolPlaytimeRepair' '1'
+    } catch { $already = '' }
+    if ($already -ne '2') {
+        Set-NoteProperty $script:Store.settings 'toolPlaytimeRepair' '2'
         $changed = $true
     }
     return $changed
@@ -506,7 +556,6 @@ function Sync-LauncherPlaytime {
     if ($map -and $map.Count -gt 0) {
         foreach ($game in @($script:Store.games)) {
             if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
-            if (Test-SteamToolPlaytimeApp $game) { continue }
             $key = [string]$game.appId
             if (-not $map.ContainsKey($key)) { continue }
             $minutes = 0

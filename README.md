@@ -4,7 +4,7 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 
 ## Quick start (Windows)
 
-1. From a GitHub Release, download **Playlog-windows.zip** (full app) or copy the matching **Playlog.exe** into this folder. Then open `Playlog.exe` (or the Playlog desktop shortcut / `Start-Playlog.bat` / `Start-Playlog.vbs`).
+1. From a GitHub Release, download **Playlog-Setup.exe** and run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog` and can add a Start menu shortcut. **Playlog-windows.zip** remains the package in-app updates apply. **Playlog.exe** is only the desktop host. The repository source zip is not the installer. The repository stays public.
 2. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`.
 3. Closing the window leaves Playlog in the **system tray** so time keeps counting. Quit from the tray to stop tracking.
 
@@ -92,7 +92,7 @@ Keep these in sync every release:
 | `version.json` | `.version` + `.notes` (changelog bullets) |
 | `web/index.html` | `#app-version`, `#changes-version`, `#changes-notes` |
 | `.github/workflows/release.yml` | Leave as-is — it reads `version.json` |
-| `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow). That workflow also attaches `Playlog.exe` and `Playlog-windows.zip` to the GitHub Release. Commit the rebuilt host when you can so the tag zip is not stuck on an older binary. |
+| `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow). That workflow also builds `Playlog-Setup.exe` with Inno Setup (`src/PlaylogApp/Build-Installer.ps1`) and attaches `Playlog-Setup.exe`, `Playlog.exe`, and `Playlog-windows.zip` to the GitHub Release. Commit the rebuilt host when you can so the tag zip is not stuck on an older binary. |
 
 The repo must stay **publicly readable** so unauthenticated clients can fetch Releases and tag zips.
 
@@ -109,6 +109,7 @@ Optional presence while a game is playing (`src/Discord.ps1`):
 ```
 /
   Playlog.exe, WebView2*.dll, playlog.ico   # desktop host + runtime deps
+  installer/Playlog.iss                     # Windows installer script
   Start-Playlog.{ps1,bat,vbs}               # launchers
   version.json                              # app version + release notes
   README.md                                 # this file

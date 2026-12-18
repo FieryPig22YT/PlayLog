@@ -54,9 +54,11 @@ jobs:
           fi
 
           {
-            echo "Download **Playlog-windows.zip** for a full install, or **Playlog.exe** if you already have the rest of the app."
+            echo "Download **Playlog-Setup.exe** to install Playlog."
             echo
-            echo "The tag source zip is not the Windows package. Use the release assets so the desktop host matches this version."
+            echo "**Playlog-windows.zip** is the package in-app updates use. **Playlog.exe** is the desktop host for an existing install."
+            echo
+            echo "The tag source zip is the repository source, not the installer. The repository stays public."
             echo
             cat "$RUNNER_TEMP/playlog-notes.txt"
           } > "$RUNNER_TEMP/playlog-body.txt"
