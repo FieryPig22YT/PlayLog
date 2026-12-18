@@ -35,6 +35,7 @@ const ui = {
   onlineBusy: false,
   libraryBusy: false,
   missingGamesBusy: false,
+  coverSearchBusy: false,
   onlineError: "",
   onlineAuthMode: "sign-in",
   online: {
@@ -2761,7 +2762,7 @@ function libraryHtml() {
         </div>
         ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
         <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
-        <button type="button" class="ghost" data-act="fill-covers">Search for missing covers</button>
+        <button type="button" class="ghost" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? "Searching…" : "Search for missing covers"}</button>
       </div>
     </div>
     ${showContinue && recent.length ? `<div class="section-label">Jump back in</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
@@ -2972,7 +2973,7 @@ function settingsHtml() {
       <h2>Covers</h2>
       <p>Missing art is looked up on Steam, Epic, GOG, and the web. Games that already have a cover are skipped. Titles with no match stay skipped until you search again. Timeouts are retried.</p>
       <div class="actions">
-        <button type="button" class="primary" data-act="fill-covers">Search for missing covers</button>
+        <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? "Searching…" : "Search for missing covers"}</button>
         <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
       </div>
     </section>
@@ -4904,12 +4905,20 @@ async function onClick(event) {
     return;
   }
   if (act === "fill-covers") {
+    if (ui.coverSearchBusy) return;
+    ui.coverSearchBusy = true;
+    render(true);
     toast("Looking up covers…");
-    const snap = await mutate("/api/covers/fill", { method: "POST", body: {}, timeoutMs: 25000 });
-    if (snap) {
-      if (snap.filled) toast(snap.filled + " covers saved");
-      else if (snap.unresolved) toast("Some covers are still missing. Open a game and search for a new one.");
-      else toast("No missing covers left to fill");
+    try {
+      const snap = await mutate("/api/covers/fill", { method: "POST", body: {}, timeoutMs: 25000 });
+      if (snap) {
+        if (snap.filled) toast(snap.filled + " covers saved");
+        else if (snap.unresolved) toast("Some covers are still missing. Open a game and search for a new one.");
+        else toast("No missing covers left to fill");
+      }
+    } finally {
+      ui.coverSearchBusy = false;
+      render(true);
     }
     return;
   }
