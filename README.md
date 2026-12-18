@@ -15,6 +15,8 @@ PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
 Personal data lives in `data/` (gitignored): library, cover cache, window profile, Discord settings, install paths. Do not commit that folder.
 
+Legal notices live in `legal/`: privacy, terms, licenses, data handling, and account deletion. The desktop app serves them at `/legal/privacy` and the Online site serves the same notices.
+
 ## How it fits together
 
 ```

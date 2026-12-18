@@ -107,7 +107,7 @@ function Convert-RawStore {
         }
     }
     if ($Raw.settings -and $Raw.settings.theme) { $store.settings.theme = [string]$Raw.settings.theme }
-    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel', 'libraryPushRevision', 'stats')) {
+    foreach ($key in @('launchAtLogin', 'discordClientId', 'discordEnabled', 'playtimeModel', 'libraryPushRevision', 'stats', 'toolPlaytimeRepair')) {
         if ($Raw.settings -and $Raw.settings.PSObject.Properties[$key]) {
             Set-NoteProperty $store.settings $key $Raw.settings.$key
         }
@@ -443,16 +443,70 @@ function Apply-LauncherImportMinutes {
     return $changed
 }
 
+function Test-SteamToolPlaytimeApp {
+    param($Game)
+    if (-not $Game) { return $false }
+    $appId = ''
+    try { if ($Game.appId) { $appId = ([string]$Game.appId).Trim() } } catch { $appId = '' }
+    $platform = ''
+    try { if ($Game.platform) { $platform = ([string]$Game.platform).Trim().ToLowerInvariant() } } catch { $platform = '' }
+    if ($platform -and $platform -ne 'steam') { return $false }
+    if ($appId -and $script:SteamToolPlaytimeAppIds -and $script:SteamToolPlaytimeAppIds.ContainsKey($appId)) { return $true }
+    $name = ''
+    try { if ($Game.name) { $name = [string]$Game.name } } catch { $name = '' }
+    if ($name -match '(?i)^source sdk\b') { return $true }
+    return $false
+}
+
+function Clear-SteamToolPlaytime {
+    param($Game, [switch]$DropAuto)
+    if (-not (Test-SteamToolPlaytimeApp $Game)) { return $false }
+    $id = [string]$Game.id
+    $changed = $false
+    foreach ($session in @(Get-GameSessions $id)) {
+        $source = [string]$session.source
+        # Steam tool minutes are often FiveM or another host. Old auto sessions could also match shared hl2.exe.
+        if ($source -eq 'import' -or ($DropAuto -and $source -eq 'auto')) {
+            [void]$script:Store.sessions.Remove($session)
+            $changed = $true
+        }
+    }
+    if ($changed) { Update-GameTotals $id }
+    return $changed
+}
+
+function Repair-SteamToolPlaytime {
+    $changed = $false
+    $dropAuto = $true
+    try {
+        if ($script:Store.settings.PSObject.Properties['toolPlaytimeRepair'] -and [string]$script:Store.settings.toolPlaytimeRepair -eq '1') {
+            $dropAuto = $false
+        }
+    } catch { $dropAuto = $true }
+    foreach ($game in @($script:Store.games)) {
+        if (Clear-SteamToolPlaytime $game -DropAuto:$dropAuto) { $changed = $true }
+    }
+    if ($dropAuto) {
+        Set-NoteProperty $script:Store.settings 'toolPlaytimeRepair' '1'
+        $changed = $true
+    }
+    return $changed
+}
+
 function Sync-LauncherPlaytime {
     $changed = $false
     try {
         if (Convert-PlaytimeModel) { $changed = $true }
+    } catch {}
+    try {
+        if (Repair-SteamToolPlaytime) { $changed = $true }
     } catch {}
     $map = @{}
     try { $map = Get-SteamPlaytimes } catch { $map = @{} }
     if ($map -and $map.Count -gt 0) {
         foreach ($game in @($script:Store.games)) {
             if ([string]$game.platform -ne 'steam' -or -not $game.appId) { continue }
+            if (Test-SteamToolPlaytimeApp $game) { continue }
             $key = [string]$game.appId
             if (-not $map.ContainsKey($key)) { continue }
             $minutes = 0
@@ -1040,6 +1094,8 @@ function Get-GameIdentityKeys {
         if (-not $base) { continue }
         # Skip generic redistributable / helper process names.
         if ($base -match '^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)') { continue }
+        # Source engine hosts are shared by Half-Life 2, Source SDK, and mods. They are not a game identity.
+        if ($base -match '^(hl2|hl2_linux|srcds)$') { continue }
         Add-GameIdentityKey $keys ('exename:' + $base)
     }
 
