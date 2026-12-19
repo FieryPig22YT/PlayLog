@@ -522,16 +522,19 @@ function onlineSignedIn() {
   return !!(ui.online.token && ui.online.user);
 }
 
-const DEFAULT_ONLINE_AVATAR = "/avatar-default.svg";
-const DEFAULT_ONLINE_AVATAR_FALLBACK = "data:image/svg+xml," + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="32" fill="#17190F"/><circle cx="64" cy="48" r="22" fill="#DFF25A"/><path d="M28 108c4-24 18-36 36-36s32 12 36 36" fill="#DFF25A"/></svg>'
-);
+const DEFAULT_ONLINE_AVATAR_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Default PlayLog avatar"><rect width="128" height="128" rx="32" fill="#17190F"/><circle cx="64" cy="48" r="22" fill="#DFF25A"/><path d="M28 108c4-24 18-36 36-36s32 12 36 36" fill="#DFF25A"/><circle cx="64" cy="48" r="10" fill="#17190F" opacity="0.18"/></svg>';
+const DEFAULT_ONLINE_AVATAR = "data:image/svg+xml," + encodeURIComponent(DEFAULT_ONLINE_AVATAR_SVG);
+const DEFAULT_ONLINE_AVATAR_FILE = "/avatar-default.svg";
+
+function isDefaultOnlineAvatar(url) {
+  const value = url ? String(url).trim() : "";
+  return !value || value === DEFAULT_ONLINE_AVATAR || value === DEFAULT_ONLINE_AVATAR_FILE || value.indexOf("avatar-default.svg") >= 0;
+}
 
 function onlineAvatarUrl(user) {
   const url = user && user.avatarUrl ? String(user.avatarUrl).trim() : "";
-  if (!url || url === DEFAULT_ONLINE_AVATAR || url.indexOf("avatar-default.svg") >= 0) {
-    return DEFAULT_ONLINE_AVATAR;
-  }
+  if (isDefaultOnlineAvatar(url)) return DEFAULT_ONLINE_AVATAR;
   return url;
 }
 
@@ -539,7 +542,10 @@ function onlineAvatar(user, size) {
   const name = (user && (user.displayName || user.username || user.name)) || "Player";
   const url = onlineAvatarUrl(user);
   const sizeClass = size === "lg" ? " lg" : size === "md" ? " md" : size === "tiny" ? " tiny" : "";
-  return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR_FALLBACK}'" /></div>`;
+  const instant = url === DEFAULT_ONLINE_AVATAR;
+  const ready = instant ? ' class="ready"' : "";
+  const decoding = instant ? "sync" : "async";
+  return `<div class="cover online-avatar${sizeClass}" title="${esc(name)}"><img alt="" src="${esc(url)}"${ready} decoding="${decoding}" onerror="this.onerror=null;this.src='${DEFAULT_ONLINE_AVATAR}'" /></div>`;
 }
 
 function writeOnlineCacheNow() {
@@ -715,7 +721,7 @@ function accountProfilePaintStale() {
     || ((bio && bio.value) || "") !== (profile.bio || "")
     || ((discord && discord.value) || "") !== (wantDiscord || "")
     || ((steam && steam.value) || "") !== (wantSteam || "")
-    || (!!profile.avatarUrl && shownAvatar !== profile.avatarUrl);
+    || (shownAvatar !== onlineAvatarUrl(profile));
 }
 
 function paintOnlineIfVisible(force) {
@@ -2296,6 +2302,28 @@ function formatWhen(iso) {
   if (diff < 7) return diff + " days ago";
   return date.toLocaleDateString([], { month: "short", day: "numeric" });
 }
+function formatLastSeen(iso, live) {
+  if (isPlayingLive(live) || isIdleLive(live)) return "Last seen just now";
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const ageMs = Date.now() - date.getTime();
+  if (ageMs >= 0 && ageMs < 2 * 60 * 1000) return "Last seen just now";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const that = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const diff = Math.round((today - that) / 86400000);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (diff <= 0) return "Last seen today at " + time;
+  if (diff === 1) return "Last seen yesterday at " + time;
+  if (diff < 7) return "Last seen " + diff + " days ago";
+  return "Last seen " + date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+function onlineLastSeenHtml(item) {
+  if (!item) return "";
+  const label = formatLastSeen(item.lastSeenAt, item.live);
+  return label ? `<p class="meta online-last-seen">${esc(label)}</p>` : "";
+}
 function dayKey(date) {
   return date.getFullYear() + "-" + (date.getMonth() + 1) + "-" + date.getDate();
 }
@@ -2551,6 +2579,7 @@ function viewKey(viewName) {
       item.live && item.live.gameKey || "",
       item.live && item.live.status || "",
       item.live && item.live.detail || "",
+      item.lastSeenAt || "",
       item.playtime && item.playtime.totalSeconds || 0,
       item.playtime && item.playtime.gameCount || 0
     ].join("~")).join(",");
@@ -2591,6 +2620,7 @@ function viewKey(viewName) {
       o.feed.length,
       liveFp,
       o.lookedUp && o.lookedUp.profile && o.lookedUp.profile.username || "",
+      o.lookedUp && o.lookedUp.lastSeenAt || "",
       o.lastSyncAt || "",
       o.sync && o.sync.libraryRevision || "",
       o.preferences && o.preferences.syncEnabled === false ? 0 : 1,
@@ -3105,7 +3135,7 @@ function onlineAccountHtml() {
     </section>
     <section class="panel">
       <h2>Privacy</h2>
-      <p>Control what friends and leaderboards can see. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards.</p>
+      <p>Control what friends and leaderboards can see. Friends can see when you were last seen if activity is on. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards.</p>
       ${privacyToggle("showPlaytime", "Show playtime on profile", privacy.showPlaytime !== false)}
       ${privacyToggle("showLibrary", "Show library to friends", !!privacy.showLibrary)}
       ${privacyToggle("showActivity", "Show activity in feed", privacy.showActivity !== false)}
@@ -3146,7 +3176,7 @@ function onlineLookedUpHtml() {
     ? `<div class="stack">${arr(play.topGames).slice(0, 5).map((game) => `<div class="tile online-tile"><strong>${esc(game.gameName)}</strong><span class="meta">${esc(formatHours(game.totalSeconds))}</span></div>`).join("")}</div>`
     : `<p class="muted">Playtime hidden or empty.</p>`;
   return `<div class="online-lookup">
-    <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineFriendStatusHtml(live)}${onlineProfileLinksHtml(profile)}${onlineLiveGameHtml(live, false)}</div></div>
+    <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineFriendStatusHtml(live)}${data.relation === "friend" || data.relation === "self" ? onlineLastSeenHtml({ lastSeenAt: data.lastSeenAt, live: live }) : ""}${onlineProfileLinksHtml(profile)}${onlineLiveGameHtml(live, false)}</div></div>
     ${profile.bio ? `<p>${esc(profile.bio)}</p>` : ""}
     ${play ? `<p class="online-friend-stats"><span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span><span class="online-friend-stat">${esc(String(play.gameCount))} games</span></p>` : ""}
     ${games}
@@ -3252,6 +3282,7 @@ function onlineFriendCard(item) {
         ${onlineFriendStatusHtml(live)}
       </div>
       <p class="meta">@${esc(user.username || "")}</p>
+      ${onlineLastSeenHtml(item)}
       ${stats}
       ${onlineLiveGameHtml(live, false)}
     </div>

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { clearLive, getLiveForUser, upsertLive } from "@/lib/live";
 import { error, json, options } from "@/lib/http";
+import { touchLastSeenAt } from "@/lib/presence";
 import { requireSession } from "@/lib/session";
 
 const liveSchema = z.object({
@@ -73,6 +74,12 @@ export async function PUT(request: Request) {
     detail: parsed.data.detail ?? null,
   });
 
+  try {
+    await touchLastSeenAt(session.user.id);
+  } catch {
+    // Last-seen time is best-effort; never block a heartbeat.
+  }
+
   return json({ live }, {}, request);
 }
 
@@ -80,6 +87,11 @@ export async function DELETE(request: Request) {
   const session = await requireSession(request, { skipPresence: true });
   if (!session) return error("Unauthorized", 401, request);
   await clearLive(session.user.id);
+  try {
+    await touchLastSeenAt(session.user.id);
+  } catch {
+    // Last-seen time is best-effort; never block going offline.
+  }
   return json({ live: null }, {}, request);
 }
 

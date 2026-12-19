@@ -78,6 +78,8 @@ export async function GET(request: Request, { params }: Params) {
       relation: isSelf ? "self" : isFriend ? "friend" : "other",
       playtime,
       live,
+      lastSeenAt:
+        isSelf || (isFriend && canSeeActivity) ? profile.lastSeenAt : null,
     },
     {},
     request,

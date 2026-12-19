@@ -33,7 +33,7 @@ If you create an account, Online stores:
 - Email address, password hash, display name, and account timestamps
 - Username, bio, avatar, and optional Discord and Steam profile links you choose to save
 - Session tokens, and the IP address and user agent recorded with a session
-- Last-seen IP address and coarse city and country from the hosting provider. These stay private to the account. They are not shown on profiles, friends lists, or leaderboards.
+- Last-seen time, plus last-seen IP address and coarse city and country from the hosting provider. The IP and location stay private to the account. They are not shown on profiles, friends lists, or leaderboards. The last-seen time can be shown to friends when activity is visible.
 - Privacy and preference settings
 - Playtime totals used for profiles and leaderboards
 - Friend requests, friendships, and activity events
@@ -43,7 +43,7 @@ If you create an account, Online stores:
 
 ## What other people can see
 
-Your privacy switches control playtime, library, activity, leaderboards, friend requests, and profile links. Username, display name, bio, and avatar are part of a profile other signed-in players can look up.
+Your privacy switches control playtime, library, activity, leaderboards, friend requests, and profile links. Username, display name, bio, and avatar are part of a profile other signed-in players can look up. Friends can see when you were last seen if activity is on. Last seen is the last time Playlog Online recorded that the account was active, from a signed-in request or from the desktop app while it is open. It is not a precise clock, and it does not include IP address or location.
 
 ## Why the data is used
 

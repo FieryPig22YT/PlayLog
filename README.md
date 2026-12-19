@@ -72,8 +72,8 @@ Signed-in Online features use `https://playlog-online.vercel.app` from the deskt
 
 What Online can do:
 
-- Account and profile, including a default avatar when none is set, plus Discord and Steam links
-- Friends, friend requests, and whether a friend is idle or in a game
+- Account and profile, including a default avatar that appears immediately when none is set, plus Discord and Steam links
+- Friends, friend requests, whether a friend is idle or in a game, and when they were last seen
 - Feed and leaderboards, using the same logged hours as the local library
 - Live “playing now” heartbeats
 - Cloud library push/pull (and autosync while signed in with sync enabled)

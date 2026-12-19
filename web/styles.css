@@ -2005,6 +2005,9 @@ body.exiting #busy-bar { opacity: 0; }
 .online-status.is-idle::before {
   background: var(--lime-2, #c6e36a);
 }
+.online-last-seen {
+  margin: 2px 0 0;
+}
 .online-friend-filters {
   margin: 0 0 14px;
 }

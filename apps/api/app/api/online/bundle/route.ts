@@ -1,6 +1,7 @@
 import { desc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
+  friendLastSeenAt,
   listAcceptedFriendIds,
   ofFriendsSuggestions,
   privacyByUserIds,
@@ -95,6 +96,7 @@ async function loadFriendsBundle(userId: string, opts?: { playtime?: boolean }) 
       createdAt: row.createdAt,
       live,
       playtime,
+      lastSeenAt: friendLastSeenAt(profile, privacy, row.status === "accepted"),
       user: profile
         ? {
             userId: profile.userId,

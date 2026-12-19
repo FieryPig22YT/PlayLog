@@ -2,10 +2,15 @@ import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { profiles } from "./schema";
 
+/** IP / geo stay on the slower security cadence. */
 const TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+/** Friends last-seen time refreshes more often than IP / geo. */
+const LAST_SEEN_AT_INTERVAL_MS = 2 * 60 * 1000;
 /** Skip DB reads when this warm instance recently decided no update was needed. */
 const recentTouchCheck = new Map<string, number>();
-const TOUCH_CHECK_CACHE_MS = 5 * 60 * 1000;
+const recentLastSeenAtCheck = new Map<string, number>();
+const recentPresenceWrite = new Map<string, number>();
+const TOUCH_CHECK_CACHE_MS = 2 * 60 * 1000;
 
 function firstForwardedIp(value: string | null) {
   if (!value) return null;
@@ -36,9 +41,6 @@ export async function touchLastSeen(
   force = false,
 ) {
   const presence = readClientPresence(request);
-  if (!presence.ip && !presence.city && !presence.country) {
-    return;
-  }
 
   const cachedAt = recentTouchCheck.get(userId) || 0;
   if (!force && Date.now() - cachedAt < TOUCH_CHECK_CACHE_MS) {
@@ -51,27 +53,68 @@ export async function touchLastSeen(
   if (!profile) return;
 
   const lastAt = profile.lastSeenAt?.getTime() ?? 0;
-  const stale = Date.now() - lastAt >= TOUCH_INTERVAL_MS;
+  const seenStale = Date.now() - lastAt >= LAST_SEEN_AT_INTERVAL_MS;
+  const lastPresenceWrite = recentPresenceWrite.get(userId) || 0;
+  const presenceStale = Date.now() - lastPresenceWrite >= TOUCH_INTERVAL_MS;
   const changed =
     (presence.ip && presence.ip !== profile.lastSeenIp) ||
     (presence.city && presence.city !== profile.lastSeenCity) ||
     (presence.country && presence.country !== profile.lastSeenCountry);
+  const hasPresence = !!(presence.ip || presence.city || presence.country);
 
-  if (!force && !stale && !changed) {
+  const shouldWriteSeen = force || seenStale || !profile.lastSeenAt;
+  const shouldWritePresence =
+    hasPresence && (force || presenceStale || changed || !profile.lastSeenIp);
+
+  if (!shouldWriteSeen && !shouldWritePresence) {
     recentTouchCheck.set(userId, Date.now());
+    recentLastSeenAtCheck.set(userId, Date.now());
     return;
   }
 
   await db
     .update(profiles)
     .set({
-      lastSeenIp: presence.ip ?? profile.lastSeenIp,
-      lastSeenCity: presence.city ?? profile.lastSeenCity,
-      lastSeenCountry: presence.country ?? profile.lastSeenCountry,
+      lastSeenIp: shouldWritePresence
+        ? (presence.ip ?? profile.lastSeenIp)
+        : profile.lastSeenIp,
+      lastSeenCity: shouldWritePresence
+        ? (presence.city ?? profile.lastSeenCity)
+        : profile.lastSeenCity,
+      lastSeenCountry: shouldWritePresence
+        ? (presence.country ?? profile.lastSeenCountry)
+        : profile.lastSeenCountry,
       lastSeenAt: new Date(),
     })
     .where(eq(profiles.userId, userId));
   recentTouchCheck.set(userId, Date.now());
+  recentLastSeenAtCheck.set(userId, Date.now());
+  if (shouldWritePresence) recentPresenceWrite.set(userId, Date.now());
+}
+
+/** Heartbeat path: refresh last-seen time without writing IP / geo. */
+export async function touchLastSeenAt(userId: string) {
+  const cachedAt = recentLastSeenAtCheck.get(userId) || 0;
+  if (Date.now() - cachedAt < LAST_SEEN_AT_INTERVAL_MS) {
+    return;
+  }
+
+  const profile = await db.query.profiles.findFirst({
+    where: eq(profiles.userId, userId),
+  });
+  if (!profile) return;
+
+  const lastAt = profile.lastSeenAt?.getTime() ?? 0;
+  if (profile.lastSeenAt && Date.now() - lastAt < LAST_SEEN_AT_INTERVAL_MS) {
+    recentLastSeenAtCheck.set(userId, Date.now());
+    return;
+  }
+
+  await db
+    .update(profiles)
+    .set({ lastSeenAt: new Date() })
+    .where(eq(profiles.userId, userId));
+  recentLastSeenAtCheck.set(userId, Date.now());
 }
 
 /** Public-facing profile fields — never include IP or exact network data. */

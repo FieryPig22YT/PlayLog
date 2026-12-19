@@ -86,6 +86,7 @@ export type PublicProfileRow = {
   displayName: string;
   avatarUrl: string | null;
   bio: string;
+  lastSeenAt: Date | null;
 };
 
 export async function profilesByUserIds(userIds: string[]) {
@@ -98,10 +99,22 @@ export async function profilesByUserIds(userIds: string[]) {
       displayName: profiles.displayName,
       avatarUrl: profiles.avatarUrl,
       bio: profiles.bio,
+      lastSeenAt: profiles.lastSeenAt,
     })
     .from(profiles)
     .where(inArray(profiles.userId, unique));
   return new Map(rows.map((row) => [row.userId, row]));
+}
+
+/** Last-seen time for an accepted friend. Hidden when that friend turned activity off. */
+export function friendLastSeenAt(
+  profile: PublicProfileRow | undefined,
+  privacy: { showActivity?: boolean | null } | undefined,
+  accepted: boolean,
+) {
+  if (!accepted || !profile) return null;
+  if (privacy && privacy.showActivity === false) return null;
+  return profile.lastSeenAt ?? null;
 }
 
 export async function privacyByUserIds(userIds: string[]) {
