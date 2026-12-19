@@ -1437,6 +1437,7 @@ article.card.is-live > button.card,
 }
 .nowbar strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nowbar .grow { min-width: 0; }
+.nowbar .meta { display: block; white-space: normal; line-height: 1.35; }
 .nowbar em { font-style: normal; color: var(--lime); font-variant-numeric: tabular-nums; font-weight: 650; }
 #toast {
   position: fixed;
@@ -2026,6 +2027,8 @@ body.exiting #busy-bar { opacity: 0; }
 }
 .online-live-detail {
   margin: 4px 0 0;
+  white-space: normal;
+  line-height: 1.35;
 }
 .online-friend.is-idle {
   border-color: color-mix(in srgb, var(--lime-2, #c6e36a) 35%, var(--line));

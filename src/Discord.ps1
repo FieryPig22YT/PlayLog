@@ -233,6 +233,11 @@ function Sync-DiscordPresence {
         $hours = 0
         if ($game.playtimeSeconds) { $hours = [Math]::Round(([double]$game.playtimeSeconds) / 3600, 1) }
         $state = $(if ($detail) { $detail } elseif ($hours -ge 1) { "$hours h played" } else { 'Just started' })
+        if ($state.Length -gt 128) {
+            $cut = $state.LastIndexOf(' · ', 127)
+            if ($cut -lt 24) { $cut = 128 }
+            $state = $state.Substring(0, $cut).TrimEnd(' ', '·')
+        }
         $activity = @{
             details = [string]$game.name
             state = $state

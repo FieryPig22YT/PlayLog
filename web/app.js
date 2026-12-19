@@ -2569,7 +2569,8 @@ function viewKey(viewName) {
     const liveFp = arr(o.live).map((item) => [
       item.isSelf ? 1 : 0,
       item.user && item.user.username || "",
-      item.gameKey || ""
+      item.gameKey || "",
+      item.detail || ""
     ].join("~")).join(",");
     const friendsFp = arr(o.friends).map((item) => [
       item.id || "",
@@ -3204,7 +3205,8 @@ function onlineLiveGameHtml(live, compact) {
     ? `<div class="online-live-cover"><img alt="" src="${esc(live.coverUrl)}" onerror="this.parentNode.style.display='none'" /></div>`
     : "";
   const clock = `<span class="online-live-line"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`;
-  const detail = live.detail ? `<p class="meta online-live-detail">${esc(live.detail)}</p>` : "";
+  const detailText = live.detail ? String(live.detail).trim().slice(0, 200) : "";
+  const detail = detailText ? `<p class="meta online-live-detail">${esc(detailText)}</p>` : "";
   if (compact) {
     return `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${clock}</p>${detail}`;
   }
@@ -4094,14 +4096,17 @@ function syncNow() {
   }
   const session = openSession(game.id);
   const clock = session ? formatClock(session.seconds) : "";
+  const detail = ui.snap && ui.snap.activeGameDetail ? String(ui.snap.activeGameDetail).trim().slice(0, 200) : "";
   bar.hidden = false;
   document.body.classList.add("has-now");
   if (bar.dataset.id !== game.id) {
     bar.dataset.id = game.id;
-    bar.innerHTML = `${coverHtml(game.name, game.cover, true)}<div class="grow"><strong>${esc(game.name)}</strong><span class="meta">Playing now</span></div><em data-clock>${esc(clock)}</em><button type="button" class="primary" data-act="open" data-id="${esc(game.id)}">Open</button>`;
+    bar.innerHTML = `${coverHtml(game.name, game.cover, true)}<div class="grow"><strong>${esc(game.name)}</strong><span class="meta" data-detail>${detail ? esc(detail) : "Playing now"}</span></div><em data-clock>${esc(clock)}</em><button type="button" class="primary" data-act="open" data-id="${esc(game.id)}">Open</button>`;
   } else {
     const clockEl = bar.querySelector("[data-clock]");
     if (clockEl) clockEl.textContent = clock;
+    const detailEl = bar.querySelector("[data-detail]");
+    if (detailEl) detailEl.textContent = detail || "Playing now";
   }
 }
 

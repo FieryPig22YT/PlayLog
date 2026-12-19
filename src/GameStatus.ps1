@@ -1,6 +1,8 @@
 $script:ActiveGameDetail = $null
 $script:ActiveGameDetailAt = [datetime]::MinValue
 $script:ActiveGameDetailId = ''
+$script:WarThunderWasInBattle = $false
+$script:WarThunderBattleGameId = ''
 
 function Test-GameIsWarThunder {
     param($Game)
@@ -40,16 +42,47 @@ function Get-PlaylogLocalJson {
     }
 }
 
+function Get-PlaylogDetailText {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    $text = [string]$Value
+    if (-not $text) { return '' }
+    $text = $text.Trim()
+    if (-not $text) { return '' }
+    if ($text -match '^(?i)(false|true|null|undefined)$') { return '' }
+    return $text
+}
+
 function Add-PlaylogDetailPart {
     param($Parts, [string]$Label, $Value)
-    if ($null -eq $Value) { return }
-    $text = [string]$Value
+    $text = Get-PlaylogDetailText $Value
     if (-not $text) { return }
-    $text = $text.Trim()
-    if (-not $text) { return }
-    if ($text -match '^(?i)(false|true|null|undefined)$') { return }
     if ($Label) { [void]$Parts.Add(($Label + ' ' + $text)) }
     else { [void]$Parts.Add($text) }
+}
+
+function Format-WarThunderVehicleName {
+    param($Value)
+    $text = Get-PlaylogDetailText $Value
+    if (-not $text) { return '' }
+    $text = $text -replace '_', ' '
+    $text = ($text -replace '\s+', ' ').Trim()
+    return $text
+}
+
+function Get-WarThunderMissionPhrase {
+    param($Status)
+    $text = Get-PlaylogDetailText $Status
+    if (-not $text) { return '' }
+    if ($text -match '^(?i)running$') { return 'Battle in progress' }
+    if ($text -match '^(?i)fail(ed)?$') { return 'Mission failed' }
+    if ($text -match '^(?i)success$') { return 'Mission complete' }
+    return ''
+}
+
+function Reset-WarThunderBattleMemory {
+    $script:WarThunderWasInBattle = $false
+    $script:WarThunderBattleGameId = ''
 }
 
 function Get-WarThunderBattleDetail {
@@ -57,18 +90,38 @@ function Get-WarThunderBattleDetail {
     # Fields are copied only when the game actually returns them.
     $state = Get-PlaylogLocalJson 'http://127.0.0.1:8111/state'
     if (-not $state) { return $null }
+
     $valid = $false
     try { $valid = [bool]$state.valid } catch { $valid = $false }
-    if (-not $valid) { return $null }
-
-    $parts = New-Object System.Collections.Generic.List[string]
-    Add-PlaylogDetailPart $parts '' $state.type
-    Add-PlaylogDetailPart $parts '' $state.army
+    if ($valid) { $script:WarThunderWasInBattle = $true }
 
     $mission = Get-PlaylogLocalJson 'http://127.0.0.1:8111/mission.json'
-    if ($mission) {
-        Add-PlaylogDetailPart $parts '' $mission.status
-        if ($mission.name) { Add-PlaylogDetailPart $parts '' $mission.name }
+    $phrase = ''
+    if ($mission) { $phrase = Get-WarThunderMissionPhrase $mission.status }
+    if (-not $valid) {
+        if (-not $script:WarThunderWasInBattle) { return $null }
+        if ($phrase -ne 'Mission failed' -and $phrase -ne 'Mission complete') {
+            $phrase = 'Left the battle'
+        }
+    }
+
+    $vehicle = Format-WarThunderVehicleName $state.type
+    if (-not $vehicle) {
+        $indicators = Get-PlaylogLocalJson 'http://127.0.0.1:8111/indicators'
+        $indicatorValid = $false
+        if ($indicators) {
+            try { $indicatorValid = [bool]$indicators.valid } catch { $indicatorValid = $false }
+        }
+        if ($indicatorValid) { $vehicle = Format-WarThunderVehicleName $indicators.type }
+    }
+
+    $parts = New-Object System.Collections.Generic.List[string]
+    Add-PlaylogDetailPart $parts '' $phrase
+    Add-PlaylogDetailPart $parts 'Vehicle' $vehicle
+    Add-PlaylogDetailPart $parts 'Army' $state.army
+
+    if ($mission -and $mission.name) {
+        Add-PlaylogDetailPart $parts '' $mission.name
     }
 
     $map = Get-PlaylogLocalJson 'http://127.0.0.1:8111/map_info.json'
@@ -89,7 +142,12 @@ function Update-ActiveGameDetail {
     if (-not $gameId) {
         $script:ActiveGameDetail = $null
         $script:ActiveGameDetailId = ''
+        Reset-WarThunderBattleMemory
         return
+    }
+    if ($script:WarThunderBattleGameId -ne $gameId) {
+        $script:WarThunderWasInBattle = $false
+        $script:WarThunderBattleGameId = $gameId
     }
     if ($script:ActiveGameDetailId -eq $gameId -and $script:ActiveGameDetailAt -and ((Get-Date) - [datetime]$script:ActiveGameDetailAt).TotalSeconds -lt 4) {
         return
@@ -103,6 +161,8 @@ function Update-ActiveGameDetail {
     $detail = $null
     if (Test-GameIsWarThunder $game) {
         try { $detail = Get-WarThunderBattleDetail } catch { $detail = $null }
+    } else {
+        Reset-WarThunderBattleMemory
     }
 
     $script:ActiveGameDetail = $detail

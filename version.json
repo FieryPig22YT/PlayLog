@@ -1,7 +1,8 @@
 {
-  "version": "1.4.44",
+  "version": "1.4.45",
   "notes": [
-    "Default profile pictures show immediately when no custom photo is set",
-    "Friends show when they were last seen"
+    "War Thunder live status reads as battle in progress, mission failed, or left the battle",
+    "Vehicle, army, map, and mission name appear when the game reports them",
+    "The session clock stays on the live line"
   ]
 }
