@@ -116,7 +116,7 @@ The repo must stay **publicly readable** so unauthenticated clients can fetch Re
 Optional presence while a game is playing (`src/Discord.ps1`):
 
 - Toggle in the sidebar / Settings; Discord must be running.
-- Shows the game name, lifetime hours (or “Just started”), and Steam library art when an App ID is known.
+- Shows the game name, the War Thunder live line when that game reports one, otherwise lifetime hours (or “Just started”), and Steam library art when an App ID is known. The live line uses ` | ` between parts.
 - Elapsed time uses the open auto session `startedAt` — the same clock as the in-app live session (including mid-session process-start seeding). If that start is corrected after attach, presence refreshes so Discord stays aligned.
 
 ## Repo layout

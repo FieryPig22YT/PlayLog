@@ -131,7 +131,8 @@ function Get-WarThunderBattleDetail {
     }
 
     if ($parts.Count -eq 0) { return $null }
-    $detail = ($parts -join ' · ')
+    # Plain separator. Windows PowerShell 5.1 misreads a UTF-8 middle dot in this file.
+    $detail = ($parts -join ' | ')
     if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }
     return $detail
 }
