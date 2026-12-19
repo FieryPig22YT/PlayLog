@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
     "/licenses": ["./legal/**/*"],
     "/data": ["./legal/**/*"],
     "/account-deletion": ["./legal/**/*"],
+    "/downloads/[name]": ["./downloads/**/*", "./public/downloads/**/*", "./release.json"],
+    "/": ["./release.json"],
+    "/download": ["./release.json"],
+    "/version.json": ["./release.json"],
   },
   /* config options here */
   cacheComponents: true,

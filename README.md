@@ -4,8 +4,8 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 
 ## Quick start (Windows)
 
-1. Open the [latest GitHub Release](https://github.com/FieryPig22YT/PlayLog/releases/latest) and download **Playlog-Setup.exe**. Run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog`, adds a Start menu shortcut, and can add a desktop shortcut. Uninstall from the Start menu.
-2. **Playlog-windows.zip** is the package in-app updates apply. **Playlog.exe** is only the desktop host, for an install that already has the rest of the files. The repository source zip is not the installer. The repository stays public.
+1. Open [https://playlog-online.vercel.app](https://playlog-online.vercel.app) and download **Playlog-Setup.exe**. Run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog`, adds a Start menu shortcut, and can add a desktop shortcut. Uninstall from the Start menu. The same installer is also on the [latest GitHub Release](https://github.com/FieryPig22YT/PlayLog/releases/latest) while the repository stays public.
+2. **Playlog-windows.zip** is the package in-app updates apply. The download page also offers that zip. **Playlog.exe** is only the desktop host, for an install that already has the rest of the files. The repository source zip is not the installer. In-app updates still read the GitHub Release.
 3. Playlog opens in its own window. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`. If that window fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser.
 4. Closing the window leaves Playlog in the **system tray** so time keeps counting. Quit from the tray to stop tracking.
 

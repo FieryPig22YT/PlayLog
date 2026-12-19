@@ -1,0 +1,8 @@
+{
+  "version": "1.4.43",
+  "notes": [
+    "More missing games get a cover, including short and launcher names",
+    "Cover lookup finishes Steam, Epic, GOG, and web instead of stopping early",
+    "Missing covers are filled in small parallel batches and stay responsive"
+  ]
+}
