@@ -49,6 +49,9 @@ const ui = {
     pending: [],
     ofFriends: [],
     steamKnown: [],
+    friendSearchQuery: "",
+    friendSearchResults: [],
+    friendSearchStatus: "",
     friendsLoaded: false,
     friendsDetailed: false,
     accountEdited: false,
@@ -112,6 +115,8 @@ let onlineFetchInFlight = false;
 let onlineCacheTimer = 0;
 let onlineOfFriendsAt = 0;
 let onlineSteamKnownAt = 0;
+let friendSearchTimer = 0;
+let friendSearchSeq = 0;
 let askDialogState = null;
 const LIBRARY_AUTOSYNC_DEBOUNCE_MS = 18000;
 const LIBRARY_AUTOSYNC_PERIOD_MS = 8 * 60 * 1000;
@@ -482,6 +487,9 @@ function clearOnlineSession() {
   ui.online.pending = [];
   ui.online.ofFriends = [];
   ui.online.steamKnown = [];
+  ui.online.friendSearchQuery = "";
+  ui.online.friendSearchResults = [];
+  ui.online.friendSearchStatus = "";
   ui.online.friendsLoaded = false;
   ui.online.friendsDetailed = false;
   ui.online.accountEdited = false;
@@ -2616,6 +2624,9 @@ function viewKey(viewName) {
         item.user && item.user.avatarUrl || ""
       ].join("~")).join(","),
       arr(o.ofFriends).map((user) => [user.username || "", user.displayName || "", user.avatarUrl || ""].join("~")).join(","),
+      o.friendSearchQuery || "",
+      o.friendSearchStatus || "",
+      arr(o.friendSearchResults).map((user) => [user.username || "", user.displayName || "", user.relation || ""].join("~")).join(","),
       o.leaderboard.length,
       Object.keys(o.leaderboards || {}).join(","),
       o.feed.length,
@@ -3313,6 +3324,73 @@ function onlineLiveStripHtml() {
   return `<section class="panel online-live-panel"><h2>Playing now</h2><div class="stack">${rows}</div></section>`;
 }
 
+function onlineFriendSearchResultsHtml() {
+  const query = String(ui.online.friendSearchQuery || "").trim();
+  if (!query) return `<p class="muted">Type a name to find people.</p>`;
+  if (ui.online.friendSearchStatus === "loading") return `<p class="muted">Searching…</p>`;
+  if (ui.online.friendSearchStatus === "error") return `<p class="muted">Could not search right now.</p>`;
+  const results = arr(ui.online.friendSearchResults);
+  if (!results.length) return `<p class="muted">No people match that name.</p>`;
+  return results.map((user) => {
+    const relation = user.relation || "other";
+    let action = `<button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`;
+    if (relation === "friend") action = `<span class="meta">Friends</span>`;
+    else if (relation === "pending") action = `<span class="meta">Pending</span>`;
+    return onlinePersonRow(user, action);
+  }).join("");
+}
+
+function paintFriendSearchResults() {
+  const host = document.getElementById("online-friend-search-results");
+  if (host) host.innerHTML = onlineFriendSearchResultsHtml();
+}
+
+function restoreFriendSearchInput() {
+  const input = document.getElementById("online-friend-user");
+  if (!input) return;
+  const want = ui.online.friendSearchQuery || "";
+  if (input.value !== want) input.value = want;
+}
+
+async function runFriendSearch(query) {
+  const seq = ++friendSearchSeq;
+  const trimmed = String(query || "").trim();
+  ui.online.friendSearchQuery = query;
+  if (!trimmed) {
+    ui.online.friendSearchResults = [];
+    ui.online.friendSearchStatus = "";
+    paintFriendSearchResults();
+    return;
+  }
+  ui.online.friendSearchStatus = "loading";
+  paintFriendSearchResults();
+  try {
+    const data = await onlineApi("/api/users/search?q=" + encodeURIComponent(trimmed), { quiet: true });
+    if (seq !== friendSearchSeq) return;
+    ui.online.friendSearchResults = arr(data && data.users);
+    ui.online.friendSearchStatus = "ready";
+  } catch (_) {
+    if (seq !== friendSearchSeq) return;
+    ui.online.friendSearchResults = [];
+    ui.online.friendSearchStatus = "error";
+  }
+  paintFriendSearchResults();
+}
+
+function scheduleFriendSearch(value) {
+  ui.online.friendSearchQuery = value;
+  clearTimeout(friendSearchTimer);
+  const trimmed = String(value || "").trim();
+  if (!trimmed) {
+    friendSearchSeq += 1;
+    ui.online.friendSearchResults = [];
+    ui.online.friendSearchStatus = "";
+    paintFriendSearchResults();
+    return;
+  }
+  friendSearchTimer = setTimeout(() => { runFriendSearch(value); }, 180);
+}
+
 function onlineFriendsHtml() {
   if (!onlineSignedIn()) return onlineAuthHtml();
   const friends = onlineVisibleFriends();
@@ -3327,7 +3405,7 @@ function onlineFriendsHtml() {
     : (ui.online.friendsLoaded
       ? (allFriends.length
         ? `<p class="muted">No friends match this filter.</p>`
-        : `<p class="muted">No friends yet. Send a request by username.</p>`)
+        : `<p class="muted">No friends yet. Search for a name to add someone.</p>`)
       : `<p class="muted">Loading friends…</p>`);
   const statusFilter = ui.onlineFriendStatus || "all";
   const compare = ui.onlineFriendCompare || "hours";
@@ -3369,10 +3447,13 @@ function onlineFriendsHtml() {
       <div class="stack online-friends-stack">${friendRows}</div>
     </section>
     <div class="online-grid">
-      <section class="panel">
+      <section class="panel online-friend-search-panel">
         <h2>Add friend</h2>
-        <label class="field"><span>Username</span><input id="online-friend-user" placeholder="username" /></label>
-        <div class="actions"><button type="button" class="primary" data-act="online-friend-request">Send request</button></div>
+        <label class="search online-friend-search">
+          <span class="sr">Search people</span>
+          <input id="online-friend-user" type="search" placeholder="Search by name" autocomplete="off" value="${esc(ui.online.friendSearchQuery || "")}" />
+        </label>
+        <div id="online-friend-search-results" class="stack online-friend-search-results">${onlineFriendSearchResultsHtml()}</div>
       </section>
       ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
       ${steamRows ? `<section class="panel"><h2>People you already know</h2><p class="meta">Steam friends who already have a PlayLog account.</p><div class="stack">${steamRows}</div></section>` : ""}
@@ -3989,6 +4070,7 @@ function render(force) {
       mountScan();
       mountProcs();
     }
+    if (name === "online") restoreFriendSearchInput();
   }
   patchLive();
   syncDrawer(force);
@@ -4757,13 +4839,12 @@ async function onClick(event) {
     const typed = ((document.getElementById("online-friend-user") || {}).value || "").trim();
     const username = (target.dataset.username || typed || "").trim().toLowerCase();
     if (!username) {
-      toast("Enter a username");
+      toast("Search for a name");
       return;
     }
-    const input = document.getElementById("online-friend-user");
-    if (input) input.value = "";
-    // Optimistic outgoing pending row when we already know the person from suggestions/lookup.
-    const known = arr(ui.online.ofFriends).find((user) => (user.username || "").toLowerCase() === username)
+    // Optimistic outgoing pending row when we already know the person from search/suggestions/lookup.
+    const known = arr(ui.online.friendSearchResults).find((user) => (user.username || "").toLowerCase() === username)
+      || arr(ui.online.ofFriends).find((user) => (user.username || "").toLowerCase() === username)
       || arr(ui.online.steamKnown).find((user) => (user.username || "").toLowerCase() === username)
       || (ui.online.lookedUp && ui.online.lookedUp.profile && (ui.online.lookedUp.profile.username || "").toLowerCase() === username
         ? ui.online.lookedUp.profile
@@ -4771,9 +4852,13 @@ async function onClick(event) {
     const tempId = "local-" + username;
     const prevOfFriends = ui.online.ofFriends;
     const prevSteamKnown = ui.online.steamKnown;
+    const prevSearchResults = ui.online.friendSearchResults;
     if (known) {
       ui.online.ofFriends = arr(ui.online.ofFriends).filter((user) => (user.username || "").toLowerCase() !== username);
       ui.online.steamKnown = arr(ui.online.steamKnown).filter((user) => (user.username || "").toLowerCase() !== username);
+      ui.online.friendSearchResults = arr(ui.online.friendSearchResults).map((user) => (
+        (user.username || "").toLowerCase() === username ? Object.assign({}, user, { relation: "pending" }) : user
+      ));
       ui.online.pending = arr(ui.online.pending).concat([{
         id: tempId,
         status: "pending",
@@ -4791,6 +4876,7 @@ async function onClick(event) {
         ui.online.pending = arr(ui.online.pending).filter((item) => item.id !== tempId);
         ui.online.ofFriends = prevOfFriends;
         ui.online.steamKnown = prevSteamKnown;
+        ui.online.friendSearchResults = prevSearchResults;
         paintOnlineIfVisible(true);
       }
       toast(error.message || "Could not send request");
@@ -5329,6 +5415,7 @@ document.body.addEventListener("input", (event) => {
   if (target.id === "online-username" || target.id === "online-display" || target.id === "online-bio" || target.id === "online-discord" || target.id === "online-steam") {
     ui.online.accountEdited = true;
   }
+  if (target.id === "online-friend-user") scheduleFriendSearch(target.value);
 });
 document.getElementById("q").addEventListener("input", (event) => {
   ui.query = event.target.value;

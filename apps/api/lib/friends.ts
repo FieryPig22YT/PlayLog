@@ -1,4 +1,4 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, ne, or } from "drizzle-orm";
 import { db } from "./db";
 import { friendships, privacySettings, profiles, steamLinks } from "./schema";
 
@@ -241,6 +241,87 @@ export async function steamKnownSuggestions(
     });
   }
   return results;
+}
+
+const USER_SEARCH_LIMIT = 25;
+const USER_SEARCH_MAX_QUERY = 48;
+
+/** Escape LIKE wildcards so a typed `%` or `_` is matched as text. */
+function likeContains(value: string) {
+  return `%${value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
+}
+
+export type UserSearchHit = {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  relation: "friend" | "pending" | "other";
+};
+
+/**
+ * Signed-in people search. Matches display name or username, case-insensitive,
+ * partial. The signed-in account is omitted. Friendship status is included so
+ * the client can keep existing Add / pending / already-friends rules.
+ */
+export async function searchUsersByName(
+  userId: string,
+  rawQuery: string,
+  limit = USER_SEARCH_LIMIT,
+): Promise<UserSearchHit[]> {
+  const query = rawQuery.trim().slice(0, USER_SEARCH_MAX_QUERY);
+  if (!query) return [];
+
+  const pattern = likeContains(query);
+  const rows = await db
+    .select({
+      userId: profiles.userId,
+      username: profiles.username,
+      displayName: profiles.displayName,
+      avatarUrl: profiles.avatarUrl,
+    })
+    .from(profiles)
+    .where(
+      and(
+        ne(profiles.userId, userId),
+        or(
+          ilike(profiles.username, pattern),
+          ilike(profiles.displayName, pattern),
+        ),
+      ),
+    )
+    .orderBy(asc(profiles.displayName), asc(profiles.username))
+    .limit(Math.min(Math.max(limit, 1), USER_SEARCH_LIMIT));
+
+  if (rows.length === 0) return [];
+
+  const related = await db
+    .select({
+      requesterId: friendships.requesterId,
+      addresseeId: friendships.addresseeId,
+      status: friendships.status,
+    })
+    .from(friendships)
+    .where(
+      or(eq(friendships.requesterId, userId), eq(friendships.addresseeId, userId)),
+    );
+
+  const relationByUser = new Map<string, "friend" | "pending">();
+  for (const row of related) {
+    const other = row.requesterId === userId ? row.addresseeId : row.requesterId;
+    if (row.status === "accepted") relationByUser.set(other, "friend");
+    else if (row.status === "pending" && !relationByUser.has(other)) {
+      relationByUser.set(other, "pending");
+    }
+  }
+
+  return rows.map((row) => ({
+    userId: row.userId,
+    username: row.username,
+    displayName: row.displayName,
+    avatarUrl: row.avatarUrl,
+    relation: relationByUser.get(row.userId) || "other",
+  }));
 }
 
 export { normalizeSteamId };

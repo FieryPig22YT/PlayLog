@@ -73,7 +73,7 @@ Signed-in Online features use `https://playlog-online.vercel.app` from the deskt
 What Online can do:
 
 - Account and profile, including a default avatar that appears immediately when none is set, plus Discord and Steam links
-- Friends, friend requests, whether a friend is idle or in a game, and when they were last seen
+- Friends, friend requests, whether a friend is idle or in a game, and when they were last seen. Add friend searches people by display name or username, including partial names, and each match has an Add button
 - Feed and leaderboards, using the same logged hours as the local library
 - Live “playing now” heartbeats, including readable War Thunder battle status when that game reports it
 - Cloud library push/pull (and autosync while signed in with sync enabled)

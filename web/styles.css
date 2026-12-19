@@ -1881,6 +1881,15 @@ body.exiting #busy-bar { opacity: 0; }
   flex-direction: column;
   gap: 12px;
 }
+.online-friend-search {
+  display: block;
+  margin: 4px 0 12px;
+}
+.online-friend-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .online-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));

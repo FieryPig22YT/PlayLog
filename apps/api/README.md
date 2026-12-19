@@ -13,7 +13,7 @@ The Windows desktop app (`Playlog.exe`) is unchanged and keeps tracking on loopb
 
 ## Privacy (short)
 
-- **Username** is unique on `profiles` and visible to signed-in users.
+- **Username** is unique on `profiles` and visible to signed-in users. Signed-in search (`GET /api/users/search?q=`) matches display name or username, case-insensitive and partial.
 - **Last-seen IP + coarse city/country** are stored on `profiles` from request / Vercel geo headers for account security. They are returned only on `GET /api/me/profile` — never on public profiles, friends, feed, or leaderboards. No GPS.
 - **Last-seen time** (`profiles.last_seen_at`) is the last authenticated Online activity or desktop heartbeat. Accepted friends receive it when `showActivity` is on. IP and location stay owner-only.
 - **Avatars** are a public URL (or compact inline image). Blank means the client should paint the humanoid default immediately; the file remains at `/avatar-default.svg`.
