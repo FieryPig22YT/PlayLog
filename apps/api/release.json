@@ -1,8 +1,7 @@
 {
-  "version": "1.4.45",
+  "version": "1.4.46",
   "notes": [
-    "War Thunder live status reads as battle in progress, mission failed, or left the battle",
-    "Vehicle, army, map, and mission name appear when the game reports them",
+    "War Thunder live status uses a plain separator Discord can show",
     "The session clock stays on the live line"
   ]
 }
