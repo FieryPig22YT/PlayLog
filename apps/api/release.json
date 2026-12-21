@@ -1,7 +1,8 @@
 {
-  "version": "1.4.47",
+  "version": "1.4.48",
   "notes": [
-    "Add friend is a search bar that finds people by name",
-    "Search matches display name or username, including partial names"
+    "Discord presence stays visible while a game is running",
+    "A status line change updates the Discord text and does not clear presence",
+    "Names with accents and trademark marks are read correctly"
   ]
 }
