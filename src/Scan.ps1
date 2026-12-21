@@ -416,6 +416,91 @@ function Resolve-CandidateExe {
     return $Candidate
 }
 
+function ConvertTo-SteamUserdataFolder {
+    param([string]$SteamId)
+    if (-not $SteamId -or $SteamId -notmatch '^\d+$') { return '' }
+    try {
+        $id = [uint64]$SteamId
+        $base = [uint64]76561197960265728
+        if ($id -ge $base) { return [string]($id - $base) }
+        return [string]$id
+    } catch {
+        return ''
+    }
+}
+
+function Find-SteamUsersNode {
+    param($Node)
+    if ($Node -isnot [System.Collections.IDictionary]) { return $null }
+    if ($Node.ContainsKey('users') -and $Node['users'] -is [System.Collections.IDictionary]) {
+        return $Node['users']
+    }
+    foreach ($key in @($Node.Keys)) {
+        $hit = Find-SteamUsersNode $Node[$key]
+        if ($hit) { return $hit }
+    }
+    return $null
+}
+
+function Get-SteamMostRecentUserFolder {
+    param([string]$Root)
+    if (-not $Root) { return '' }
+    $login = Join-Path $Root 'config\loginusers.vdf'
+    if (-not (Test-Path -LiteralPath $login)) { return '' }
+    try {
+        $tree = Read-VdfFile $login
+        $users = Find-SteamUsersNode $tree
+        if ($users -isnot [System.Collections.IDictionary]) { return '' }
+        $fallback = ''
+        foreach ($key in @($users.Keys)) {
+            $folder = ConvertTo-SteamUserdataFolder ([string]$key)
+            if (-not $folder) { continue }
+            if (-not $fallback) { $fallback = $folder }
+            $row = $users[$key]
+            if ($row -is [System.Collections.IDictionary]) {
+                $recent = ''
+                if ($row.ContainsKey('MostRecent')) { $recent = [string]$row['MostRecent'] }
+                elseif ($row.ContainsKey('mostrecent')) { $recent = [string]$row['mostrecent'] }
+                if ($recent -eq '1') { return $folder }
+            }
+        }
+        return $fallback
+    } catch {
+        return ''
+    }
+}
+
+function Get-SteamPlaytimeUserDirs {
+    param([string]$UserRoot, [string]$Root)
+    $all = @(Get-ChildItem -LiteralPath $UserRoot -Directory -ErrorAction SilentlyContinue)
+    if ($all.Count -eq 0) { return @() }
+    $folder = Get-SteamMostRecentUserFolder $Root
+    if (-not $folder) {
+        try {
+            if (Get-Command Get-PlaylogSteamAccountId -ErrorAction SilentlyContinue) {
+                $folder = ConvertTo-SteamUserdataFolder ([string](Get-PlaylogSteamAccountId))
+            }
+        } catch { $folder = '' }
+    }
+    if ($folder) {
+        $match = @($all | Where-Object { $_.Name -eq $folder })
+        if ($match.Count -gt 0) { return $match }
+    }
+    $best = $null
+    foreach ($dir in $all) {
+        $config = Join-Path $dir.FullName 'config\localconfig.vdf'
+        if (-not (Test-Path -LiteralPath $config)) { continue }
+        try {
+            $item = Get-Item -LiteralPath $config
+            if (-not $best -or $item.LastWriteTime -gt $best.LastWriteTime) {
+                $best = [pscustomobject]@{ Dir = $dir; LastWriteTime = $item.LastWriteTime }
+            }
+        } catch {}
+    }
+    if ($best) { return @($best.Dir) }
+    return $all
+}
+
 function Get-SteamPlaytimes {
     $map = @{}
     $steam = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
@@ -424,7 +509,9 @@ function Get-SteamPlaytimes {
     if (-not $root) { return $map }
     $userRoot = Join-Path $root 'userdata'
     if (-not (Test-Path -LiteralPath $userRoot)) { return $map }
-    foreach ($userDir in @(Get-ChildItem -LiteralPath $userRoot -Directory -ErrorAction SilentlyContinue)) {
+    # Steam library hours belong to the signed-in account. Taking the max across
+    # every userdata folder can import another account's Playtime minutes.
+    foreach ($userDir in @(Get-SteamPlaytimeUserDirs $userRoot $root)) {
         $config = Join-Path $userDir.FullName 'config\localconfig.vdf'
         if (-not (Test-Path -LiteralPath $config)) { continue }
         try {
@@ -1756,6 +1843,9 @@ function New-GameFromCandidate {
         goalHours = $null
     }
     if ($Item.goalHours) { $game.goalHours = [double]$Item.goalHours }
+    if ($platform -eq 'steam' -and $candidate.appId -and [int]$candidate.playtimeMinutes -gt 0) {
+        Set-NoteProperty $game 'steamPlaytimeSeconds' ([int]$candidate.playtimeMinutes * 60)
+    }
     [void](Add-LibraryGame $game)
     # Seed launcher hours as the baseline as soon as the game enters the library.
     if ([int]$candidate.playtimeMinutes -gt 0) {

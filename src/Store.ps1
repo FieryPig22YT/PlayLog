@@ -459,6 +459,17 @@ function Sync-LauncherPlaytime {
             try { $minutes = [int]$map[$key].minutes } catch { $minutes = 0 }
             $last = $null
             if ($map[$key].last) { $last = $map[$key].last }
+            $steamSeconds = [Math]::Max(0, $minutes) * 60
+            $prevSteam = $null
+            try {
+                if ($game.PSObject.Properties['steamPlaytimeSeconds'] -and $null -ne $game.steamPlaytimeSeconds) {
+                    $prevSteam = [int]$game.steamPlaytimeSeconds
+                }
+            } catch { $prevSteam = $null }
+            if ($null -eq $prevSteam -or $prevSteam -ne $steamSeconds) {
+                Set-NoteProperty $game 'steamPlaytimeSeconds' $steamSeconds
+                $changed = $true
+            }
             if (Apply-LauncherImportMinutes $game $minutes $last) { $changed = $true }
         }
     }
@@ -574,7 +585,7 @@ function Format-Game {
     if ($install) {
         try { $installOk = [System.IO.Directory]::Exists($install) } catch { $installOk = $false }
     }
-    [ordered]@{
+    $row = [ordered]@{
         id = [string]$Game.id
         name = [string]$Game.name
         platform = $(if ($Game.platform) { [string]$Game.platform } else { 'manual' })
@@ -601,6 +612,26 @@ function Format-Game {
         installExists = $installOk
         installed = [bool]($exeOk -or $installOk -or ([string]$Game.platform -eq 'manual') -or -not $Game.platform)
     }
+    $steamSeconds = $null
+    try {
+        if ([string]$Game.platform -eq 'steam' -and $Game.PSObject.Properties['steamPlaytimeSeconds'] -and $null -ne $Game.steamPlaytimeSeconds) {
+            $steamSeconds = [Math]::Max(0, [int]$Game.steamPlaytimeSeconds)
+        }
+    } catch { $steamSeconds = $null }
+    if ($null -eq $steamSeconds -and [string]$Game.platform -eq 'steam') {
+        $import = 0
+        $foundImport = $false
+        foreach ($session in @(Get-GameSessions ([string]$Game.id))) {
+            if ([string]$session.source -ne 'import') { continue }
+            $foundImport = $true
+            $sec = 0
+            try { $sec = [int]$session.seconds } catch { $sec = 0 }
+            if ($sec -gt $import) { $import = $sec }
+        }
+        if ($foundImport) { $steamSeconds = [Math]::Max(0, $import) }
+    }
+    if ($null -ne $steamSeconds) { $row.steamPlaytimeSeconds = $steamSeconds }
+    return $row
 }
 
 function Format-Session {

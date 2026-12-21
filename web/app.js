@@ -680,7 +680,8 @@ function gameKeyFor(game) {
 }
 
 function playtimePayload() {
-  // Same non-hidden library totals the sidebar "logged" figure uses.
+  // Stored Playlog totals. The sidebar logged figure uses displayed hours,
+  // which are Steam cache hours for Steam games.
   const byKey = Object.create(null);
   games().filter((game) => !game.hidden).forEach((game) => {
     const played = sessions().filter((session) => session.gameId === game.id && session.source !== "import");
@@ -2280,6 +2281,30 @@ function formatHours(seconds) {
   const shown = Math.round(hours * 10) / 10;
   return shown.toFixed(1).replace(/\.0$/, "") + "h";
 }
+function importBaselineSeconds(gameId) {
+  let best = null;
+  sessions().forEach((session) => {
+    if (!session || session.gameId !== gameId || session.source !== "import") return;
+    const sec = Math.max(0, Math.floor(Number(session.seconds) || 0));
+    if (best == null || sec > best) best = sec;
+  });
+  return best;
+}
+function steamCacheSeconds(game) {
+  if (!game || game.platform !== "steam" || !game.appId) return null;
+  if (game.steamPlaytimeSeconds != null && game.steamPlaytimeSeconds !== "") {
+    const n = Number(game.steamPlaytimeSeconds);
+    if (Number.isFinite(n)) return Math.max(0, Math.floor(n));
+  }
+  return importBaselineSeconds(game.id);
+}
+function displayPlaytimeSeconds(game) {
+  if (!game) return 0;
+  const steam = steamCacheSeconds(game);
+  // Steam games show the signed-in Steam cache. A missing cache is not filled in.
+  if (steam != null) return steam;
+  return Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0));
+}
 function formatHoursLong(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(total / 3600);
@@ -2421,10 +2446,7 @@ function streak() {
   return count;
 }
 function totalSeconds() {
-  const live = games().filter((game) => !game.hidden).reduce((sum, game) => sum + (game.playtimeSeconds || 0), 0);
-  const stats = savedStats();
-  if (statsSessionsIncomplete() && stats) return Math.max(live, Math.max(0, Number(stats.totalSeconds) || 0));
-  return live;
+  return games().filter((game) => !game.hidden).reduce((sum, game) => sum + displayPlaytimeSeconds(game), 0);
 }
 function openSession(id) {
   return sessions().find((session) => session.gameId === id && session.source === "auto" && !session.endedAt) || null;
@@ -2502,10 +2524,10 @@ function sortedGames(list) {
     const pin = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
     if (pin) return pin;
     if (ui.sort === "name") return a.name.localeCompare(b.name);
-    if (ui.sort === "playtime") return (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0);
+    if (ui.sort === "playtime") return displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a);
     if (ui.sort === "rating") return (b.rating || 0) - (a.rating || 0) || a.name.localeCompare(b.name);
     if (ui.sort === "added") return new Date(b.addedAt || 0) - new Date(a.addedAt || 0);
-    return recent(b) - recent(a) || (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0);
+    return recent(b) - recent(a) || displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a);
   });
   return copy;
 }
@@ -2665,7 +2687,8 @@ function viewKey(viewName) {
   const structural = list.map((game) => [
     game.id, game.name, game.status, game.favorite ? 1 : 0, game.pinned ? 1 : 0, game.hidden ? 1 : 0,
     game.rating || 0, game.cover || "", game.goalHours || "", (game.tags || []).join(","),
-    game.exePath || "", game.installDir || ""
+    game.exePath || "", game.installDir || "",
+    game.steamPlaytimeSeconds == null ? "" : String(game.steamPlaytimeSeconds)
   ].join("~")).join("|");
   return ["library", ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
 }
@@ -2743,7 +2766,7 @@ function queueHtml() {
     <div class="queue-copy">
       <p class="meta">Up next from the backlog</p>
       <h2>${esc(current.name)}</h2>
-      <p>${esc(formatHours(current.playtimeSeconds))}${later.length ? " · then " + esc(later.map((game) => game.name).join(", ")) : ""}</p>
+      <p>${esc(formatHours(displayPlaytimeSeconds(current)))}${later.length ? " · then " + esc(later.map((game) => game.name).join(", ")) : ""}</p>
     </div>
     ${coverHtml(current.name, current.cover, true)}
     <div class="actions">
@@ -2824,7 +2847,7 @@ function cardHtml(game) {
         <h3>${esc(game.name)}</h3>
         <div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.pinned ? `<span>Pinned</span>` : ""}${notInstalled(game) ? `<span>Not installed</span>` : ""}</div>
         <div class="card-foot">
-          <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(game.playtimeSeconds))}</span>
+          <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</span>
           <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live " + esc(formatClock((openSession(game.id) || {}).seconds || 0)) : ""}</span>
         </div>
         ${game.goalHours ? `<div class="goal" title="Goal ${esc(game.goalHours)}h"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
@@ -2835,7 +2858,7 @@ function cardHtml(game) {
 function miniHtml(game) {
   return `<button type="button" class="mini" data-act="open" data-id="${esc(game.id)}">
     <div class="cover-frame">${coverHtml(game.name, game.cover)}</div>
-    <div class="mini-body"><h3>${esc(game.name)}</h3><div class="meta">${esc(formatHours(game.playtimeSeconds))} · ${esc(formatWhen(game.lastPlayed))}</div></div>
+    <div class="mini-body"><h3>${esc(game.name)}</h3><div class="meta">${esc(formatHours(displayPlaytimeSeconds(game)))} · ${esc(formatWhen(game.lastPlayed))}</div></div>
   </button>`;
 }
 function rowHtml(game) {
@@ -2843,7 +2866,7 @@ function rowHtml(game) {
   return `<button type="button" class="row-card${live ? " is-live" : ""}" data-act="open" data-id="${esc(game.id)}" data-game="${esc(game.id)}">
     ${coverHtml(game.name, game.cover)}
     <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div></div>
-    <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(game.playtimeSeconds))}</strong>
+    <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</strong>
     <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live" : ""}</span>
   </button>`;
 }
@@ -3585,7 +3608,6 @@ function infoHtml(game) {
 }
 
 function drawerHtml(game) {
-  const imported = sessions().filter((session) => session.gameId === game.id && session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
   const recent = sessions().filter((session) => session.gameId === game.id && session.source !== "import").sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)).slice(0, 8);
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
   const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath;
@@ -3608,8 +3630,8 @@ function drawerHtml(game) {
       ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${statusLabel[status]}</button>`).join("")}
     </div>
     <div class="stars" role="group" aria-label="Rating">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${star} star">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
-    <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(game.playtimeSeconds))}</p>
-    <p class="meta">${esc(formatWhen(game.lastPlayed))}${imported ? " · " + esc(formatHoursLong(imported)) + " launcher baseline + Playlog sessions on top" : ""}</p>
+    <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(displayPlaytimeSeconds(game)))}</p>
+    <p class="meta">${esc(formatWhen(game.lastPlayed))}</p>
     ${infoHtml(game)}
     ${game.goalHours ? `<div class="goal"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
     <div class="actions">
@@ -3714,13 +3736,13 @@ function recordsHtml() {
     cursor.setDate(cursor.getDate() - 1);
   }
   const biggest = Math.max(0, ...days);
-  const ranked = games().filter((game) => !game.hidden).slice().sort((a, b) => (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0));
+  const ranked = games().filter((game) => !game.hidden).slice().sort((a, b) => displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a));
   const top = ranked[0];
   const cards = [
     ["Longest session", longest ? formatHoursLong(longest.seconds) : "—", longest ? gameName(longest.gameId) : "No live sessions yet"],
     ["Biggest day", biggest > 0 ? formatHoursLong(biggest) : "—", "Last 120 days"],
     ["Best streak", bestStreak() ? bestStreak() + (bestStreak() === 1 ? " day" : " days") : "—", "Current " + streak() + (streak() === 1 ? " day" : " days")],
-    ["Most played", top && top.playtimeSeconds ? formatHours(top.playtimeSeconds) : "—", top ? top.name : "Empty library"],
+    ["Most played", top && displayPlaytimeSeconds(top) ? formatHours(displayPlaytimeSeconds(top)) : "—", top ? top.name : "Empty library"],
     ["Completed", String(games().filter((game) => game.status === "completed").length), "Marked finished"],
     ["Sessions", String(played.length), "Not counting imports"]
   ];
@@ -3996,7 +4018,7 @@ function updateChrome() {
   const run = streak();
   document.getElementById("nav-stats").innerHTML = `
     <strong data-nav-week>${esc(formatHours(week))}</strong><span>this week</span>
-    <div class="split"><div><b data-nav-total>${esc(formatHours(totalSeconds()))}</b><span>logged</span></div><div><b data-streak>${run}</b><span>day streak</span></div></div>`;
+    <div class="split"><div><b data-nav-total>${esc(formatHours(totalSeconds()))}</b><span title="Steam games use Steam cache hours. Other games use Playlog totals.">logged</span></div><div><b data-streak>${run}</b><span>day streak</span></div></div>`;
 }
 
 function editingText(root) {
@@ -4112,7 +4134,8 @@ function patchLive() {
   document.querySelectorAll("[data-pt]").forEach((el) => {
     const game = gameById(el.dataset.pt);
     if (!game) return;
-    el.textContent = el.dataset.ptMode === "long" ? formatHoursLong(game.playtimeSeconds) : formatHours(game.playtimeSeconds);
+    const shown = displayPlaytimeSeconds(game);
+    el.textContent = el.dataset.ptMode === "long" ? formatHoursLong(shown) : formatHours(shown);
   });
   document.querySelectorAll("[data-live]").forEach((el) => {
     const game = gameById(el.dataset.live);
@@ -4207,7 +4230,7 @@ function syncDrawer(force) {
   const recent = sessions().filter((session) => session.gameId === game.id).map((session) => session.id + ":" + (session.endedAt || "open") + ":" + Math.floor((session.seconds || 0) / 30)).join(",");
   const picks = ui.coverHits && ui.coverHits.id === game.id ? ui.coverHits.matches.length + ":" + (ui.coverHits.token || "") : "";
   const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length].join(":") : "wait";
-  const token = [game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, ui.confirmId, recent, infoStamp, picks].join("|");
+  const token = [game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
   if (!editingText("#drawer") && token !== ui.drawerToken) {
     drawer.innerHTML = drawerHtml(game);
     ui.drawerToken = token;

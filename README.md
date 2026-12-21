@@ -64,7 +64,7 @@ While Playlog is running it:
 4. Shows a 1-second live clock in the UI for the active game.
 5. On stop, ends the session (short ones are discarded) and folds time into the game total.
 
-Hours shown are typically **launcher import + Playlog-tracked time**, with Steam sync folding overlap so you do not double-count.
+Steam games show Steam's lifetime `Playtime` minutes from the signed-in account's local Steam cache on this PC. Playlog still stores its own sessions, and those sessions stay on the game page. If that Steam cache has no playtime for a game, Playlog does not invent a Steam number. Epic and other platforms keep the Playlog total: launcher import, plus time Playlog tracked, plus manual entries. The sidebar **logged** figure uses those same displayed hours.
 
 ## Online (optional)
 
@@ -74,7 +74,7 @@ What Online can do:
 
 - Account and profile, including a default avatar that appears immediately when none is set, plus Discord and Steam links
 - Friends, friend requests, whether a friend is idle or in a game, and when they were last seen. Add friend searches people by display name or username, including partial names, and each match has an Add button
-- Feed and leaderboards, using the same logged hours as the local library
+- Feed and leaderboards, using stored Playlog hours. The local library shows Steam cache hours for Steam games, so Online hours can differ from the library for those games
 - Live “playing now” heartbeats, including readable War Thunder battle status when that game reports it
 - Cloud library push/pull (and autosync while signed in with sync enabled)
 

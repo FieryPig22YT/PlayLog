@@ -1,8 +1,8 @@
 {
-  "version": "1.4.48",
+  "version": "1.4.49",
   "notes": [
-    "Discord presence stays visible while a game is running",
-    "A status line change updates the Discord text and does not clear presence",
-    "Names with accents and trademark marks are read correctly"
+    "Steam games show the signed-in Steam hours",
+    "Steam playtime is read from the most recent account on this PC",
+    "Playlog sessions stay stored on the game page"
   ]
 }
