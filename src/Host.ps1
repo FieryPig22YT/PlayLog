@@ -119,7 +119,7 @@ function Start-PlaylogTray {
     $library = Join-Path $script:Root 'data\library.json'
     if (Test-Path -LiteralPath $library) {
         try {
-            $saved = Get-Content -LiteralPath $library -Raw | ConvertFrom-Json
+            $saved = Get-Content -LiteralPath $library -Raw -Encoding UTF8 | ConvertFrom-Json
             $names = @($saved.settings.PSObject.Properties.Name)
             if ($names -contains 'launchAtLogin') { $wantStartup = [bool]$saved.settings.launchAtLogin }
         } catch {}

@@ -948,7 +948,8 @@ function Get-GameNameKey {
     if (-not $Name) { return '' }
     $text = ([string]$Name).ToLowerInvariant()
     # Drop common edition / trademark noise so near-identical titles still collide.
-    $text = [regex]::Replace($text, '[®™©]', '')
+    $marks = [string][char]0x00AE + [char]0x2122 + [char]0x00A9
+    $text = [regex]::Replace($text, ('[' + $marks + ']'), '')
     $text = [regex]::Replace($text, '\((?:windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog)\)', '')
     $text = [regex]::Replace($text, '[^a-z0-9]+', '')
     return $text

@@ -95,8 +95,9 @@ function Get-CoverQueries {
     Add-CoverQuery (Split-CoverCompactName $Name)
     Add-CoverQuery (Get-CoverAliasName $Name)
     Add-CoverQuery (Fold-CoverText $Name)
-    Add-CoverQuery ([regex]::Replace($Name, '[:\-–]', ' '))
-    foreach ($sep in @(':', ' - ', ' – ')) {
+    $enDash = [string][char]0x2013
+    Add-CoverQuery ([regex]::Replace($Name, ('[:\-' + $enDash + ']'), ' '))
+    foreach ($sep in @(':', ' - ', (' ' + $enDash + ' '))) {
         $idx = $Name.IndexOf($sep)
         if ($idx -gt 2) { Add-CoverQuery $Name.Substring(0, $idx) }
     }
@@ -166,7 +167,8 @@ function Get-CoverNameTokens {
     param([string]$Name)
     if (-not $Name) { return @() }
     $text = (Fold-CoverText ([string]$Name)).ToLowerInvariant()
-    $text = [regex]::Replace($text, '[®™©]', '')
+    $marks = [string][char]0x00AE + [char]0x2122 + [char]0x00A9
+    $text = [regex]::Replace($text, ('[' + $marks + ']'), '')
     $tokens = @([regex]::Matches($text, '[a-z0-9]+') | ForEach-Object { Convert-CoverNumberToken $_.Value })
     return $tokens
 }
@@ -175,7 +177,8 @@ function Get-CoverMatchKey {
     param([string]$Name)
     if (-not $Name) { return '' }
     $text = (Fold-CoverText ([string]$Name)).ToLowerInvariant()
-    $text = [regex]::Replace($text, '[®™©]', '')
+    $marks = [string][char]0x00AE + [char]0x2122 + [char]0x00A9
+    $text = [regex]::Replace($text, ('[' + $marks + ']'), '')
     return ([regex]::Replace($text, '[^a-z0-9]+', ''))
 }
 

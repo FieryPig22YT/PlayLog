@@ -232,6 +232,13 @@ namespace Playlog
             if (!PeekNamedPipe(handle, IntPtr.Zero, 0, IntPtr.Zero, out available, IntPtr.Zero)) return 0;
             return available;
         }
+
+        public static bool Alive(SafeFileHandle handle)
+        {
+            int available;
+            if (handle == null || handle.IsInvalid || handle.IsClosed) return false;
+            return PeekNamedPipe(handle, IntPtr.Zero, 0, IntPtr.Zero, out available, IntPtr.Zero);
+        }
     }
 }
 '@

@@ -4151,7 +4151,7 @@ function patchLive() {
   const discord = ui.snap && ui.snap.discord;
   if (discordLine) {
     discordLine.hidden = !(discord && discord.enabled);
-    if (discord && discord.enabled) discordLine.textContent = discord.connected ? "Discord presence is live" : (discord.error || "Discord connects when a game is running");
+    if (discord && discord.enabled) discordLine.textContent = discord.connected ? "Discord presence is live" : (discord.error || "Not connected yet");
   }
   document.querySelectorAll('[data-act="discord-toggle"]').forEach((el) => {
     const on = !!(discord && discord.enabled);

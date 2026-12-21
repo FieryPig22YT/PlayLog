@@ -315,7 +315,14 @@ function Update-TrackingIfDue {
     }
     try { Sync-DiscordPresence } catch {
         $script:DiscordError = $_.Exception.Message
-        $script:DiscordConnected = $false
+        $alive = $false
+        try { $alive = [bool](Test-DiscordPipeAlive) } catch { $alive = $false }
+        if (-not $alive) {
+            try { Close-DiscordPipe } catch {}
+            $script:DiscordShownId = ''
+            $script:DiscordConnected = $false
+            $script:DiscordRetry = (Get-Date).AddSeconds(5)
+        }
     }
 }
 

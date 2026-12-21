@@ -134,15 +134,18 @@ function Read-SchemaAchievements {
     $path = Join-Path $root ("appcache\stats\UserGameStatsSchema_" + $AppId + ".bin")
     if (-not (Test-Path -LiteralPath $path)) { return @() }
     $bytes = [System.IO.File]::ReadAllBytes($path)
-    $chars = New-Object System.Text.StringBuilder
+    $chunk = New-Object System.Collections.Generic.List[byte]
     $strings = New-Object System.Collections.Generic.List[string]
+    $utf8 = New-Object System.Text.UTF8Encoding $false
     foreach ($byte in $bytes) {
-        if ($byte -ge 32 -and $byte -le 126) { [void]$chars.Append([char]$byte) }
-        elseif ($chars.Length -ge 2) {
-            $strings.Add($chars.ToString())
-            $chars.Length = 0
-        } else { $chars.Length = 0 }
+        # Keep UTF-8 bytes. Splitting on non-ASCII used to cut names such as Pokemon with an accent.
+        if ($byte -ge 32) { [void]$chunk.Add($byte) }
+        elseif ($chunk.Count -ge 2) {
+            $strings.Add($utf8.GetString($chunk.ToArray()))
+            $chunk.Clear()
+        } else { $chunk.Clear() }
     }
+    if ($chunk.Count -ge 2) { $strings.Add($utf8.GetString($chunk.ToArray())) }
     $items = New-Object System.Collections.Generic.List[object]
     for ($i = 2; $i -lt $strings.Count; $i++) {
         if ($strings[$i] -ne 'display' -or $strings[$i - 2] -ne 'name') { continue }
@@ -202,7 +205,8 @@ function Get-SteamGameInfo {
     }
     $file = Find-SteamLibraryCache $AppId
     if (-not $file) { return $empty }
-    $doc = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $doc = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
     $achSection = Get-CacheSection $doc 'achievements'
     $assoc = Get-CacheSection $doc 'associations'
     $desc = Get-CacheSection $doc 'descriptions'

@@ -1157,7 +1157,8 @@ function Add-LauncherAccountGames {
     if (-not (Test-Path -LiteralPath $root)) { return }
     foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
         try {
-            $item = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+            $utf8 = New-Object System.Text.UTF8Encoding $false
+            $item = [System.IO.File]::ReadAllText($file.FullName, $utf8) | ConvertFrom-Json
             $name = [string]$item.Title
             if (-not $name) { $name = [string]$item.AppName }
             if (-not $name) { continue }
@@ -1786,7 +1787,8 @@ function Show-PickDialog {
     $proc = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $argList -PassThru -Wait
     $path = ''
     if (Test-Path -LiteralPath $out) {
-        $path = [System.IO.File]::ReadAllText($out).Trim()
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $path = [System.IO.File]::ReadAllText($out, $utf8).Trim()
         Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
     }
     if ($Mode -eq 'file' -and $path) { $path = Resolve-Shortcut $path }

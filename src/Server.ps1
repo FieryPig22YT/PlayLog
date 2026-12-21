@@ -85,6 +85,7 @@ function Start-PlaylogServer {
         }
     }
     try { Flush-StoreIfDue -Force } catch {}
+    try { Clear-DiscordPresence } catch { try { Close-DiscordPipe } catch {} }
     $listener.Stop()
 }
 
@@ -724,7 +725,11 @@ function Invoke-Route {
         Set-NoteProperty $script:Store.settings 'discordClientId' '1575226910777147563'
         Set-NoteProperty $script:Store.settings 'discordEnabled' $enabled
         Save-Store
-        Close-DiscordPipe
+        if (-not $enabled) {
+            try { Clear-DiscordPresence } catch { Close-DiscordPipe }
+        } else {
+            Close-DiscordPipe
+        }
         $script:DiscordShownId = ''
         $script:DiscordRetry = [datetime]::MinValue
         Send-Snapshot $Stream
