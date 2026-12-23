@@ -81,6 +81,7 @@ const ui = {
     libraryRestorePending: false,
     libraryRestoreInFlight: false
   },
+  langOpen: "",
   theme: "ink",
   themeHold: "",
   discordHold: null,
@@ -175,6 +176,87 @@ const statusLabel = {
   dropped: "Dropped",
   wishlist: "Wishlist"
 };
+
+function t(src, vars) {
+  if (window.PlaylogI18n && typeof PlaylogI18n.t === "function") return PlaylogI18n.t(src, vars);
+  let text = String(src == null ? "" : src);
+  if (!vars) return text;
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (all, name) => (vars[name] == null ? all : String(vars[name])));
+}
+function currentLang() {
+  return window.PlaylogI18n && PlaylogI18n.current ? PlaylogI18n.current() : "en";
+}
+function uiLocale() {
+  if (!window.PlaylogI18n || !PlaylogI18n.saved || !PlaylogI18n.saved()) return [];
+  return PlaylogI18n.locale();
+}
+function platformText(platform) {
+  const label = platformLabel[platform] || platform || "";
+  return label === "Manual" ? t("Manual") : label;
+}
+function languageChoices() {
+  return (window.PlaylogI18n && PlaylogI18n.languages) || [{ id: "en", native: "English", flag: "gb" }];
+}
+function languageFlag(code) {
+  if (window.PlaylogI18n && PlaylogI18n.flag) return PlaylogI18n.flag(code);
+  return "";
+}
+function languageMenuHtml(kind) {
+  const current = languageChoices().find((item) => item.id === currentLang()) || languageChoices()[0];
+  const open = ui.langOpen === kind;
+  const options = languageChoices().map((item) => `
+    <button type="button" class="lang-option${item.id === current.id ? " on" : ""}" data-act="lang-set" data-lang="${esc(item.id)}" role="option" aria-selected="${item.id === current.id ? "true" : "false"}">
+      ${languageFlag(item.flag)}<span>${esc(item.native)}</span>
+    </button>`).join("");
+  return `<div class="lang-menu${open ? " open" : ""}" data-lang-menu="${esc(kind)}">
+    <button type="button" class="lang-current" data-act="lang-toggle" data-lang-kind="${esc(kind)}" aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(t("App language"))}">
+      ${languageFlag(current.flag)}<span>${esc(current.native)}</span>
+    </button>
+    <div class="lang-list" role="listbox" ${open ? "" : "hidden"}>${options}</div>
+  </div>`;
+}
+function applyShellLanguage() {
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.getAttribute("data-i18n"));
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+  });
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+    const label = t(el.getAttribute("data-i18n-aria"));
+    el.setAttribute("aria-label", label);
+    if (el.hasAttribute("title")) el.setAttribute("title", label);
+  });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+  });
+  const nav = document.querySelector(".nav-links");
+  if (nav) nav.setAttribute("aria-label", t("Primary"));
+  const themes = document.getElementById("themes");
+  if (themes) themes.setAttribute("aria-label", t("Theme"));
+  const boot = document.getElementById("boot");
+  if (boot) boot.setAttribute("aria-label", t("Loading Playlog"));
+  const busy = document.getElementById("busy-bar");
+  if (busy) busy.setAttribute("aria-label", t("Loading"));
+  paintLanguageMenus();
+}
+function paintLanguageMenus() {
+  const side = document.getElementById("lang-side");
+  if (side) side.innerHTML = languageMenuHtml("side");
+  const settings = document.getElementById("lang-settings");
+  if (settings) settings.innerHTML = languageMenuHtml("settings");
+}
+function setAppLanguage(id) {
+  if (!window.PlaylogI18n) return;
+  PlaylogI18n.set(id, true);
+  ui.langOpen = "";
+  applyShellLanguage();
+  clearViewPanes();
+  ui.builtKey = "";
+  ui.drawerToken = "";
+  render(true);
+  syncDrawer(true);
+}
 
 let inflight = 0;
 let toastTimer = 0;
@@ -418,7 +500,7 @@ async function api(path, opts = {}) {
     return data;
   } catch (error) {
     if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
-      throw new Error("Playlog took too long to respond");
+      throw new Error(t("Playlog took too long to respond"));
     }
     throw error;
   } finally {
@@ -466,7 +548,7 @@ async function onlineApi(path, opts = {}) {
       return data;
     } catch (error) {
       if (ctrl && error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
-        throw new Error("Online took too long to respond");
+        throw new Error(t("Online took too long to respond"));
       }
       throw error;
     } finally {
@@ -547,7 +629,7 @@ function onlineAvatarUrl(user) {
 }
 
 function onlineAvatar(user, size) {
-  const name = (user && (user.displayName || user.username || user.name)) || "Player";
+  const name = (user && (user.displayName || user.username || user.name)) || t("Player");
   const url = onlineAvatarUrl(user);
   const sizeClass = size === "lg" ? " lg" : size === "md" ? " md" : size === "tiny" ? " tiny" : "";
   const instant = url === DEFAULT_ONLINE_AVATAR;
@@ -647,14 +729,14 @@ function onlineLastSeenLabel(profile) {
 function fileToAvatarDataUrl(file) {
   return new Promise((resolve, reject) => {
     if (!file || !/^image\//.test(file.type || "")) {
-      reject(new Error("Choose an image file"));
+      reject(new Error(t("Choose an image file")));
       return;
     }
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image"));
+    reader.onerror = () => reject(new Error(t("Could not read image")));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image"));
+      img.onerror = () => reject(new Error(t("Invalid image")));
       img.onload = () => {
         const size = 256;
         const canvas = document.createElement("canvas");
@@ -903,7 +985,7 @@ function currentLivePayload() {
     if (!ui.online.idleStartedAt) ui.online.idleStartedAt = new Date().toISOString();
     return {
       gameKey: IDLE_LIVE_KEY,
-      gameName: "Idle",
+      gameName: t("Idle"),
       steamAppId: null,
       coverUrl: null,
       startedAt: ui.online.idleStartedAt,
@@ -1154,7 +1236,7 @@ async function refreshOnline(force, opts) {
     if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
       return false;
     }
-    ui.onlineError = error.message || "Online unavailable";
+    ui.onlineError = error.message || t("Online unavailable");
     paintOnlineIfVisible(false);
     return false;
   } finally {
@@ -1164,7 +1246,7 @@ async function refreshOnline(force, opts) {
 }
 
 async function applyOnlineAuth(data) {
-  if (!data || !data.token) throw new Error("No session token returned");
+  if (!data || !data.token) throw new Error(t("No session token returned"));
   saveOnlineToken(data.token);
   ui.online.user = data.user || null;
   ui.online.profile = null;
@@ -1585,15 +1667,15 @@ function libraryAutosyncEnabled() {
 
 function libraryAutosyncStatusLabel() {
   if (!onlineSignedIn()) return "";
-  if (ui.online.preferences && ui.online.preferences.syncEnabled === false) return "Autosync off";
-  if (ui.online.libraryAutosyncConflict) return "Conflict — pull or force push";
-  if (ui.online.libraryAutosyncInFlight || ui.online.libraryAutosyncStatus === "syncing") return "Autosyncing…";
+  if (ui.online.preferences && ui.online.preferences.syncEnabled === false) return t("Autosync off");
+  if (ui.online.libraryAutosyncConflict) return t("Conflict — pull or force push");
+  if (ui.online.libraryAutosyncInFlight || ui.online.libraryAutosyncStatus === "syncing") return t("Autosyncing…");
   if (ui.online.libraryAutosyncStatus === "error") {
-    return ui.online.libraryAutosyncError || "Autosync failed";
+    return ui.online.libraryAutosyncError || t("Autosync failed");
   }
-  if (ui.online.libraryDirty) return "Pending autosync";
-  if (ui.online.lastSyncAt || (ui.online.sync && ui.online.sync.lastSyncedAt)) return "Autosync on";
-  return "Autosync ready";
+  if (ui.online.libraryDirty) return t("Pending autosync");
+  if (ui.online.lastSyncAt || (ui.online.sync && ui.online.sync.lastSyncedAt)) return t("Autosync on");
+  return t("Autosync ready");
 }
 
 function ensureLibraryAutosyncLoop() {
@@ -1656,14 +1738,14 @@ async function runLibraryAutosync(reason) {
     if (error && error.conflict) {
       ui.online.libraryAutosyncConflict = true;
       ui.online.libraryAutosyncStatus = "conflict";
-      ui.online.libraryAutosyncError = "Cloud changed on another device — pull or keep this PC";
+      ui.online.libraryAutosyncError = t("Conflict — pull or force push");
       if (!ui.online.libraryConflictToasted) {
         ui.online.libraryConflictToasted = true;
         promptLibraryConflict(error);
       }
     } else {
       ui.online.libraryAutosyncStatus = "error";
-      ui.online.libraryAutosyncError = (error && error.message) || "Autosync failed";
+      ui.online.libraryAutosyncError = (error && error.message) || t("Autosync failed");
       scheduleLibraryAutosync("retry");
     }
     if (ui.view === "online" && ui.onlineTab === "account") paintOnlineIfVisible(false);
@@ -1756,11 +1838,11 @@ async function maybeRestoreCloudLibrary() {
   ui.online.libraryAutosyncPaused = true;
   try {
     await pullLibraryOnline();
-    toast("Restored library, records, and playtime from Online");
+    toast(t("Restored library, records, and playtime from Online"));
     return true;
   } catch (error) {
     ui.online.libraryAutosyncConflict = true;
-    ui.online.libraryAutosyncError = (error && error.message) || "Could not restore cloud library";
+    ui.online.libraryAutosyncError = (error && error.message) || t("Could not restore cloud library");
     return false;
   } finally {
     ui.online.libraryRestoreInFlight = false;
@@ -1804,11 +1886,11 @@ function libraryBaseRevision() {
 
 function askLibraryConflict(revision) {
   return askDialog({
-    title: "Cloud library changed",
-    body: "The Online library changed (rev " + (revision || "?") + "). Pull the cloud copy onto this PC, or keep this PC and overwrite the cloud.",
-    confirmLabel: "Pull cloud",
-    altLabel: "Keep this PC",
-    cancelLabel: "Later"
+    title: t("Cloud library changed"),
+    body: t("The Online library changed (rev {rev}). Pull the cloud copy onto this PC, or keep this PC and overwrite the cloud.", { rev: revision || "?" }),
+    confirmLabel: t("Pull cloud"),
+    altLabel: t("Keep this PC"),
+    cancelLabel: t("Later")
   });
 }
 
@@ -1818,18 +1900,18 @@ async function promptLibraryConflict(error) {
   if (choice === true) {
     try {
       await pullLibraryOnline();
-      toast("Pulled the cloud library");
+      toast(t("Pulled the cloud library"));
     } catch (pullError) {
-      toast((pullError && pullError.message) || "Library pull failed");
+      toast((pullError && pullError.message) || t("Library pull failed"));
     }
     return;
   }
   if (choice === "alt") {
     try {
       const data = await pushLibraryOnline(true);
-      toast("Kept this PC (rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
+      toast(t("Kept this PC (rev {rev})", { rev: data && data.sync ? data.sync.libraryRevision : "?" }));
     } catch (pushError) {
-      toast((pushError && pushError.message) || "Force push failed");
+      toast((pushError && pushError.message) || t("Force push failed"));
     }
   }
 }
@@ -1898,7 +1980,7 @@ async function pullLibraryOnline() {
   if (data && data.sync) ui.online.sync = data.sync;
   const library = data && data.library;
   if (!library || !arr(library.games).length) {
-    throw new Error("No cloud library yet — push from a PC that has your games");
+    throw new Error(t("No cloud library yet — push from a PC that has your games"));
   }
   const body = {
     mode: "cloud",
@@ -1960,7 +2042,7 @@ function paintThemes() {
     THEMES.forEach((theme, index) => {
       const button = existing[index];
       const open = themeOpen(theme);
-      const title = open ? theme.name : theme.name + " — " + theme.need;
+      const title = open ? t(theme.name) : t("{name} — {need}", { name: t(theme.name), need: t(theme.need) });
       button.classList.toggle("on", ui.theme === theme.id);
       button.classList.toggle("locked", !open);
       button.classList.toggle("fade", !!theme.fade);
@@ -1972,11 +2054,11 @@ function paintThemes() {
   } else {
     box.innerHTML = THEMES.map((theme) => {
       const open = themeOpen(theme);
-      const title = open ? theme.name : theme.name + " — " + theme.need;
+      const title = open ? t(theme.name) : t("{name} — {need}", { name: t(theme.name), need: t(theme.need) });
       return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
     }).join("");
   }
-  box.title = locked ? locked + " themes still locked" : "All themes unlocked";
+  box.title = locked ? t("{n} themes still locked", { n: locked }) : t("All themes unlocked");
 }
 let seenUnlocks = null;
 function noteUnlocks() {
@@ -1985,7 +2067,7 @@ function noteUnlocks() {
   if (seenUnlocks) {
     open.filter((id) => seenUnlocks.indexOf(id) < 0).forEach((id) => {
       const theme = THEMES.find((item) => item.id === id);
-      if (theme && theme.need) toast(theme.name + " theme unlocked");
+      if (theme && theme.need) toast(t("{name} theme unlocked", { name: t(theme.name) }));
     });
   }
   seenUnlocks = open;
@@ -2152,8 +2234,8 @@ async function refresh() {
     const timedOut = error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")));
     if (!ui.snap) {
       setBanner(timedOut
-        ? "Playlog took too long to load. Retrying…"
-        : "Playlog stopped responding. Keep the Playlog window open.");
+        ? t("Playlog took too long to load. Retrying…")
+        : t("Playlog stopped responding. Keep the Playlog window open."));
       clearTimeout(snapshotRetryTimer);
       snapshotRetryTimer = setTimeout(refresh, timedOut ? 800 : 400);
     } else if (timedOut) {
@@ -2237,10 +2319,10 @@ function askDialog(opts) {
       resolve(false);
       return;
     }
-    title.textContent = options.title || "Playlog";
+    title.textContent = options.title || t("Playlog");
     body.textContent = options.body || "";
-    ok.textContent = options.confirmLabel || "OK";
-    cancel.textContent = options.cancelLabel || "Cancel";
+    ok.textContent = options.confirmLabel || t("OK");
+    cancel.textContent = options.cancelLabel || t("Cancel");
     cancel.hidden = options.cancel === false;
     if (alt) {
       alt.hidden = !options.altLabel;
@@ -2254,10 +2336,10 @@ function askDialog(opts) {
 function askConfirm(body, opts) {
   const options = opts || {};
   return askDialog({
-    title: options.title || "Playlog",
+    title: options.title || t("Playlog"),
     body: body,
-    confirmLabel: options.confirmLabel || "Continue",
-    cancelLabel: options.cancelLabel || "Cancel",
+    confirmLabel: options.confirmLabel || t("Continue"),
+    cancelLabel: options.cancelLabel || t("Cancel"),
     cancel: true
   }).then((result) => result === true);
 }
@@ -2276,10 +2358,10 @@ function hue(name) {
 function formatHours(seconds) {
   const total = Math.max(0, Number(seconds) || 0);
   const hours = total / 3600;
-  if (total < 30) return "0m";
-  if (total < 3600) return Math.round(total / 60) + "m";
+  if (total < 30) return t("0m");
+  if (total < 3600) return t("{n}m", { n: Math.round(total / 60) });
   const shown = Math.round(hours * 10) / 10;
-  return shown.toFixed(1).replace(/\.0$/, "") + "h";
+  return t("{n}h", { n: shown.toFixed(1).replace(/\.0$/, "") });
 }
 function importBaselineSeconds(gameId) {
   let best = null;
@@ -2309,8 +2391,8 @@ function formatHoursLong(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
-  if (hours <= 0) return minutes + "m";
-  return hours + "h " + minutes + "m";
+  if (hours <= 0) return t("{n}m", { n: minutes });
+  return t("{h}h {m}m", { h: hours, m: minutes });
 }
 function formatClock(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -2322,35 +2404,35 @@ function formatClock(seconds) {
   return minutes + ":" + pad(secs);
 }
 function formatWhen(iso) {
-  if (!iso) return "Never played";
+  if (!iso) return t("Never played");
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "Never played";
+  if (Number.isNaN(date.getTime())) return t("Never played");
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const that = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diff = Math.round((today - that) / 86400000);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (diff <= 0) return "Today " + time;
-  if (diff === 1) return "Yesterday " + time;
-  if (diff < 7) return diff + " days ago";
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const time = date.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
+  if (diff <= 0) return t("Today {time}", { time: time });
+  if (diff === 1) return t("Yesterday {time}", { time: time });
+  if (diff < 7) return t("{n} days ago", { n: diff });
+  return date.toLocaleDateString(uiLocale(), { month: "short", day: "numeric" });
 }
 function formatLastSeen(iso, live) {
-  if (isPlayingLive(live) || isIdleLive(live)) return "Last seen just now";
+  if (isPlayingLive(live) || isIdleLive(live)) return t("Last seen just now");
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const ageMs = Date.now() - date.getTime();
-  if (ageMs >= 0 && ageMs < 2 * 60 * 1000) return "Last seen just now";
+  if (ageMs >= 0 && ageMs < 2 * 60 * 1000) return t("Last seen just now");
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const that = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diff = Math.round((today - that) / 86400000);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (diff <= 0) return "Last seen today at " + time;
-  if (diff === 1) return "Last seen yesterday at " + time;
-  if (diff < 7) return "Last seen " + diff + " days ago";
-  return "Last seen " + date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const time = date.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
+  if (diff <= 0) return t("Last seen today at {time}", { time: time });
+  if (diff === 1) return t("Last seen yesterday at {time}", { time: time });
+  if (diff < 7) return t("Last seen {n} days ago", { n: diff });
+  return t("Last seen {date}", { date: date.toLocaleDateString(uiLocale(), { month: "short", day: "numeric" }) });
 }
 function onlineLastSeenHtml(item) {
   if (!item) return "";
@@ -2580,7 +2662,7 @@ function gameSelect(id) {
   const options = games().slice().sort((a, b) => a.name.localeCompare(b.name)).map((game) => (
     `<option value="${esc(game.id)}">${esc(game.name)}</option>`
   )).join("");
-  return `<select id="${id}"><option value="">No game</option>${options}</select>`;
+  return `<select id="${id}"><option value="">${esc(t("No game"))}</option>${options}</select>`;
 }
 function matchesQuery(text) {
   const query = ui.query.trim().toLowerCase();
@@ -2590,8 +2672,9 @@ function matchesQuery(text) {
 
 function viewKey(viewName) {
   const view = viewName || ui.view;
-  if (view === "add") return "add";
-  if (view === "settings") return "settings|" + games().filter((game) => !game.cover).length;
+  const lang = currentLang();
+  if (view === "add") return lang + "|add";
+  if (view === "settings") return lang + "|settings|" + games().filter((game) => !game.cover).length;
   if (view === "online") {
     const o = ui.online;
     const privacy = o.privacy || {};
@@ -2615,6 +2698,7 @@ function viewKey(viewName) {
       item.playtime && item.playtime.gameCount || 0
     ].join("~")).join(",");
     return [
+      lang,
       "online",
       ui.onlineTab,
       ui.onlineScope,
@@ -2677,11 +2761,11 @@ function viewKey(viewName) {
       pack[key].map((item) => [item.id, item.done ? 1 : 0, item.progress, item.count, item.value, item.target, item.title].join("~")).join(",")
     )).join("|");
     const linked = games().filter((game) => game.goalHours).map((game) => game.id + ":" + game.goalHours + ":" + Math.floor((game.playtimeSeconds || 0) / 60)).join(",");
-    return ["board", ui.board, ui.query, blob, linked, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
+    return [lang, "board", ui.board, ui.query, blob, linked, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
   }
   if (view === "activity") {
     const ids = sessions().map((session) => session.id + ":" + (session.endedAt || "open")).join(",");
-    return ["activity", ui.query, ids].join("|");
+    return [lang, "activity", ui.query, ids].join("|");
   }
   const list = sortedGames(visibleGames());
   const structural = list.map((game) => [
@@ -2690,7 +2774,7 @@ function viewKey(viewName) {
     game.exePath || "", game.installDir || "",
     game.steamPlaytimeSeconds == null ? "" : String(game.steamPlaytimeSeconds)
   ].join("~")).join("|");
-  return ["library", ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
+  return [lang, "library", ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
 }
 
 function weekHtml() {
@@ -2698,7 +2782,7 @@ function weekHtml() {
   const values = days.map(secondsOnDay);
   const max = Math.max(1, ...values);
   const scale = (value) => value > 0 ? Math.max(value / max, 0.14) : 0;
-  const labels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const labels = [t("Sun"), t("Mon"), t("Tue"), t("Wed"), t("Thu"), t("Fri"), t("Sat")];
   const today = dayKey(new Date());
   return `<div class="bars">${days.map((day, index) => `
     <div class="bar${dayKey(day) === today ? " today" : ""}" data-day="${dayKey(day)}" title="${esc(formatHoursLong(values[index]))}">
@@ -2764,29 +2848,29 @@ function queueHtml() {
   const later = ui.queue.slice(1, 3).map(gameById).filter(Boolean);
   return `<section class="queue">
     <div class="queue-copy">
-      <p class="meta">Up next from the backlog</p>
+      <p class="meta">${esc(t("Up next from the backlog"))}</p>
       <h2>${esc(current.name)}</h2>
-      <p>${esc(formatHours(displayPlaytimeSeconds(current)))}${later.length ? " · then " + esc(later.map((game) => game.name).join(", ")) : ""}</p>
+      <p>${esc(formatHours(displayPlaytimeSeconds(current)))}${later.length ? esc(t(" · then {names}", { names: later.map((game) => game.name).join(", ") })) : ""}</p>
     </div>
     ${coverHtml(current.name, current.cover, true)}
     <div class="actions">
-      <button type="button" class="primary" data-act="open" data-id="${esc(current.id)}">Open</button>
-      <button type="button" class="ghost" data-act="queue-next">Next</button>
-      <button type="button" class="ghost" data-act="queue-shuffle">Shuffle</button>
+      <button type="button" class="primary" data-act="open" data-id="${esc(current.id)}">${esc(t("Open"))}</button>
+      <button type="button" class="ghost" data-act="queue-next">${esc(t("Next"))}</button>
+      <button type="button" class="ghost" data-act="queue-shuffle">${esc(t("Shuffle"))}</button>
     </div>
   </section>`;
 }
 
 function libraryHtml() {
   const owned = games().filter((game) => !game.hidden || ui.showHidden);
-  if (!ui.snap) return `<p class="muted">Loading library…</p>`;
+  if (!ui.snap) return `<p class="muted">${esc(t("Loading library…"))}</p>`;
   if (owned.length === 0) {
     return `<div class="empty">
-      <h2>Nothing on the shelf yet.</h2>
-      <p>Scan Steam, Epic, GOG, Riot, and Xbox folders, or add a game by name, App ID, or exe.</p>
+      <h2>${esc(t("Nothing on the shelf yet."))}</h2>
+      <p>${esc(t("Scan Steam, Epic, GOG, Riot, and Xbox folders, or add a game by name, App ID, or exe."))}</p>
       <div class="actions">
-        <button type="button" class="primary" data-act="goto-scan">Scan this PC</button>
-        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
+        <button type="button" class="primary" data-act="goto-scan">${esc(t("Scan this PC"))}</button>
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
       </div>
     </div>`;
   }
@@ -2799,41 +2883,41 @@ function libraryHtml() {
     <div class="stats-row">
       <div class="panel">
         <div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div>
-        <p>this week · <span data-streak>${streak()}</span>-day streak</p>
+        <p>${esc(t("this week · {n}-day streak", { n: streak() }))}</p>
       </div>
       <div class="panel">${weekHtml()}</div>
-      <div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div>
+      <div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div>
     </div>
     <div class="toolbar">
       <div class="filters">
         ${["all", "playing", "backlog", "completed", "dropped", "wishlist"].map((status) =>
-          `<button type="button" data-act="status" data-status="${status}" class="${ui.status === status ? "on" : ""}">${status === "all" ? "All" : statusLabel[status]}</button>`
+          `<button type="button" data-act="status" data-status="${status}" class="${ui.status === status ? "on" : ""}">${status === "all" ? t("All") : t(statusLabel[status])}</button>`
         ).join("")}
-        <button type="button" data-act="fav-filter" class="${ui.onlyFav ? "on" : ""}">Favorites</button>
-        ${games().some(notInstalled) ? `<button type="button" data-act="off-filter" class="${ui.onlyOff ? "on" : ""}">Not installed</button>` : ""}
+        <button type="button" data-act="fav-filter" class="${ui.onlyFav ? "on" : ""}">${esc(t("Favorites"))}</button>
+        ${games().some(notInstalled) ? `<button type="button" data-act="off-filter" class="${ui.onlyOff ? "on" : ""}">${esc(t("Not installed"))}</button>` : ""}
       </div>
       <div class="inline">
-        <select id="platform" aria-label="Platform">
-          <option value="all">All platforms</option>
-          ${platforms.map((platform) => `<option value="${esc(platform)}" ${ui.platform === platform ? "selected" : ""}>${esc(platformLabel[platform] || platform)}</option>`).join("")}
+        <select id="platform" aria-label="${esc(t("Platform"))}">
+          <option value="all">${esc(t("All platforms"))}</option>
+          ${platforms.map((platform) => `<option value="${esc(platform)}" ${ui.platform === platform ? "selected" : ""}>${esc(platformText(platform))}</option>`).join("")}
         </select>
-        <select id="sort" aria-label="Sort">
-          ${[["recent", "Last played"], ["playtime", "Most played"], ["name", "Name"], ["rating", "Rating"], ["added", "Recently added"]].map(([value, label]) =>
+        <select id="sort" aria-label="${esc(t("Sort"))}">
+          ${[["recent", t("Last played")], ["playtime", t("Most played")], ["name", t("Name")], ["rating", t("Rating")], ["added", t("Recently added")]].map(([value, label]) =>
             `<option value="${value}" ${ui.sort === value ? "selected" : ""}>${label}</option>`).join("")}
         </select>
         <div class="seg">
-          <button type="button" data-act="layout" data-layout="grid" class="${ui.layout === "grid" ? "on" : ""}">Grid</button>
-          <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">List</button>
+          <button type="button" data-act="layout" data-layout="grid" class="${ui.layout === "grid" ? "on" : ""}">${esc(t("Grid"))}</button>
+          <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">${esc(t("List"))}</button>
         </div>
-        ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> Hidden (${hiddenCount})</label>` : ""}
-        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
-        <button type="button" class="ghost" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? "Searching…" : "Search for missing covers"}</button>
+        ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> ${esc(t("Hidden ({n})", { n: hiddenCount }))}</label>` : ""}
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
+        <button type="button" class="ghost" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
       </div>
     </div>
-    ${showContinue && recent.length ? `<div class="section-label">Jump back in</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
+    ${showContinue && recent.length ? `<div class="section-label">${esc(t("Jump back in"))}</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
     ${(ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : ""}
-    <div class="section-label">${list.length} shown · ${esc(formatHoursLong(totalSeconds()))} logged</div>
-    ${list.length === 0 ? `<div class="empty"><h2>No games match.</h2><p>Try another filter or clear the search.</p></div>` : (ui.layout === "list" ? `<div class="list">${list.map(rowHtml).join("")}</div>` : `<div class="grid">${list.map(cardHtml).join("")}</div>`)}
+    <div class="section-label">${esc(t("{n} shown · {hours} logged", { n: list.length, hours: formatHoursLong(totalSeconds()) }))}</div>
+    ${list.length === 0 ? `<div class="empty"><h2>${esc(t("No games match."))}</h2><p>${esc(t("Try another filter or clear the search."))}</p></div>` : (ui.layout === "list" ? `<div class="list">${list.map(rowHtml).join("")}</div>` : `<div class="grid">${list.map(cardHtml).join("")}</div>`)}
   `;
 }
 
@@ -2845,12 +2929,12 @@ function cardHtml(game) {
       <div class="cover-frame">${coverHtml(game.name, game.cover)}</div>
       <div class="card-body">
         <h3>${esc(game.name)}</h3>
-        <div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.pinned ? `<span>Pinned</span>` : ""}${notInstalled(game) ? `<span>Not installed</span>` : ""}</div>
+        <div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span>${game.pinned ? `<span>${esc(t("Pinned"))}</span>` : ""}${notInstalled(game) ? `<span>${esc(t("Not installed"))}</span>` : ""}</div>
         <div class="card-foot">
           <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</span>
-          <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live " + esc(formatClock((openSession(game.id) || {}).seconds || 0)) : ""}</span>
+          <span class="live-tag" data-live="${esc(game.id)}">${live ? esc(t("Live {clock}", { clock: formatClock((openSession(game.id) || {}).seconds || 0) })) : ""}</span>
         </div>
-        ${game.goalHours ? `<div class="goal" title="Goal ${esc(game.goalHours)}h"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
+        ${game.goalHours ? `<div class="goal" title="${esc(t("Goal {n}h", { n: game.goalHours }))}"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
       </div>
     </button>
   </article>`;
@@ -2865,9 +2949,9 @@ function rowHtml(game) {
   const live = ui.snap && ui.snap.activeGameId === game.id;
   return `<button type="button" class="row-card${live ? " is-live" : ""}" data-act="open" data-id="${esc(game.id)}" data-game="${esc(game.id)}">
     ${coverHtml(game.name, game.cover)}
-    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(statusLabel[game.status] || game.status)}</span><span>${esc(platformLabel[game.platform] || game.platform)}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div></div>
+    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div></div>
     <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</strong>
-    <span class="live-tag" data-live="${esc(game.id)}">${live ? "Live" : ""}</span>
+    <span class="live-tag" data-live="${esc(game.id)}">${live ? t("Live") : ""}</span>
   </button>`;
 }
 
@@ -2884,32 +2968,32 @@ function activityHtml() {
   const shown = items.slice(0, 150);
   const imported = sessions().filter((session) => session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
   if (items.length === 0) {
-    return `<div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div><div class="empty"><h2>No sessions yet.</h2><p>Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list.</p>${imported ? `<p>${esc(formatHoursLong(imported))} imported from launchers.</p>` : ""}</div>`;
+    return `<div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div><div class="empty"><h2>${esc(t("No sessions yet."))}</h2><p>${esc(t("Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list."))}</p>${imported ? `<p>${esc(t("{hours} imported from launchers.", { hours: formatHoursLong(imported) }))}</p>` : ""}</div>`;
   }
   const groups = [];
   shown.forEach((session) => {
-    const label = new Date(session.startedAt).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    const label = new Date(session.startedAt).toLocaleDateString(uiLocale(), { weekday: "long", month: "short", day: "numeric" });
     let group = groups.find((item) => item.label === label);
     if (!group) { group = { label, items: [] }; groups.push(group); }
     group.items.push(session);
   });
   return `
-    <div class="stats-row"><div class="panel"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>played across the last 7 days</p></div><div class="panel">${weekHtml()}</div><div class="panel heat-wrap"><p>Last year</p>${heatmapHtml()}</div></div>
+    <div class="stats-row"><div class="panel"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>${esc(t("played across the last 7 days"))}</p></div><div class="panel">${weekHtml()}</div><div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div></div>
     ${groups.map((group) => `<section class="day-group"><h3>${esc(group.label)}</h3><div class="sessions">${group.items.map(sessionHtml).join("")}</div></section>`).join("")}
-    ${items.length > shown.length ? `<p class="muted">Showing the latest ${shown.length} of ${items.length} sessions.</p>` : ""}
-    ${imported ? `<p class="muted">${esc(formatHoursLong(imported))} of launcher history is stored on the games and hidden here.</p>` : ""}
+    ${items.length > shown.length ? `<p class="muted">${esc(t("Showing the latest {shown} of {total} sessions.", { shown: shown.length, total: items.length }))}</p>` : ""}
+    ${imported ? `<p class="muted">${esc(t("{hours} of launcher history is stored on the games and hidden here.", { hours: formatHoursLong(imported) }))}</p>` : ""}
   `;
 }
 function sessionHtml(session) {
   const game = gameById(session.gameId);
-  const name = game ? game.name : "Removed game";
+  const name = game ? game.name : t("Removed game");
   const start = new Date(session.startedAt);
   const end = new Date(start.getTime() + (session.seconds || 0) * 1000);
-  const a = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const b = session.endedAt ? end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "now";
+  const a = start.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
+  const b = session.endedAt ? end.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" }) : t("now");
   return `<article class="session">
-    <div class="who">${game ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(name)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? "Tracked" : "Logged"}</p></div></div>
-    <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(session.seconds))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">Remove</button></div>
+    <div class="who">${game ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(name)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? t("Tracked") : t("Logged")}</p></div></div>
+    <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(session.seconds))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">${esc(t("Remove"))}</button></div>
   </article>`;
 }
 
@@ -2917,41 +3001,41 @@ function addHtml() {
   return `
     <div class="add-grid">
       <section class="panel">
-        <h2>Scan this PC</h2>
-        <p>Looks through Steam, Epic, GOG, Riot, and Xbox folders. Steam playtime can come along.</p>
-        <button type="button" class="primary" id="scan-btn" data-act="scan">Scan installed games</button>
+        <h2>${esc(t("Scan this PC"))}</h2>
+        <p>${esc(t("Looks through Steam, Epic, GOG, Riot, and Xbox folders. Steam playtime can come along."))}</p>
+        <button type="button" class="primary" id="scan-btn" data-act="scan">${esc(t("Scan installed games"))}</button>
       </section>
       <section class="panel">
-        <h2>Find by name or App ID</h2>
-        <p>Matches installed games and a built-in list. A numeric id is looked up on Steam when you're online.</p>
-        <label class="field"><span>Name or App ID</span><input id="find-q" placeholder="Hades, Elden Ring, 1245620" /></label>
+        <h2>${esc(t("Find by name or App ID"))}</h2>
+        <p>${esc(t("Matches installed games and a built-in list. A numeric id is looked up on Steam when you're online."))}</p>
+        <label class="field"><span>${esc(t("Name or App ID"))}</span><input id="find-q" placeholder="Hades, Elden Ring, 1245620" /></label>
         <div id="hits" class="hits"></div>
       </section>
       <section class="panel">
-        <h2>Add it yourself</h2>
-        <p>Pick the exe and Playlog will try to name it. A shortcut works too.</p>
-        <label class="field"><span>Name</span><input id="m-name" /></label>
-        <label class="field"><span>Platform</span>
-          <select id="m-platform">${Object.keys(platformLabel).map((key) => `<option value="${key}">${platformLabel[key]}</option>`).join("")}</select>
+        <h2>${esc(t("Add it yourself"))}</h2>
+        <p>${esc(t("Pick the exe and Playlog will try to name it. A shortcut works too."))}</p>
+        <label class="field"><span>${esc(t("Name"))}</span><input id="m-name" /></label>
+        <label class="field"><span>${esc(t("Platform"))}</span>
+          <select id="m-platform">${Object.keys(platformLabel).map((key) => `<option value="${key}">${esc(platformText(key))}</option>`).join("")}</select>
         </label>
-        <label class="field"><span>Steam App ID</span><input id="m-app" inputmode="numeric" /></label>
-        <label class="field"><span>Executable</span><input id="m-exe" placeholder="D:\\Games\\...\\game.exe" /></label>
+        <label class="field"><span>${esc(t("Steam App ID"))}</span><input id="m-app" inputmode="numeric" /></label>
+        <label class="field"><span>${esc(t("Executable"))}</span><input id="m-exe" placeholder="D:\\Games\\...\\game.exe" /></label>
         <div class="actions">
-          <button type="button" class="ghost" data-act="browse-manual">Browse exe</button>
-          <button type="button" class="primary" data-act="add-manual">Add game</button>
+          <button type="button" class="ghost" data-act="browse-manual">${esc(t("Browse exe"))}</button>
+          <button type="button" class="primary" data-act="add-manual">${esc(t("Add game"))}</button>
         </div>
-        <label class="field"><span>Status</span>
-          <select id="m-status"><option value="backlog">Backlog</option><option value="playing">Playing</option><option value="completed">Completed</option><option value="wishlist">Wishlist</option></select>
+        <label class="field"><span>${esc(t("Status"))}</span>
+          <select id="m-status"><option value="backlog">${esc(t("Backlog"))}</option><option value="playing">${esc(t("Playing"))}</option><option value="completed">${esc(t("Completed"))}</option><option value="wishlist">${esc(t("Wishlist"))}</option></select>
         </label>
-        <label class="field"><span>Hours already played</span><input id="m-hours" type="number" min="0" step="0.5" placeholder="0" /></label>
-        <label class="field"><span>Tags</span><input id="m-tags" placeholder="rpg, co-op" /></label>
+        <label class="field"><span>${esc(t("Hours already played"))}</span><input id="m-hours" type="number" min="0" step="0.5" placeholder="0" /></label>
+        <label class="field"><span>${esc(t("Tags"))}</span><input id="m-tags" placeholder="rpg, co-op" /></label>
         <div id="identify"></div>
       </section>
     </div>
     <div id="scan-slot"></div>
-    <div class="section-label">Running programs</div>
-    <p class="muted">Programs that look like games. Add one to start tracking it.</p>
-    <div class="actions" style="margin-bottom:10px"><button type="button" class="ghost" data-act="refresh-procs">Refresh</button></div>
+    <div class="section-label">${esc(t("Running programs"))}</div>
+    <p class="muted">${esc(t("Programs that look like games. Add one to start tracking it."))}</p>
+    <div class="actions" style="margin-bottom:10px"><button type="button" class="ghost" data-act="refresh-procs">${esc(t("Refresh"))}</button></div>
     <div id="proc-slot" class="proc-list"></div>
   `;
 }
@@ -2965,41 +3049,41 @@ function mountScan() {
   if (!ui.scanGames.length) { slot.innerHTML = ""; return; }
   const fresh = ui.scanGames.filter((game) => !game.already);
   slot.innerHTML = `
-    <div class="section-label">${ui.scanGames.length} found${ui.scanCounts ? " · " + esc(Object.entries(ui.scanCounts).map(([key, count]) => (platformLabel[key] || key) + " " + count).join(", ")) : ""}</div>
+    <div class="section-label">${esc(t("{n} found", { n: ui.scanGames.length }))}${ui.scanCounts ? " · " + esc(Object.entries(ui.scanCounts).map(([key, count]) => platformText(key) + " " + count).join(", ")) : ""}</div>
     <div class="actions" style="margin-bottom:10px">
-      <button type="button" class="ghost" data-act="pick-all">Select new (${fresh.length})</button>
-      <button type="button" class="ghost" data-act="pick-none">Clear</button>
-      <button type="button" class="primary" id="import-btn" data-act="import">Add selected (${ui.picked.size})</button>
+      <button type="button" class="ghost" data-act="pick-all">${esc(t("Select new ({n})", { n: fresh.length }))}</button>
+      <button type="button" class="ghost" data-act="pick-none">${esc(t("Clear"))}</button>
+      <button type="button" class="primary" id="import-btn" data-act="import">${esc(t("Add selected ({n})", { n: ui.picked.size }))}</button>
     </div>
     <div class="scan-list">${ui.scanGames.map((game) => `
       <label class="cand">
         <input type="checkbox" data-act="toggle-cand" data-key="${esc(keyOf(game))}" ${ui.picked.has(keyOf(game)) ? "checked" : ""} ${game.already ? "disabled" : ""} />
         ${coverHtml(game.name, game.cover, true)}
-        <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformLabel[game.platform] || game.platform)}${game.playtimeMinutes ? " · " + esc(formatHours(game.playtimeMinutes * 60)) + " on Steam" : ""}${game.exePath || game.installDir ? "" : " · link exe later"}${game.already ? " · in library" : ""}</p></div>
+        <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformText(game.platform))}${game.playtimeMinutes ? esc(t(" · {hours} on Steam", { hours: formatHours(game.playtimeMinutes * 60) })) : ""}${game.exePath || game.installDir ? "" : t(" · link exe later")}${game.already ? t(" · in library") : ""}</p></div>
       </label>`).join("")}</div>`;
 }
 function mountProcs() {
   const slot = document.getElementById("proc-slot");
   if (!slot) return;
   if (!ui.processes.length) {
-    slot.innerHTML = `<p class="muted">No extra game-like programs are running.</p>`;
+    slot.innerHTML = `<p class="muted">${esc(t("No extra game-like programs are running."))}</p>`;
     return;
   }
   slot.innerHTML = ui.processes.map((proc, index) => `
     <article class="proc">
       ${coverHtml(proc.name, proc.cover, true)}
       <div class="grow"><strong>${esc(proc.name)}</strong><p>${esc(proc.exeName || "")} · ${esc(proc.exePath || "")}</p></div>
-      <button type="button" class="ghost" data-act="ignore-proc" data-name="${esc(proc.exeName || "")}">Ignore</button>
-      <button type="button" class="primary" data-act="add-proc" data-index="${index}">Add</button>
+      <button type="button" class="ghost" data-act="ignore-proc" data-name="${esc(proc.exeName || "")}">${esc(t("Ignore"))}</button>
+      <button type="button" class="primary" data-act="add-proc" data-index="${index}">${esc(t("Add"))}</button>
     </article>`).join("");
 }
 function hitsHtml(list) {
-  if (!list.length) return `<p class="muted">No matches.</p>`;
+  if (!list.length) return `<p class="muted">${esc(t("No matches."))}</p>`;
   return list.map((game, index) => `
     <article class="hit">
       ${coverHtml(game.name, game.cover, true)}
-      <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformLabel[game.platform] || game.platform)}${game.installed ? " · installed" : " · not installed"}${game.already ? " · in library" : ""}${game.playtimeMinutes ? " · " + esc(formatHours(game.playtimeMinutes * 60)) : ""}</p></div>
-      <button type="button" class="primary" data-act="add-hit" data-index="${index}" ${game.already ? "disabled" : ""}>${game.already ? "Added" : "Add"}</button>
+      <div class="grow"><strong>${esc(game.name)}</strong><p>${esc(platformText(game.platform))}${game.installed ? " · " + t("installed") : " · " + t("not installed")}${game.already ? t(" · in library") : ""}${game.playtimeMinutes ? " · " + esc(formatHours(game.playtimeMinutes * 60)) : ""}</p></div>
+      <button type="button" class="primary" data-act="add-hit" data-index="${index}" ${game.already ? "disabled" : ""}>${game.already ? t("Added") : t("Add")}</button>
     </article>`).join("");
 }
 
@@ -3019,9 +3103,9 @@ function loadGameInfo(id) {
 
 function coverPicksHtml(game) {
   if (!ui.coverHits || ui.coverHits.id !== game.id) return "";
-  if (ui.coverHits.token === "loading") return `<p class="muted">Searching Steam, Epic, GOG, and the web…</p>`;
+  if (ui.coverHits.token === "loading") return `<p class="muted">${esc(t("Searching Steam, Epic, GOG, and the web…"))}</p>`;
   const hits = arr(ui.coverHits.matches);
-  if (!hits.length) return `<p class="muted">No cover matched. Change the search name and try again.</p>`;
+  if (!hits.length) return `<p class="muted">${esc(t("No cover matched. Change the search name and try again."))}</p>`;
   return `<div class="cover-picks">${hits.map((hit) => `<button type="button" class="cover-pick" data-act="use-cover" data-id="${esc(game.id)}" data-app="${esc(hit.appId)}" data-url="${esc(hit.image)}"><img alt="" src="${esc(hit.image)}" /><span>${esc(hit.name)}</span></button>`).join("")}</div>`;
 }
 
@@ -3029,42 +3113,47 @@ function settingsHtml() {
   const discord = (ui.snap && ui.snap.discord) || {};
   return `<div class="settings">
     <section class="panel">
-      <h2>Discord</h2>
-      <p>Shows the game you are playing in your Discord status. Playlog already uses its own application.</p>
-      <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>Discord presence</span></button>
-      <p class="meta" data-discord-status>${discord.connected ? "Connected" : esc(discord.error || "Not connected yet")}</p>
+      <h2>${esc(t("Language"))}</h2>
+      <p>${esc(t("Choose the language for Playlog. The choice is saved on this PC."))}</p>
+      <div id="lang-settings">${languageMenuHtml("settings")}</div>
     </section>
     <section class="panel">
-      <h2>Covers</h2>
-      <p>Missing art is looked up on Steam, Epic, GOG, and the web. A started lookup finishes those sources. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank.</p>
+      <h2>${esc(t("Discord"))}</h2>
+      <p>${esc(t("Shows the game you are playing in your Discord status. Playlog already uses its own application."))}</p>
+      <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>${esc(t("Discord presence"))}</span></button>
+      <p class="meta" data-discord-status>${discord.connected ? t("Connected") : esc(discord.error || t("Not connected yet"))}</p>
+    </section>
+    <section class="panel">
+      <h2>${esc(t("Covers"))}</h2>
+      <p>${esc(t("Missing art is looked up on Steam, Epic, GOG, and the web. A started lookup finishes those sources. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank."))}</p>
       <div class="actions">
-        <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? "Searching…" : "Search for missing covers"}</button>
-        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? "Searching…" : "Search for missing games"}</button>
+        <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
+        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
       </div>
     </section>
     <section class="panel">
-      <h2>Library</h2>
-      <p>If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title.</p>
+      <h2>${esc(t("Library"))}</h2>
+      <p>${esc(t("If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title."))}</p>
       <div class="actions">
-        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.libraryBusy ? "disabled" : ""}>${ui.libraryBusy ? "Fixing duplicates…" : "Fix duplicates"}</button>
-        <button type="button" class="danger" data-act="clear-library">Clear library</button>
+        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.libraryBusy ? "disabled" : ""}>${ui.libraryBusy ? t("Fixing duplicates…") : t("Fix duplicates")}</button>
+        <button type="button" class="danger" data-act="clear-library">${esc(t("Clear library"))}</button>
       </div>
-      <p class="meta">Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push.</p>
+      <p class="meta">${esc(t("Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push."))}</p>
     </section>
     <section class="panel">
-      <h2>Online</h2>
-      <p>Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC.</p>
-      <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? "Open online account" : "Sign in online"}</button>
+      <h2>${esc(t("Online"))}</h2>
+      <p>${esc(t("Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC."))}</p>
+      <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? t("Open online account") : t("Sign in online")}</button>
     </section>
     <section class="panel">
-      <h2>Legal</h2>
-      <p>Privacy, terms, licenses, and data handling for the desktop app and Playlog Online.</p>
+      <h2>${esc(t("Legal"))}</h2>
+      <p>${esc(t("Privacy, terms, licenses, and data handling for the desktop app and Playlog Online."))}</p>
       <div class="actions">
-        <a class="texty" href="/legal/privacy">Privacy</a>
-        <a class="texty" href="/legal/terms">Terms</a>
-        <a class="texty" href="/legal/licenses">Licenses</a>
-        <a class="texty" href="/legal/data">Data handling</a>
-        <a class="texty" href="/legal/deletion">Account deletion</a>
+        <a class="texty" href="/legal/privacy">${esc(t("Privacy"))}</a>
+        <a class="texty" href="/legal/terms">${esc(t("Terms"))}</a>
+        <a class="texty" href="/legal/licenses">${esc(t("Licenses"))}</a>
+        <a class="texty" href="/legal/data">${esc(t("Data handling"))}</a>
+        <a class="texty" href="/legal/deletion">${esc(t("Account deletion"))}</a>
       </div>
     </section>
   </div>`;
@@ -3079,28 +3168,28 @@ function onlineAuthHtml() {
   const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
   if (mode === "sign-up") {
     return `<div class="online-auth panel">
-      <h2>Create account</h2>
-      <p>Email and password for PlayLog Online. Sessions use a bearer token stored only on this PC.</p>
+      <h2>${esc(t("Create account"))}</h2>
+      <p>${esc(t("Email and password for PlayLog Online. Sessions use a bearer token stored only on this PC."))}</p>
       ${err}
-      <label class="field"><span>Display name</span><input id="online-name" autocomplete="nickname" /></label>
-      <label class="field"><span>Email</span><input id="online-email" type="email" autocomplete="email" /></label>
-      <label class="field"><span>Password</span><input id="online-password" type="password" autocomplete="new-password" /></label>
+      <label class="field"><span>${esc(t("Display name"))}</span><input id="online-name" autocomplete="nickname" /></label>
+      <label class="field"><span>${esc(t("Email"))}</span><input id="online-email" type="email" autocomplete="email" /></label>
+      <label class="field"><span>${esc(t("Password"))}</span><input id="online-password" type="password" autocomplete="new-password" /></label>
       <div class="actions">
-        <button type="button" class="primary" data-act="online-signup" ${ui.onlineBusy ? "disabled" : ""}>Create account</button>
-        <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-in">Have an account?</button>
+        <button type="button" class="primary" data-act="online-signup" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Create account"))}</button>
+        <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-in">${esc(t("Have an account?"))}</button>
       </div>
-      <p class="meta">Creating an account means you agree to the <a href="/legal/terms">terms</a> and <a href="/legal/privacy">privacy policy</a>.</p>
+      <p class="meta">${esc(t("Creating an account means you agree to the terms and privacy policy."))} <a href="/legal/terms">${esc(t("Terms"))}</a> · <a href="/legal/privacy">${esc(t("Privacy"))}</a>.</p>
     </div>`;
   }
   return `<div class="online-auth panel">
-    <h2>Sign in</h2>
-    <p>Connect this Playlog window to PlayLog Online. Local library tracking keeps working either way.</p>
+    <h2>${esc(t("Sign in"))}</h2>
+    <p>${esc(t("Connect this Playlog window to PlayLog Online. Local library tracking keeps working either way."))}</p>
     ${err}
-    <label class="field"><span>Email</span><input id="online-email" type="email" autocomplete="email" /></label>
-    <label class="field"><span>Password</span><input id="online-password" type="password" autocomplete="current-password" /></label>
+    <label class="field"><span>${esc(t("Email"))}</span><input id="online-email" type="email" autocomplete="email" /></label>
+    <label class="field"><span>${esc(t("Password"))}</span><input id="online-password" type="password" autocomplete="current-password" /></label>
     <div class="actions">
-      <button type="button" class="primary" data-act="online-signin" ${ui.onlineBusy ? "disabled" : ""}>Sign in</button>
-      <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-up">Create account</button>
+      <button type="button" class="primary" data-act="online-signin" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Sign in"))}</button>
+      <button type="button" class="ghost" data-act="online-auth-mode" data-mode="sign-up">${esc(t("Create account"))}</button>
     </div>
   </div>`;
 }
@@ -3120,7 +3209,7 @@ function onlineProfileLinksHtml(profile) {
   const steam = profile && profile.steamUrl ? String(profile.steamUrl) : "";
   if (!discord && !steam) return "";
   const bits = [];
-  if (discord) bits.push(`<a class="online-profile-link" href="${esc(discord)}" target="_blank" rel="noopener noreferrer">Discord</a>`);
+  if (discord) bits.push(`<a class="online-profile-link" href="${esc(discord)}" target="_blank" rel="noopener noreferrer">${esc(t("Discord"))}</a>`);
   if (steam) bits.push(`<a class="online-profile-link" href="${esc(steam)}" target="_blank" rel="noopener noreferrer">Steam</a>`);
   return `<p class="online-profile-links">${bits.join("")}</p>`;
 }
@@ -3137,65 +3226,65 @@ function onlineAccountHtml() {
   const discordValue = profile.discordUrl || suggestedDiscordUrl();
   const steamValue = profile.steamUrl || suggestedSteamUrl();
   const discordHint = !profile.discordUrl && suggestedDiscordUrl()
-    ? `<p class="meta">Filled from the Discord account connected on this PC. Save to show it on your profile.</p>`
-    : (!suggestedDiscordUrl() ? `<p class="meta">Paste a Discord profile URL. Playlog fills this when Discord is connected and Rich Presence is on.</p>` : "");
+    ? `<p class="meta">${esc(t("Filled from the Discord account connected on this PC. Save to show it on your profile."))}</p>`
+    : (!suggestedDiscordUrl() ? `<p class="meta">${esc(t("Paste a Discord profile URL. Playlog fills this when Discord is connected and Rich Presence is on."))}</p>` : "");
   const steamHint = !profile.steamUrl && suggestedSteamUrl()
-    ? `<p class="meta">Filled from the Steam account signed in on this PC. Save to show it on your profile.</p>`
+    ? `<p class="meta">${esc(t("Filled from the Steam account signed in on this PC. Save to show it on your profile."))}</p>`
     : "";
   return `<div class="online-grid">
     <section class="panel">
-      <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || "Player")}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">Last seen ${esc(lastSeen)}</p>` : ""}${onlineProfileLinksHtml(profile)}</div></div>
+      <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || t("Player"))}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">${esc(t("Last seen {when}", { when: lastSeen }))}</p>` : ""}${onlineProfileLinksHtml(profile)}</div></div>
       ${err}
       <div class="online-avatar-actions">
         <input id="online-avatar-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
-        <button type="button" class="ghost" data-act="online-avatar-pick" ${ui.onlineBusy ? "disabled" : ""}>Change photo</button>
-        <button type="button" class="ghost" data-act="online-avatar-reset" ${ui.onlineBusy || !profile.avatarUrl ? "disabled" : ""}>Use default</button>
+        <button type="button" class="ghost" data-act="online-avatar-pick" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Change photo"))}</button>
+        <button type="button" class="ghost" data-act="online-avatar-reset" ${ui.onlineBusy || !profile.avatarUrl ? "disabled" : ""}>${esc(t("Use default"))}</button>
       </div>
-      <label class="field"><span>Username</span><input id="online-username" value="${esc(profile.username || "")}" /></label>
-      <label class="field"><span>Display name</span><input id="online-display" value="${esc(profile.displayName || "")}" /></label>
-      <label class="field"><span>Bio</span><textarea id="online-bio" rows="3">${esc(profile.bio || "")}</textarea></label>
-      <label class="field"><span>Discord link</span><input id="online-discord" value="${esc(discordValue)}" placeholder="https://discord.com/users/…" /></label>
+      <label class="field"><span>${esc(t("Username"))}</span><input id="online-username" value="${esc(profile.username || "")}" /></label>
+      <label class="field"><span>${esc(t("Display name"))}</span><input id="online-display" value="${esc(profile.displayName || "")}" /></label>
+      <label class="field"><span>${esc(t("Bio"))}</span><textarea id="online-bio" rows="3">${esc(profile.bio || "")}</textarea></label>
+      <label class="field"><span>${esc(t("Discord link"))}</span><input id="online-discord" value="${esc(discordValue)}" placeholder="https://discord.com/users/…" /></label>
       ${discordHint}
-      <label class="field"><span>Steam link</span><input id="online-steam" value="${esc(steamValue)}" placeholder="https://steamcommunity.com/profiles/…" /></label>
+      <label class="field"><span>${esc(t("Steam link"))}</span><input id="online-steam" value="${esc(steamValue)}" placeholder="https://steamcommunity.com/profiles/…" /></label>
       ${steamHint}
       <div class="actions">
-        <button type="button" class="primary" data-act="online-save-profile" ${ui.onlineBusy ? "disabled" : ""}>Save profile</button>
-        <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>Refresh</button>
-        <button type="button" class="ghost" data-act="online-signout">Sign out</button>
-        <button type="button" class="ghost" data-act="online-export">Download my Online data</button>
-        <button type="button" class="danger" data-act="online-delete-account">Delete account</button>
+        <button type="button" class="primary" data-act="online-save-profile" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Save profile"))}</button>
+        <button type="button" class="ghost" data-act="online-refresh" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Refresh"))}</button>
+        <button type="button" class="ghost" data-act="online-signout">${esc(t("Sign out"))}</button>
+        <button type="button" class="ghost" data-act="online-export">${esc(t("Download my Online data"))}</button>
+        <button type="button" class="danger" data-act="online-delete-account">${esc(t("Delete account"))}</button>
       </div>
-      <button type="button" class="switch${ui.online.autoSignIn !== false ? " on" : ""}" data-act="online-autosignin" aria-pressed="${ui.online.autoSignIn !== false ? "true" : "false"}"><span>Auto sign-in when opening Playlog</span></button>
-      <p class="meta">When this is off, Playlog asks you to sign in again the next time the app opens. This session stays signed in.</p>
+      <button type="button" class="switch${ui.online.autoSignIn !== false ? " on" : ""}" data-act="online-autosignin" aria-pressed="${ui.online.autoSignIn !== false ? "true" : "false"}"><span>${esc(t("Auto sign-in when opening Playlog"))}</span></button>
+      <p class="meta">${esc(t("When this is off, Playlog asks you to sign in again the next time the app opens. This session stays signed in."))}</p>
     </section>
     <section class="panel">
-      <h2>Privacy</h2>
-      <p>Control what friends and leaderboards can see. Friends can see when you were last seen if activity is on. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards.</p>
-      ${privacyToggle("showPlaytime", "Show playtime on profile", privacy.showPlaytime !== false)}
-      ${privacyToggle("showLibrary", "Show library to friends", !!privacy.showLibrary)}
-      ${privacyToggle("showActivity", "Show activity in feed", privacy.showActivity !== false)}
-      ${privacyToggle("showOnLeaderboards", "Appear on leaderboards", privacy.showOnLeaderboards !== false)}
-      ${privacyToggle("allowFriendRequests", "Allow friend requests", privacy.allowFriendRequests !== false)}
-      ${privacyToggle("showLinks", "Show Discord and Steam links", privacy.showLinks !== false)}
-      ${profile.lastSeenIp ? `<p class="meta">Stored last-seen IP (private): ${esc(profile.lastSeenIp)}</p>` : ""}
+      <h2>${esc(t("Privacy"))}</h2>
+      <p>${esc(t("Control what friends and leaderboards can see. Friends can see when you were last seen if activity is on. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards."))}</p>
+      ${privacyToggle("showPlaytime", t("Show playtime on profile"), privacy.showPlaytime !== false)}
+      ${privacyToggle("showLibrary", t("Show library to friends"), !!privacy.showLibrary)}
+      ${privacyToggle("showActivity", t("Show activity in feed"), privacy.showActivity !== false)}
+      ${privacyToggle("showOnLeaderboards", t("Appear on leaderboards"), privacy.showOnLeaderboards !== false)}
+      ${privacyToggle("allowFriendRequests", t("Allow friend requests"), privacy.allowFriendRequests !== false)}
+      ${privacyToggle("showLinks", t("Show Discord and Steam links"), privacy.showLinks !== false)}
+      ${profile.lastSeenIp ? `<p class="meta">${esc(t("Stored last-seen IP (private): {ip}", { ip: profile.lastSeenIp }))}</p>` : ""}
     </section>
     <section class="panel">
-      <h2>Cloud library sync</h2>
-      <p>While signed in, Playlog autosyncs a compact library snapshot (games, hours, sessions, tags, notes, favorites, board items, theme) in the background. Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Pull merges by identity (cloud wins) so reinstalls do not double the library. Conflicts keep revision last-write-wins (pull first, or force push).</p>
-      <button type="button" class="switch${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? " on" : ""}" data-act="online-sync-enabled" aria-pressed="${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? "true" : "false"}"><span>Autosync library to Online</span></button>
-      <p class="meta">${esc((sync.gameCount != null ? sync.gameCount : "—") + " cloud games")} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? "Last sync " + formatWhen(last) : "Not synced yet"} · ${esc(libraryAutosyncStatusLabel())}</p>
+      <h2>${esc(t("Cloud library sync"))}</h2>
+      <p>${esc(t("While signed in, Playlog autosyncs a compact library snapshot (games, hours, sessions, tags, notes, favorites, board items, theme) in the background. Covers sync as Steam/remote URLs — not local image files. Install paths and Discord IDs stay on this PC. Pull merges by identity (cloud wins) so reinstalls do not double the library. Conflicts keep revision last-write-wins (pull first, or force push)."))}</p>
+      <button type="button" class="switch${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? " on" : ""}" data-act="online-sync-enabled" aria-pressed="${!(ui.online.preferences && ui.online.preferences.syncEnabled === false) ? "true" : "false"}"><span>${esc(t("Autosync library to Online"))}</span></button>
+      <p class="meta">${esc(t("{n} cloud games", { n: sync.gameCount != null ? sync.gameCount : "—" }))} · rev ${esc(String(sync.libraryRevision != null ? sync.libraryRevision : "0"))}${sync.deviceLabel ? " · " + esc(sync.deviceLabel) : ""} · ${last ? t("Last sync {when}", { when: formatWhen(last) }) : t("Not synced yet")} · ${esc(libraryAutosyncStatusLabel())}</p>
       <div class="actions">
-        <button type="button" class="primary" data-act="online-library-push" ${ui.onlineBusy ? "disabled" : ""}>Push library</button>
-        <button type="button" class="ghost" data-act="online-library-pull" ${ui.onlineBusy ? "disabled" : ""}>Pull library</button>
-        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.onlineBusy ? "disabled" : ""}>Fix duplicates</button>
-        <button type="button" class="ghost" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>Sync playtime only</button>
+        <button type="button" class="primary" data-act="online-library-push" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Push library"))}</button>
+        <button type="button" class="ghost" data-act="online-library-pull" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Pull library"))}</button>
+        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Fix duplicates"))}</button>
+        <button type="button" class="ghost" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Sync playtime only"))}</button>
       </div>
     </section>
     <section class="panel">
-      <h2>Find a player</h2>
-      <p>Look up a public profile by username.</p>
-      <label class="field"><span>Username</span><input id="online-lookup" placeholder="username" /></label>
-      <div class="actions"><button type="button" class="ghost" data-act="online-lookup">View profile</button></div>
+      <h2>${esc(t("Find a player"))}</h2>
+      <p>${esc(t("Look up a public profile by username."))}</p>
+      <label class="field"><span>${esc(t("Username"))}</span><input id="online-lookup" placeholder="username" /></label>
+      <div class="actions"><button type="button" class="ghost" data-act="online-lookup">${esc(t("View profile"))}</button></div>
       ${onlineLookedUpHtml()}
     </section>
   </div>`;
@@ -3209,13 +3298,13 @@ function onlineLookedUpHtml() {
   const live = data.live;
   const games = play && arr(play.topGames).length
     ? `<div class="stack">${arr(play.topGames).slice(0, 5).map((game) => `<div class="tile online-tile"><strong>${esc(game.gameName)}</strong><span class="meta">${esc(formatHours(game.totalSeconds))}</span></div>`).join("")}</div>`
-    : `<p class="muted">Playtime hidden or empty.</p>`;
+    : `<p class="muted">${esc(t("Playtime hidden or empty."))}</p>`;
   return `<div class="online-lookup">
     <div class="online-head">${onlineAvatar(profile, "lg")}<div><strong>${esc(profile.displayName || profile.username)}</strong><p class="meta">@${esc(profile.username)} · ${esc(data.relation || "")}</p>${onlineFriendStatusHtml(live)}${data.relation === "friend" || data.relation === "self" ? onlineLastSeenHtml({ lastSeenAt: data.lastSeenAt, live: live }) : ""}${onlineProfileLinksHtml(profile)}${onlineLiveGameHtml(live, false)}</div></div>
     ${profile.bio ? `<p>${esc(profile.bio)}</p>` : ""}
-    ${play ? `<p class="online-friend-stats"><span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span><span class="online-friend-stat">${esc(String(play.gameCount))} games</span></p>` : ""}
+    ${play ? `<p class="online-friend-stats"><span class="online-friend-stat">${esc(formatHours(play.totalSeconds))}</span><span class="online-friend-stat">${esc(t("{n} games", { n: play.gameCount }))}</span></p>` : ""}
     ${games}
-    ${data.relation === "other" ? `<div class="actions"><button type="button" class="primary" data-act="online-friend-request" data-username="${esc(profile.username)}">Add friend</button></div>` : ""}
+    ${data.relation === "other" ? `<div class="actions"><button type="button" class="primary" data-act="online-friend-request" data-username="${esc(profile.username)}">${esc(t("Add friend"))}</button></div>` : ""}
   </div>`;
 }
 
@@ -3228,9 +3317,9 @@ function onlineClockAttrs(live) {
 }
 
 function onlineFriendStatusHtml(live) {
-  if (isPlayingLive(live)) return `<span class="online-status is-playing">In a game</span>`;
-  if (isIdleLive(live)) return `<span class="online-status is-idle">Idle</span>`;
-  return `<span class="online-status">Offline</span>`;
+  if (isPlayingLive(live)) return `<span class="online-status is-playing">${esc(t("In a game"))}</span>`;
+  if (isIdleLive(live)) return `<span class="online-status is-idle">${esc(t("Idle"))}</span>`;
+  return `<span class="online-status">${esc(t("Offline"))}</span>`;
 }
 
 function onlineLiveGameHtml(live, compact) {
@@ -3242,13 +3331,13 @@ function onlineLiveGameHtml(live, compact) {
   const detailText = live.detail ? String(live.detail).trim().slice(0, 200) : "";
   const detail = detailText ? `<p class="meta online-live-detail">${esc(detailText)}</p>` : "";
   if (compact) {
-    return `<p class="meta online-live-line">Playing ${esc(live.gameName || "a game")} · ${clock}</p>${detail}`;
+    return `<p class="meta online-live-line">${esc(t("Playing {game} · {clock}", { game: live.gameName || t("a game"), clock: liveElapsedLabel(live) }))}</p>${detail}`;
   }
   return `<div class="online-live-game">
     ${cover}
     <div class="grow">
-      <strong>${esc(live.gameName || "a game")}</strong>
-      <p class="meta">In session · ${clock}</p>
+      <strong>${esc(live.gameName || t("a game"))}</strong>
+      <p class="meta">${esc(t("In session · {clock}", { clock: liveElapsedLabel(live) }))}</p>
       ${detail}
     </div>
   </div>`;
@@ -3258,7 +3347,7 @@ function onlinePersonRow(user, actions, live) {
   if (!user) return "";
   return `<article class="online-row${isPlayingLive(live) ? " is-live" : ""}">
     ${onlineAvatar(user, "md")}
-    <div class="grow"><strong>${esc(user.displayName || user.username || "Player")}</strong><p class="meta">@${esc(user.username || "")}</p>${onlineLiveGameHtml(live, true)}</div>
+    <div class="grow"><strong>${esc(user.displayName || user.username || t("Player"))}</strong><p class="meta">@${esc(user.username || "")}</p>${onlineLiveGameHtml(live, true)}</div>
     <div class="actions">${actions || ""}</div>
   </article>`;
 }
@@ -3302,19 +3391,19 @@ function onlineFriendCard(item) {
     ? `<span class="online-friend-stat${compare === "hours" ? " is-compare" : ""}">${esc(formatHours(play.totalSeconds))}</span>`
     : "";
   const games = play && play.gameCount
-    ? `<span class="online-friend-stat${compare === "games" ? " is-compare" : ""}">${esc(String(play.gameCount))} games</span>`
+    ? `<span class="online-friend-stat${compare === "games" ? " is-compare" : ""}">${esc(t("{n} games", { n: play.gameCount }))}</span>`
     : "";
   const session = isPlayingLive(live)
     ? `<span class="online-friend-stat${compare === "session" ? " is-compare" : ""}"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`
     : "";
   const stats = hours || games || session
     ? `<p class="online-friend-stats">${hours}${games}${session}</p>`
-    : `<p class="meta online-friend-stats">Playtime hidden or not synced yet</p>`;
+    : `<p class="meta online-friend-stats">${esc(t("Playtime hidden or not synced yet"))}</p>`;
   return `<article class="online-friend${isPlayingLive(live) ? " is-live" : ""}${isIdleLive(live) ? " is-idle" : ""}">
     ${onlineAvatar(user, "lg")}
     <div class="grow">
       <div class="online-friend-head">
-        <strong>${esc(user.displayName || user.username || "Player")}</strong>
+        <strong>${esc(user.displayName || user.username || t("Player"))}</strong>
         ${onlineFriendStatusHtml(live)}
       </div>
       <p class="meta">@${esc(user.username || "")}</p>
@@ -3323,8 +3412,8 @@ function onlineFriendCard(item) {
       ${onlineLiveGameHtml(live, false)}
     </div>
     <div class="actions online-friend-actions">
-      <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username || "")}">Profile</button>
-      <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Remove</button>
+      <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username || "")}">${esc(t("Profile"))}</button>
+      <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">${esc(t("Remove"))}</button>
     </div>
   </article>`;
 }
@@ -3333,7 +3422,7 @@ function onlineLiveStripHtml() {
   const live = arr(ui.online.live).filter((item) => isPlayingLive(item));
   if (!live.length) return "";
   const rows = live.map((item) => {
-    const who = item.user ? (item.user.displayName || item.user.username) : (item.isSelf ? "You" : "Someone");
+    const who = item.user ? (item.user.displayName || item.user.username) : (item.isSelf ? t("You") : t("Someone"));
     const user = item.user || { displayName: who, username: "" };
     return `<article class="online-row is-live">
       ${onlineAvatar(user, "md")}
@@ -3341,24 +3430,24 @@ function onlineLiveStripHtml() {
         <strong>${esc(who)}</strong>
         ${onlineLiveGameHtml(item, false)}
       </div>
-      ${user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username)}">Profile</button>` : ""}
+      ${user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(user.username)}">${esc(t("Profile"))}</button>` : ""}
     </article>`;
   }).join("");
-  return `<section class="panel online-live-panel"><h2>Playing now</h2><div class="stack">${rows}</div></section>`;
+  return `<section class="panel online-live-panel"><h2>${esc(t("Playing now"))}</h2><div class="stack">${rows}</div></section>`;
 }
 
 function onlineFriendSearchResultsHtml() {
   const query = String(ui.online.friendSearchQuery || "").trim();
-  if (!query) return `<p class="muted">Type a name to find people.</p>`;
-  if (ui.online.friendSearchStatus === "loading") return `<p class="muted">Searching…</p>`;
-  if (ui.online.friendSearchStatus === "error") return `<p class="muted">Could not search right now.</p>`;
+  if (!query) return `<p class="muted">${esc(t("Type a name to find people."))}</p>`;
+  if (ui.online.friendSearchStatus === "loading") return `<p class="muted">${esc(t("Searching…"))}</p>`;
+  if (ui.online.friendSearchStatus === "error") return `<p class="muted">${esc(t("Could not search right now."))}</p>`;
   const results = arr(ui.online.friendSearchResults);
-  if (!results.length) return `<p class="muted">No people match that name.</p>`;
+  if (!results.length) return `<p class="muted">${esc(t("No people match that name."))}</p>`;
   return results.map((user) => {
     const relation = user.relation || "other";
-    let action = `<button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`;
-    if (relation === "friend") action = `<span class="meta">Friends</span>`;
-    else if (relation === "pending") action = `<span class="meta">Pending</span>`;
+    let action = `<button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">${esc(t("Add"))}</button>`;
+    if (relation === "friend") action = `<span class="meta">${esc(t("Friends"))}</span>`;
+    else if (relation === "pending") action = `<span class="meta">${esc(t("Pending"))}</span>`;
     return onlinePersonRow(user, action);
   }).join("");
 }
@@ -3427,61 +3516,61 @@ function onlineFriendsHtml() {
     ? friends.map((item) => onlineFriendCard(item)).join("")
     : (ui.online.friendsLoaded
       ? (allFriends.length
-        ? `<p class="muted">No friends match this filter.</p>`
-        : `<p class="muted">No friends yet. Search for a name to add someone.</p>`)
-      : `<p class="muted">Loading friends…</p>`);
+        ? `<p class="muted">${esc(t("No friends match this filter."))}</p>`
+        : `<p class="muted">${esc(t("No friends yet. Search for a name to add someone."))}</p>`)
+      : `<p class="muted">${esc(t("Loading friends…"))}</p>`);
   const statusFilter = ui.onlineFriendStatus || "all";
   const compare = ui.onlineFriendCompare || "hours";
   const filterBar = `<div class="filters online-friend-filters">
-      <button type="button" class="${statusFilter === "all" ? "on" : ""}" data-act="online-friend-status" data-status="all">All</button>
-      <button type="button" class="${statusFilter === "playing" ? "on" : ""}" data-act="online-friend-status" data-status="playing">In a game</button>
-      <button type="button" class="${statusFilter === "idle" ? "on" : ""}" data-act="online-friend-status" data-status="idle">Idle</button>
-      <button type="button" class="${statusFilter === "offline" ? "on" : ""}" data-act="online-friend-status" data-status="offline">Offline</button>
-      <span class="meta">Compare</span>
-      <button type="button" class="${compare === "hours" ? "on" : ""}" data-act="online-friend-compare" data-compare="hours">Hours</button>
-      <button type="button" class="${compare === "games" ? "on" : ""}" data-act="online-friend-compare" data-compare="games">Games</button>
-      <button type="button" class="${compare === "session" ? "on" : ""}" data-act="online-friend-compare" data-compare="session">Session</button>
+      <button type="button" class="${statusFilter === "all" ? "on" : ""}" data-act="online-friend-status" data-status="all">${esc(t("All"))}</button>
+      <button type="button" class="${statusFilter === "playing" ? "on" : ""}" data-act="online-friend-status" data-status="playing">${esc(t("In a game"))}</button>
+      <button type="button" class="${statusFilter === "idle" ? "on" : ""}" data-act="online-friend-status" data-status="idle">${esc(t("Idle"))}</button>
+      <button type="button" class="${statusFilter === "offline" ? "on" : ""}" data-act="online-friend-status" data-status="offline">${esc(t("Offline"))}</button>
+      <span class="meta">${esc(t("Compare"))}</span>
+      <button type="button" class="${compare === "hours" ? "on" : ""}" data-act="online-friend-compare" data-compare="hours">${esc(t("Hours"))}</button>
+      <button type="button" class="${compare === "games" ? "on" : ""}" data-act="online-friend-compare" data-compare="games">${esc(t("Games"))}</button>
+      <button type="button" class="${compare === "session" ? "on" : ""}" data-act="online-friend-compare" data-compare="session">${esc(t("Session"))}</button>
     </div>`;
   const incomingRows = incoming.length
     ? incoming.map((item) => onlinePersonRow(item.user, `
-        <button type="button" class="primary" data-act="online-friend-accept" data-id="${esc(item.id)}">Accept</button>
-        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Decline</button>`)).join("")
+        <button type="button" class="primary" data-act="online-friend-accept" data-id="${esc(item.id)}">${esc(t("Accept"))}</button>
+        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">${esc(t("Decline"))}</button>`)).join("")
     : "";
   const outgoingRows = outgoing.length
     ? outgoing.map((item) => onlinePersonRow(item.user, `
-        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">Cancel</button>`)).join("")
+        <button type="button" class="ghost" data-act="online-friend-remove" data-id="${esc(item.id)}">${esc(t("Cancel"))}</button>`)).join("")
     : "";
   const suggestRows = suggestions.length
     ? suggestions.map((user) => onlinePersonRow(user, `
-        <span class="meta">${esc(String(user.mutualFriendCount || 0))} mutual</span>
-        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
-    : `<p class="muted">No suggestions yet.</p>`;
+        <span class="meta">${esc(t("{n} mutual", { n: user.mutualFriendCount || 0 }))}</span>
+        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">${esc(t("Add"))}</button>`)).join("")
+    : `<p class="muted">${esc(t("No suggestions yet."))}</p>`;
   const steamRows = steamKnown.length
     ? steamKnown.map((user) => onlinePersonRow(user, `
-        <span class="meta">${esc(user.steamName ? user.steamName : "Steam friend")}</span>
-        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">Add</button>`)).join("")
+        <span class="meta">${esc(user.steamName ? user.steamName : t("Steam friend"))}</span>
+        <button type="button" class="primary" data-act="online-friend-request" data-username="${esc(user.username || "")}">${esc(t("Add"))}</button>`)).join("")
     : "";
   return `<div class="online-friends-layout">
     ${onlineLiveStripHtml()}
     <section class="panel online-friends-panel">
-      <h2>Friends</h2>
-      <p class="meta online-friends-lead">${allFriends.length ? allFriends.length + " friend" + (allFriends.length === 1 ? "" : "s") : "Add people to see playtime and live games here."}</p>
+      <h2>${esc(t("Friends"))}</h2>
+      <p class="meta online-friends-lead">${allFriends.length ? t(allFriends.length === 1 ? "{n} friend" : "{n} friends", { n: allFriends.length }) : t("Add people to see playtime and live games here.")}</p>
       ${filterBar}
       <div class="stack online-friends-stack">${friendRows}</div>
     </section>
     <div class="online-grid">
       <section class="panel online-friend-search-panel">
-        <h2>Add friend</h2>
+        <h2>${esc(t("Add friend"))}</h2>
         <label class="search online-friend-search">
-          <span class="sr">Search people</span>
-          <input id="online-friend-user" type="search" placeholder="Search by name" autocomplete="off" value="${esc(ui.online.friendSearchQuery || "")}" />
+          <span class="sr">${esc(t("Search people"))}</span>
+          <input id="online-friend-user" type="search" placeholder="${esc(t("Search by name"))}" autocomplete="off" value="${esc(ui.online.friendSearchQuery || "")}" />
         </label>
         <div id="online-friend-search-results" class="stack online-friend-search-results">${onlineFriendSearchResultsHtml()}</div>
       </section>
-      ${incomingRows || outgoingRows ? `<section class="panel"><h2>Pending</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
-      ${steamRows ? `<section class="panel"><h2>People you already know</h2><p class="meta">Steam friends who already have a PlayLog account.</p><div class="stack">${steamRows}</div></section>` : ""}
+      ${incomingRows || outgoingRows ? `<section class="panel"><h2>${esc(t("Pending"))}</h2><div class="stack">${incomingRows}${outgoingRows}</div></section>` : ""}
+      ${steamRows ? `<section class="panel"><h2>${esc(t("People you already know"))}</h2><p class="meta">${esc(t("Steam friends who already have a PlayLog account."))}</p><div class="stack">${steamRows}</div></section>` : ""}
       <section class="panel">
-        <h2>People you may know</h2>
+        <h2>${esc(t("People you may know"))}</h2>
         <div class="stack">${suggestRows}</div>
       </section>
     </div>
@@ -3512,7 +3601,7 @@ function onlineRankMeta(row, kind) {
   const bits = ["@" + (row.username || "")];
   if (row.detail) bits.push(row.detail);
   else if (row.gameName) bits.push(row.gameName);
-  else if (kind === "hours" && row.gameCount != null) bits.push(String(row.gameCount) + " games");
+  else if (kind === "hours" && row.gameCount != null) bits.push(t("{n} games", { n: row.gameCount }));
   return bits.filter(Boolean).join(" · ");
 }
 
@@ -3526,17 +3615,17 @@ function onlineRanksHtml() {
         ${onlineAvatar(row, "md")}
         <div class="grow"><strong>${esc(row.displayName || row.username)}</strong><p class="meta">${esc(onlineRankMeta(row, kind))}</p></div>
         <em>${esc(onlineRankValue(row, kind))}</em>
-        <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">Open</button>
+        <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">${esc(t("Open"))}</button>
       </article>`).join("")
-    : `<p class="muted">No ranks for this board yet. Sync your library from Account, keep playtime privacy on, and appear on leaderboards.</p>`;
+    : `<p class="muted">${esc(t("No ranks for this board yet. Sync your library from Account, keep playtime privacy on, and appear on leaderboards."))}</p>`;
   return `<div class="online-board">
     <div class="board-nav">
-      <button type="button" data-act="online-scope" data-scope="global" class="${ui.onlineScope === "global" ? "on" : ""}">Global</button>
-      <button type="button" data-act="online-scope" data-scope="friends" class="${ui.onlineScope === "friends" ? "on" : ""}">Friends</button>
+      <button type="button" data-act="online-scope" data-scope="global" class="${ui.onlineScope === "global" ? "on" : ""}">${esc(t("Global"))}</button>
+      <button type="button" data-act="online-scope" data-scope="friends" class="${ui.onlineScope === "friends" ? "on" : ""}">${esc(t("Friends"))}</button>
     </div>
     <div class="board-nav online-board-kinds">
       ${ONLINE_BOARD_KINDS.map(([id, label]) =>
-        `<button type="button" data-act="online-board" data-board="${id}" class="${kind === id ? "on" : ""}">${label}</button>`
+        `<button type="button" data-act="online-board" data-board="${id}" class="${kind === id ? "on" : ""}">${esc(t(label))}</button>`
       ).join("")}
     </div>
     <section class="panel"><div class="stack">${list}</div></section>
@@ -3544,14 +3633,14 @@ function onlineRanksHtml() {
 }
 
 function onlineFeedLabel(item) {
-  const who = item.user ? (item.user.displayName || item.user.username) : "Someone";
+  const who = item.user ? (item.user.displayName || item.user.username) : t("Someone");
   const payload = item.payload || {};
-  if (item.type === "now_playing") return who + " started playing " + (payload.gameName || "a game");
-  if (item.type === "playtime_sync") return who + " synced " + (payload.gameCount || 0) + " games";
-  if (item.type === "library_sync") return who + " pushed a cloud library";
-  if (item.type === "friend_request_sent") return who + " sent a friend request" + (payload.username ? " to @" + payload.username : "");
-  if (item.type === "friend_accepted") return who + " accepted a friend request";
-  return who + " · " + (item.type || "activity");
+  if (item.type === "now_playing") return t("{who} started playing {game}", { who: who, game: payload.gameName || t("a game") });
+  if (item.type === "playtime_sync") return t("{who} synced {n} games", { who: who, n: payload.gameCount || 0 });
+  if (item.type === "library_sync") return t("{who} pushed a cloud library", { who: who });
+  if (item.type === "friend_request_sent") return payload.username ? t("{who} sent a friend request to @{user}", { who: who, user: payload.username }) : t("{who} sent a friend request", { who: who });
+  if (item.type === "friend_accepted") return t("{who} accepted a friend request", { who: who });
+  return t("{who} · {type}", { who: who, type: item.type || t("activity") });
 }
 
 function onlineFeedHtml() {
@@ -3561,18 +3650,18 @@ function onlineFeedHtml() {
     ? feed.map((item) => `<article class="online-row${item.type === "now_playing" ? " is-live" : ""}">
         ${onlineAvatar(item.user, "md")}
         <div class="grow"><strong>${esc(onlineFeedLabel(item))}</strong><p class="meta">${esc(formatWhen(item.createdAt))}</p></div>
-        ${item.user && item.user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user.username)}">Profile</button>` : ""}
+        ${item.user && item.user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user.username)}">${esc(t("Profile"))}</button>` : ""}
       </article>`).join("")
-    : `<p class="muted">No online activity yet. Play a game while signed in, sync playtime, or add friends to fill the feed.</p>`;
+    : `<p class="muted">${esc(t("No online activity yet. Play a game while signed in, sync playtime, or add friends to fill the feed."))}</p>`;
   return `<div class="online-feed">${onlineLiveStripHtml()}<section class="panel"><div class="stack">${rows}</div></section></div>`;
 }
 
 function onlineHtml() {
   const tabs = [
-    ["account", "Account"],
-    ["friends", "Friends"],
-    ["ranks", "Ranks"],
-    ["feed", "Feed"]
+    ["account", t("Account")],
+    ["friends", t("Friends")],
+    ["ranks", t("Ranks")],
+    ["feed", t("Feed")]
   ];
   const body = {
     account: onlineAccountHtml,
@@ -3581,7 +3670,7 @@ function onlineHtml() {
     feed: onlineFeedHtml
   }[ui.onlineTab] || onlineAccountHtml;
   return `<div class="online board">
-    <div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="online-tab" data-tab="${id}" class="${ui.onlineTab === id ? "on" : ""}">${label}</button>`).join("")}</div>
+    <div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="online-tab" data-tab="${id}" class="${ui.onlineTab === id ? "on" : ""}">${esc(label)}</button>`).join("")}</div>
     ${body()}
   </div>`;
 }
@@ -3589,22 +3678,22 @@ function onlineHtml() {
 function infoHtml(game) {
   const steam = game.platform === "steam" || game.appId;
   if (!steam) {
-    return `<div class="section-label">Game info</div><p class="muted">Steam keeps achievements and store details on this PC. Other stores do not, so those games stay on the time you log here.</p>`;
+    return `<div class="section-label">${esc(t("Game info"))}</div><p class="muted">${esc(t("Steam keeps achievements and store details on this PC. Other stores do not, so those games stay on the time you log here."))}</p>`;
   }
   const info = ui.info && ui.info.gameId === game.id ? ui.info : null;
-  if (!info) return `<div class="section-label">Game info</div><p class="muted">Reading the Steam cache…</p>`;
+  if (!info) return `<div class="section-label">${esc(t("Game info"))}</div><p class="muted">${esc(t("Reading the Steam cache…"))}</p>`;
   const about = info.about ? `<p class="about">${esc(info.about)}</p>` : "";
   const maker = [info.developer, info.publisher].filter((part, index, list) => part && list.indexOf(part) === index).join(" · ");
   const list = arr(info.achievements);
   const ordered = list.slice().sort((a, b) => (b.unlocked === true) - (a.unlocked === true) || (a.unlocked === false) - (b.unlocked === false));
   const shown = ui.achAll ? ordered : ordered.slice(0, 6);
   const rows = shown.map((item) => {
-    const mark = item.unlocked === true ? "Unlocked" : item.unlocked === false ? "Locked" : "Not cached";
-    return `<article class="ach${item.unlocked === true ? " on" : ""}">${item.icon ? `<img alt="" src="${esc(item.icon)}" />` : `<span class="ach-mark"></span>`}<div><strong>${esc(item.name || "Achievement")}</strong><p>${esc(item.description || "")}</p><span class="meta">${mark}${item.percent ? " · " + esc(String(item.percent)) + "% of players" : ""}</span></div></article>`;
+    const mark = item.unlocked === true ? t("Unlocked") : item.unlocked === false ? t("Locked") : t("Not cached");
+    return `<article class="ach${item.unlocked === true ? " on" : ""}">${item.icon ? `<img alt="" src="${esc(item.icon)}" />` : `<span class="ach-mark"></span>`}<div><strong>${esc(item.name || t("Achievement"))}</strong><p>${esc(item.description || "")}</p><span class="meta">${mark}${item.percent ? esc(t(" · {n}% of players", { n: item.percent })) : ""}</span></div></article>`;
   }).join("");
-  const more = ordered.length > 6 ? `<button type="button" class="ghost" data-act="ach-all">${ui.achAll ? "Show fewer" : "Show all " + ordered.length}</button>` : "";
-  const count = info.total ? `${info.unlocked || 0} of ${info.total} unlocked` : "No achievement list";
-  return `<div class="section-label">From Steam</div>${maker ? `<p class="meta">${esc(maker)}</p>` : ""}${about}<div class="section-label">Achievements</div><p class="meta">${esc(count)}</p>${rows || `<p class="muted">${esc(info.note || "Nothing cached yet.")}</p>`}${more}`;
+  const more = ordered.length > 6 ? `<button type="button" class="ghost" data-act="ach-all">${ui.achAll ? t("Show fewer") : t("Show all {n}", { n: ordered.length })}</button>` : "";
+  const count = info.total ? t("{unlocked} of {total} unlocked", { unlocked: info.unlocked || 0, total: info.total }) : t("No achievement list");
+  return `<div class="section-label">${esc(t("From Steam"))}</div>${maker ? `<p class="meta">${esc(maker)}</p>` : ""}${about}<div class="section-label">${esc(t("Achievements"))}</div><p class="meta">${esc(count)}</p>${rows || `<p class="muted">${esc(info.note || t("Nothing cached yet."))}</p>`}${more}`;
 }
 
 function drawerHtml(game) {
@@ -3613,53 +3702,53 @@ function drawerHtml(game) {
   const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath;
   return `
     <div class="drawer-head">
-      <div class="meta"><span>${esc(platformLabel[game.platform] || game.platform)}</span>${game.appId ? `<span>App ${esc(game.appId)}</span>` : ""}</div>
-      <button type="button" class="ghost" data-act="close">Close</button>
+      <div class="meta"><span>${esc(platformText(game.platform))}</span>${game.appId ? `<span>${esc(t("App {id}", { id: game.appId }))}</span>` : ""}</div>
+      <button type="button" class="ghost" data-act="close">${esc(t("Close"))}</button>
     </div>
-    <button type="button" class="cover-search" data-act="find-cover" data-id="${esc(game.id)}" title="Search for a new cover">${coverHtml(game.name, game.cover)}</button>
+    <button type="button" class="cover-search" data-act="find-cover" data-id="${esc(game.id)}" title="${esc(t("Search for a new cover"))}">${coverHtml(game.name, game.cover)}</button>
     <div class="actions" style="margin-top:8px">
-      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">Search for a new cover</button>
-      <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">From a file</button>
-      <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? "Favorited" : "Favorite"}</button>
-      <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? "Unpin" : "Pin"}</button>
+      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">${esc(t("Search for a new cover"))}</button>
+      <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">${esc(t("From a file"))}</button>
+      <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? t("Favorited") : t("Favorite")}</button>
+      <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? t("Unpin") : t("Pin")}</button>
     </div>
-    <label class="field"><span>Cover search</span><input id="cover-query" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" /></label>
+    <label class="field"><span>${esc(t("Cover search"))}</span><input id="cover-query" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" /></label>
     ${coverPicksHtml(game)}
-    <label class="field"><span>Name</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
+    <label class="field"><span>${esc(t("Name"))}</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
     <div class="seg">
-      ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${statusLabel[status]}</button>`).join("")}
+      ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${esc(t(statusLabel[status]))}</button>`).join("")}
     </div>
-    <div class="stars" role="group" aria-label="Rating">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${star} star">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
+    <div class="stars" role="group" aria-label="${esc(t("Rating"))}">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${esc(t("{n} star", { n: star }))}">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
     <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(displayPlaytimeSeconds(game)))}</p>
     <p class="meta">${esc(formatWhen(game.lastPlayed))}</p>
     ${infoHtml(game)}
     ${game.goalHours ? `<div class="goal"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
     <div class="actions">
-      <button type="button" class="primary" data-act="launch" data-id="${esc(game.id)}" ${canLaunch ? "" : "disabled"}>Launch</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="15">+15m</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="30">+30m</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="60">+1h</button>
+      <button type="button" class="primary" data-act="launch" data-id="${esc(game.id)}" ${canLaunch ? "" : "disabled"}>${esc(t("Launch"))}</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="15">${esc(t("+15m"))}</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="30">${esc(t("+30m"))}</button>
+      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="60">${esc(t("+1h"))}</button>
     </div>
     <div class="time-form">
-      <input id="time-date" type="date" value="${new Date().toISOString().slice(0, 10)}" aria-label="Date" />
-      <input id="time-h" type="number" min="0" max="999" placeholder="Hours" aria-label="Hours" />
-      <input id="time-m" type="number" min="0" max="59" placeholder="Min" aria-label="Minutes" />
-      <button type="button" class="ghost" data-act="save-time" data-id="${esc(game.id)}">Log</button>
+      <input id="time-date" type="date" value="${new Date().toISOString().slice(0, 10)}" aria-label="${esc(t("Date"))}" />
+      <input id="time-h" type="number" min="0" max="999" placeholder="${esc(t("Hours"))}" aria-label="${esc(t("Hours"))}" />
+      <input id="time-m" type="number" min="0" max="59" placeholder="${esc(t("Min"))}" aria-label="${esc(t("Minutes"))}" />
+      <button type="button" class="ghost" data-act="save-time" data-id="${esc(game.id)}">${esc(t("Log"))}</button>
     </div>
-    <label class="field"><span>Goal hours</span><input data-field="goalHours" data-id="${esc(game.id)}" type="number" min="0" step="1" value="${game.goalHours ?? ""}" placeholder="Optional" /></label>
-    <label class="field"><span>Tags</span><input data-field="tags" data-id="${esc(game.id)}" value="${esc((game.tags || []).join(", "))}" placeholder="rpg, co-op" /></label>
-    <label class="field"><span>Notes</span><textarea data-field="notes" data-id="${esc(game.id)}" rows="4" placeholder="What you liked, mods, where you left off">${esc(game.notes || "")}</textarea></label>
-    <label class="field"><span>Steam App ID</span><input data-field="appId" data-id="${esc(game.id)}" value="${esc(game.appId || "")}" /></label>
-    <div class="field"><span>Executable</span><p class="path">${esc(game.exePath || "Not linked")}</p>${game.exePath && game.exeExists === false ? `<p class="warn">That file is missing. The game may have moved.</p>` : ""}<button type="button" class="ghost" data-act="browse-exe" data-id="${esc(game.id)}">Link exe</button></div>
-    <div class="field"><span>Install folder</span><p class="path">${esc(game.installDir || "Not set")}</p>${game.installDir && game.installExists === false ? `<p class="warn">That folder is missing.</p>` : ""}<button type="button" class="ghost" data-act="browse-dir" data-id="${esc(game.id)}">Set folder</button></div>
-    ${!game.exePath && !game.installDir ? `<p class="warn">Auto-tracking starts once an exe or install folder is set. Steam games can still be launched from an App ID.</p>` : `<p class="muted">Time counts while a program from this folder is running.</p>`}
-    <div class="section-label">Sessions</div>
-    <div class="sessions">${recent.length ? recent.map(sessionHtml).join("") : `<p class="muted">No tracked sessions yet.</p>`}</div>
+    <label class="field"><span>${esc(t("Goal hours"))}</span><input data-field="goalHours" data-id="${esc(game.id)}" type="number" min="0" step="1" value="${game.goalHours ?? ""}" placeholder="${esc(t("Optional"))}" /></label>
+    <label class="field"><span>${esc(t("Tags"))}</span><input data-field="tags" data-id="${esc(game.id)}" value="${esc((game.tags || []).join(", "))}" placeholder="rpg, co-op" /></label>
+    <label class="field"><span>${esc(t("Notes"))}</span><textarea data-field="notes" data-id="${esc(game.id)}" rows="4" placeholder="${esc(t("What you liked, mods, where you left off"))}">${esc(game.notes || "")}</textarea></label>
+    <label class="field"><span>${esc(t("Steam App ID"))}</span><input data-field="appId" data-id="${esc(game.id)}" value="${esc(game.appId || "")}" /></label>
+    <div class="field"><span>${esc(t("Executable"))}</span><p class="path">${esc(game.exePath || t("Not linked"))}</p>${game.exePath && game.exeExists === false ? `<p class="warn">${esc(t("That file is missing. The game may have moved."))}</p>` : ""}<button type="button" class="ghost" data-act="browse-exe" data-id="${esc(game.id)}">${esc(t("Link exe"))}</button></div>
+    <div class="field"><span>${esc(t("Install folder"))}</span><p class="path">${esc(game.installDir || t("Not set"))}</p>${game.installDir && game.installExists === false ? `<p class="warn">${esc(t("That folder is missing."))}</p>` : ""}<button type="button" class="ghost" data-act="browse-dir" data-id="${esc(game.id)}">${esc(t("Set folder"))}</button></div>
+    ${!game.exePath && !game.installDir ? `<p class="warn">${esc(t("Auto-tracking starts once an exe or install folder is set. Steam games can still be launched from an App ID."))}</p>` : `<p class="muted">${esc(t("Time counts while a program from this folder is running."))}</p>`}
+    <div class="section-label">${esc(t("Sessions"))}</div>
+    <div class="sessions">${recent.length ? recent.map(sessionHtml).join("") : `<p class="muted">${esc(t("No tracked sessions yet."))}</p>`}</div>
     <div class="actions" style="margin-top:16px">
-      <button type="button" class="ghost" data-act="hide" data-id="${esc(game.id)}">${game.hidden ? "Unhide" : "Hide"}</button>
+      <button type="button" class="ghost" data-act="hide" data-id="${esc(game.id)}">${game.hidden ? t("Unhide") : t("Hide")}</button>
       ${ui.confirmId === game.id
-        ? `<button type="button" class="danger" data-act="delete-game" data-id="${esc(game.id)}">Remove permanently</button>`
-        : `<button type="button" class="danger" data-act="delete-ask" data-id="${esc(game.id)}">Remove</button>`}
+        ? `<button type="button" class="danger" data-act="delete-game" data-id="${esc(game.id)}">${esc(t("Remove permanently"))}</button>`
+        : `<button type="button" class="danger" data-act="delete-ask" data-id="${esc(game.id)}">${esc(t("Remove"))}</button>`}
     </div>
   `;
 }
@@ -3681,24 +3770,24 @@ function builtinAchievements() {
   });
   const weekend = [...weekendKeys].some((key) => key.endsWith(":6") && weekendKeys.has(key.replace(":6", ":0")));
   return [
-    { id: "boot", title: "First boot", detail: "Log a play session", on: played.length > 0 },
-    { id: "regular", title: "Regular", detail: "Log 10 sessions", on: played.length >= 10 },
-    { id: "ten", title: "Settling in", detail: "Log 10 hours", on: hours >= 10 },
-    { id: "hundred", title: "Triple digits", detail: "Log 100 hours", on: hours >= 100 },
-    { id: "thousand", title: "Four figures", detail: "Log 1,000 hours", on: hours >= 1000 },
-    { id: "shelf", title: "Shelf starter", detail: "Keep 5 games", on: list.length >= 5 },
-    { id: "collector", title: "Collector", detail: "Keep 20 games", on: list.length >= 20 },
-    { id: "credits", title: "Credits", detail: "Complete a game", on: completed >= 1 },
-    { id: "finisher", title: "Finisher", detail: "Complete 5 games", on: completed >= 5 },
-    { id: "roll", title: "On a roll", detail: "Play 3 days in a row", on: bestStreak() >= 3 },
-    { id: "week", title: "Week locked", detail: "Play 7 days in a row", on: bestStreak() >= 7 },
-    { id: "marathon", title: "Marathon", detail: "One session of 3 hours", on: played.some((session) => session.seconds >= 10800) },
-    { id: "owl", title: "Night owl", detail: "Start a session before 5am", on: night },
-    { id: "weekend", title: "Weekend set", detail: "Play on Saturday and Sunday", on: weekend },
-    { id: "star", title: "Starred", detail: "Favorite a game", on: list.some((game) => game.favorite) },
-    { id: "critic", title: "Critic", detail: "Rate a game", on: list.some((game) => game.rating > 0) },
-    { id: "weekgoal", title: "Week cleared", detail: "Hit this week's hour goal", on: themeStats().weekGoal },
-    { id: "spread", title: "Spread out", detail: "Play 3 different games this week", on: playedThisWeek().size >= 3 }
+    { id: "boot", title: t("First boot"), detail: t("Log a play session"), on: played.length > 0 },
+    { id: "regular", title: t("Regular"), detail: t("Log 10 sessions"), on: played.length >= 10 },
+    { id: "ten", title: t("Settling in"), detail: t("Log 10 hours"), on: hours >= 10 },
+    { id: "hundred", title: t("Triple digits"), detail: t("Log 100 hours"), on: hours >= 100 },
+    { id: "thousand", title: t("Four figures"), detail: t("Log 1,000 hours"), on: hours >= 1000 },
+    { id: "shelf", title: t("Shelf starter"), detail: t("Keep 5 games"), on: list.length >= 5 },
+    { id: "collector", title: t("Collector"), detail: t("Keep 20 games"), on: list.length >= 20 },
+    { id: "credits", title: t("Credits"), detail: t("Complete a game"), on: completed >= 1 },
+    { id: "finisher", title: t("Finisher"), detail: t("Complete 5 games"), on: completed >= 5 },
+    { id: "roll", title: t("On a roll"), detail: t("Play 3 days in a row"), on: bestStreak() >= 3 },
+    { id: "week", title: t("Week locked"), detail: t("Play 7 days in a row"), on: bestStreak() >= 7 },
+    { id: "marathon", title: t("Marathon"), detail: t("One session of 3 hours"), on: played.some((session) => session.seconds >= 10800) },
+    { id: "owl", title: t("Night owl"), detail: t("Start a session before 5am"), on: night },
+    { id: "weekend", title: t("Weekend set"), detail: t("Play on Saturday and Sunday"), on: weekend },
+    { id: "star", title: t("Starred"), detail: t("Favorite a game"), on: list.some((game) => game.favorite) },
+    { id: "critic", title: t("Critic"), detail: t("Rate a game"), on: list.some((game) => game.rating > 0) },
+    { id: "weekgoal", title: t("Week cleared"), detail: t("Hit this week's hour goal"), on: themeStats().weekGoal },
+    { id: "spread", title: t("Spread out"), detail: t("Play 3 different games this week"), on: playedThisWeek().size >= 3 }
   ];
 }
 
@@ -3739,36 +3828,36 @@ function recordsHtml() {
   const ranked = games().filter((game) => !game.hidden).slice().sort((a, b) => displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a));
   const top = ranked[0];
   const cards = [
-    ["Longest session", longest ? formatHoursLong(longest.seconds) : "—", longest ? gameName(longest.gameId) : "No live sessions yet"],
-    ["Biggest day", biggest > 0 ? formatHoursLong(biggest) : "—", "Last 120 days"],
-    ["Best streak", bestStreak() ? bestStreak() + (bestStreak() === 1 ? " day" : " days") : "—", "Current " + streak() + (streak() === 1 ? " day" : " days")],
-    ["Most played", top && displayPlaytimeSeconds(top) ? formatHours(displayPlaytimeSeconds(top)) : "—", top ? top.name : "Empty library"],
-    ["Completed", String(games().filter((game) => game.status === "completed").length), "Marked finished"],
-    ["Sessions", String(played.length), "Not counting imports"]
+    [t("Longest session"), longest ? formatHoursLong(longest.seconds) : "—", longest ? gameName(longest.gameId) : t("No live sessions yet")],
+    [t("Biggest day"), biggest > 0 ? formatHoursLong(biggest) : "—", t("Last 120 days")],
+    [t("Best streak"), bestStreak() ? t(bestStreak() === 1 ? "{n} day" : "{n} days", { n: bestStreak() }) : "—", t(streak() === 1 ? "Current {n} day" : "Current {n} days", { n: streak() })],
+    [t("Most played"), top && displayPlaytimeSeconds(top) ? formatHours(displayPlaytimeSeconds(top)) : "—", top ? top.name : t("Empty library")],
+    [t("Completed"), String(games().filter((game) => game.status === "completed").length), t("Marked finished")],
+    [t("Sessions"), String(played.length), t("Not counting imports")]
   ];
   const manual = trackers().records.filter((item) => matchesQuery(item.title + " " + gameName(item.gameId) + " " + item.value));
   const manualHtml = manual.length ? manual.map((item) => `
     <article class="record">
-      <span>${esc(gameName(item.gameId) || item.unit || "Personal")}</span>
+      <span>${esc(gameName(item.gameId) || item.unit || t("Personal"))}</span>
       <strong>${esc(item.value || "—")}</strong>
       <em>${esc(item.title)}${item.notes ? " · " + esc(item.notes) : ""}</em>
-      <div class="tile-actions"><button type="button" class="texty" data-act="tracker-delete" data-kind="records" data-id="${esc(item.id)}">Remove</button></div>
-    </article>`).join("") : `<p class="empty-tile">High scores, fastest clears, and other records you want to remember.</p>`;
+      <div class="tile-actions"><button type="button" class="texty" data-act="tracker-delete" data-kind="records" data-id="${esc(item.id)}">${esc(t("Remove"))}</button></div>
+    </article>`).join("") : `<p class="empty-tile">${esc(t("High scores, fastest clears, and other records you want to remember."))}</p>`;
   return `
     <div class="lane">
       <div>
-        <div class="lane-head"><div><h2>From your library</h2><p>Pulled from sessions and playtime.</p></div></div>
+        <div class="lane-head"><div><h2>${esc(t("From your library"))}</h2><p>${esc(t("Pulled from sessions and playtime."))}</p></div></div>
         <div class="record-grid">${cards.map(([label, value, note]) => `<article class="record"><span>${esc(label)}</span><strong>${esc(value)}</strong><em>${esc(note)}</em></article>`).join("")}</div>
-        <div class="lane-head" style="margin-top:22px"><div><h2>Your records</h2><p>Scores and clears you log yourself.</p></div></div>
+        <div class="lane-head" style="margin-top:22px"><div><h2>${esc(t("Your records"))}</h2><p>${esc(t("Scores and clears you log yourself."))}</p></div></div>
         <div class="record-grid">${manualHtml}</div>
       </div>
       <form class="tile composer" data-act="tracker-add" data-kind="records">
-        <div class="lane-head"><div><h2>Log a record</h2><p>A score, time, or rank.</p></div></div>
-        <input id="rec-title" placeholder="Title" maxlength="80" />
-        <div class="row"><input id="rec-value" placeholder="Value" maxlength="40" /><input id="rec-unit" placeholder="Unit" maxlength="24" /></div>
+        <div class="lane-head"><div><h2>${esc(t("Log a record"))}</h2><p>${esc(t("A score, time, or rank."))}</p></div></div>
+        <input id="rec-title" placeholder="${esc(t("Title"))}" maxlength="80" />
+        <div class="row"><input id="rec-value" placeholder="${esc(t("Value"))}" maxlength="40" /><input id="rec-unit" placeholder="${esc(t("Unit"))}" maxlength="24" /></div>
         ${gameSelect("rec-game")}
-        <input id="rec-notes" placeholder="Note" maxlength="120" />
-        <button type="button" class="primary" data-act="tracker-add" data-kind="records">Save record</button>
+        <input id="rec-notes" placeholder="${esc(t("Note"))}" maxlength="120" />
+        <button type="button" class="primary" data-act="tracker-add" data-kind="records">${esc(t("Save record"))}</button>
       </form>
     </div>`;
 }
@@ -3778,28 +3867,28 @@ function achievementsHtml() {
   const builtin = builtinAchievements().filter((item) => matchesQuery(item.title + " " + item.detail));
   const unlocked = builtin.filter((item) => item.on).length + custom.filter((item) => item.done).length;
   const total = builtin.length + custom.length;
-  const cards = builtin.map((item) => `<article class="badge ${item.on ? "on" : "off"}"><span>${item.on ? "Unlocked" : "Locked"}</span><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail)}</em></article>`).join("");
+  const cards = builtin.map((item) => `<article class="badge ${item.on ? "on" : "off"}"><span>${item.on ? t("Unlocked") : t("Locked")}</span><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail)}</em></article>`).join("");
   const mine = custom.map((item) => `
     <article class="badge ${item.done ? "on" : "off"}">
-      <span>${item.done ? "Awarded" : "Not yet"}</span>
+      <span>${item.done ? t("Awarded") : t("Not yet")}</span>
       <strong>${esc(item.title)}</strong>
-      <em class="meta">${esc(item.detail || "Personal achievement")}</em>
+      <em class="meta">${esc(item.detail || t("Personal achievement"))}</em>
       <div class="tile-actions">
-        <button type="button" class="ghost" data-act="tracker-done" data-kind="achievements" data-id="${esc(item.id)}" data-done="${item.done ? "0" : "1"}">${item.done ? "Take back" : "Award"}</button>
-        <button type="button" class="texty" data-act="tracker-delete" data-kind="achievements" data-id="${esc(item.id)}">Remove</button>
+        <button type="button" class="ghost" data-act="tracker-done" data-kind="achievements" data-id="${esc(item.id)}" data-done="${item.done ? "0" : "1"}">${item.done ? t("Take back") : t("Award")}</button>
+        <button type="button" class="texty" data-act="tracker-delete" data-kind="achievements" data-id="${esc(item.id)}">${esc(t("Remove"))}</button>
       </div>
     </article>`).join("");
   return `
     <div class="lane">
       <div>
-        <div class="lane-head"><div><h2>Achievements</h2><p>${unlocked} of ${total} unlocked.</p></div></div>
+        <div class="lane-head"><div><h2>${esc(t("Achievements"))}</h2><p>${esc(t("{unlocked} of {total} unlocked.", { unlocked: unlocked, total: total }))}</p></div></div>
         <div class="badge-grid">${cards}${mine}</div>
       </div>
       <form class="tile composer">
-        <div class="lane-head"><div><h2>Personal badge</h2><p>Something the library cannot see.</p></div></div>
-        <input id="ach-title" placeholder="Title" maxlength="80" />
-        <input id="ach-detail" placeholder="How you earn it" maxlength="120" />
-        <button type="button" class="primary" data-act="tracker-add" data-kind="achievements">Add achievement</button>
+        <div class="lane-head"><div><h2>${esc(t("Personal badge"))}</h2><p>${esc(t("Something the library cannot see."))}</p></div></div>
+        <input id="ach-title" placeholder="${esc(t("Title"))}" maxlength="80" />
+        <input id="ach-detail" placeholder="${esc(t("How you earn it"))}" maxlength="120" />
+        <button type="button" class="primary" data-act="tracker-add" data-kind="achievements">${esc(t("Add achievement"))}</button>
       </form>
     </div>`;
 }
@@ -3854,7 +3943,7 @@ function goalCard(title, meta, current, target, gameId) {
   const safe = target > 0 ? target : 1;
   const pct = Math.min(100, Math.max(0, current / safe * 100));
   const done = current >= safe;
-  return `<article class="tile${done ? " done" : ""}"><div class="tile-top"><h3>${esc(title)}</h3>${done ? `<span class="done-mark">Done</span>` : ""}</div><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">Open game</button></div>` : ""}</article>`;
+  return `<article class="tile${done ? " done" : ""}"><div class="tile-top"><h3>${esc(title)}</h3>${done ? `<span class="done-mark">${esc(t("Done"))}</span>` : ""}</div><p class="meta">${esc(meta)}</p><div class="meter"><span style="width:${pct}%"></span></div>${gameId ? `<div class="tile-actions"><button type="button" class="ghost" data-act="open" data-id="${esc(gameId)}">${esc(t("Open game"))}</button></div>` : ""}</article>`;
 }
 function goalsHtml() {
   const start = weekStart(0);
@@ -3865,8 +3954,8 @@ function goalsHtml() {
   const targetHours = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek / 3600)) : 5);
   const cards = [];
   cards.push(goalCard(
-    "Play " + targetHours + "h this week",
-    formatHours(thisWeek) + " of " + targetHours + "h" + (lastWeek > 0 ? " · last week was " + formatHours(lastWeek) : ""),
+    t("Play {n}h this week", { n: targetHours }),
+    t("{hours} of {n}h", { hours: formatHours(thisWeek), n: targetHours }) + (lastWeek > 0 ? t(" · last week was {hours}", { hours: formatHours(lastWeek) }) : ""),
     thisWeek / 3600,
     targetHours
   ));
@@ -3879,8 +3968,8 @@ function goalsHtml() {
     const hours = (game.playtimeSeconds || 0) / 3600;
     const goal = game.goalHours && game.goalHours > hours ? game.goalHours : nextMilestone(hours);
     cards.push(goalCard(
-      "Reach " + goal + "h in " + game.name,
-      formatHours(game.playtimeSeconds) + " of " + goal + "h",
+      t("Reach {n}h in {game}", { n: goal, game: game.name }),
+      t("{hours} of {n}h", { hours: formatHours(game.playtimeSeconds), n: goal }),
       hours,
       goal,
       game.id
@@ -3891,8 +3980,8 @@ function goalsHtml() {
     .sort((a, b) => (b.playtimeSeconds || 0) - (a.playtimeSeconds || 0))[0];
   if (finish) {
     cards.push(goalCard(
-      "Finish " + finish.name,
-      formatHours(finish.playtimeSeconds) + " logged · mark it completed in the game panel when you are done",
+      t("Finish {game}", { game: finish.name }),
+      t("{hours} logged · mark it completed in the game panel when you are done", { hours: formatHours(finish.playtimeSeconds) }),
       finish.status === "completed" ? 1 : 0,
       1,
       finish.id
@@ -3901,8 +3990,8 @@ function goalsHtml() {
   return `
     <div class="lane">
       <div class="stack">
-        <div class="lane-head"><div><h2>Goals</h2><p>Built from this week's time and the games you are actually playing.</p></div></div>
-        ${cards.length ? cards.join("") : `<p class="empty-tile">Add a game and play it. Goals show up from that time.</p>`}
+        <div class="lane-head"><div><h2>${esc(t("Goals"))}</h2><p>${esc(t("Built from this week's time and the games you are actually playing."))}</p></div></div>
+        ${cards.length ? cards.join("") : `<p class="empty-tile">${esc(t("Add a game and play it. Goals show up from that time."))}</p>`}
       </div>
     </div>`;
 }
@@ -3917,8 +4006,8 @@ function missionsHtml() {
   const extra = names.length - shown.length;
   const cards = [];
   cards.push(goalCard(
-    "Play 3 different games",
-    weekIds.size + " of 3 this week" + (shown.length ? " · " + shown.join(", ") + (extra > 0 ? " +" + extra : "") : ""),
+    t("Play 3 different games"),
+    t("{n} of 3 this week", { n: weekIds.size }) + (shown.length ? " · " + shown.join(", ") + (extra > 0 ? " +" + extra : "") : ""),
     weekIds.size,
     3
   ));
@@ -3928,7 +4017,7 @@ function missionsHtml() {
     .sort((a, b) => new Date(b.lastPlayed || 0) - new Date(a.lastPlayed || 0))[0];
   if (focus) {
     const minutes = secondsBetween(start, next, focus.id) / 60;
-    cards.push(goalCard("Spend 45 minutes in " + focus.name, Math.floor(minutes) + " of 45 min this week", minutes, 45, focus.id));
+    cards.push(goalCard(t("Spend 45 minutes in {game}", { game: focus.name }), t("{n} of 45 min this week", { n: Math.floor(minutes) }), minutes, 45, focus.id));
   }
   const staleCut = Date.now() - 21 * 86400000;
   const stale = trackedGames()
@@ -3936,17 +4025,17 @@ function missionsHtml() {
     .sort((a, b) => new Date(a.lastPlayed) - new Date(b.lastPlayed))[0];
   if (stale && (!focus || stale.id !== focus.id)) {
     const minutes = secondsBetween(start, next, stale.id) / 60;
-    cards.push(goalCard("Come back to " + stale.name, "Last played " + formatWhen(stale.lastPlayed) + " · " + Math.floor(minutes) + " of 20 min", minutes, 20, stale.id));
+    cards.push(goalCard(t("Come back to {game}", { game: stale.name }), t("Last played {when} · {n} of 20 min", { when: formatWhen(stale.lastPlayed), n: Math.floor(minutes) }), minutes, 20, stale.id));
   }
   const lastWeek = secondsBetween(last, start);
   const thisWeek = secondsBetween(start, next);
   if (lastWeek >= 1800) {
-    cards.push(goalCard("Beat last week", formatHours(thisWeek) + " this week · last week was " + formatHours(lastWeek), thisWeek, lastWeek));
+    cards.push(goalCard(t("Beat last week"), t("{hours} this week · last week was {last}", { hours: formatHours(thisWeek), last: formatHours(lastWeek) }), thisWeek, lastWeek));
   }
   return `
     <div class="lane">
       <div class="stack">
-        <div class="lane-head"><div><h2>Missions</h2><p>This week, from your library. They complete on their own.</p></div></div>
+        <div class="lane-head"><div><h2>${esc(t("Missions"))}</h2><p>${esc(t("This week, from your library. They complete on their own."))}</p></div></div>
         ${cards.join("")}
       </div>
     </div>`;
@@ -3956,36 +4045,36 @@ function countersHtml() {
   const items = trackers().counters.filter((item) => matchesQuery(item.title + " " + gameName(item.gameId)));
   const cards = items.map((item) => `
     <article class="tile counter">
-      <div><h3>${esc(item.title)}</h3><p class="meta">${esc(gameName(item.gameId) || "Counter")}</p></div>
+      <div><h3>${esc(item.title)}</h3><p class="meta">${esc(gameName(item.gameId) || t("Counter"))}</p></div>
       <b>${esc(String(item.count || 0))}</b>
       <div class="stepper">
         <button type="button" data-act="tracker-step" data-kind="counters" data-id="${esc(item.id)}" data-delta="-1">−</button>
         <button type="button" data-act="tracker-step" data-kind="counters" data-id="${esc(item.id)}" data-delta="1">+</button>
-        <button type="button" class="texty" data-act="tracker-delete" data-kind="counters" data-id="${esc(item.id)}">Remove</button>
+        <button type="button" class="texty" data-act="tracker-delete" data-kind="counters" data-id="${esc(item.id)}">${esc(t("Remove"))}</button>
       </div>
     </article>`).join("");
   return `
     <div class="lane">
       <div class="stack">
-        <div class="lane-head"><div><h2>Counters</h2><p>Deaths, runs, chapters, wins.</p></div></div>
-        ${cards || `<p class="empty-tile">No counters yet.</p>`}
+        <div class="lane-head"><div><h2>${esc(t("Counters"))}</h2><p>${esc(t("Deaths, runs, chapters, wins."))}</p></div></div>
+        ${cards || `<p class="empty-tile">${esc(t("No counters yet."))}</p>`}
       </div>
       <form class="tile composer">
-        <div class="lane-head"><div><h2>New counter</h2><p>Tap plus and minus while you play.</p></div></div>
-        <input id="cnt-title" placeholder="Title" maxlength="80" />
+        <div class="lane-head"><div><h2>${esc(t("New counter"))}</h2><p>${esc(t("Tap plus and minus while you play."))}</p></div></div>
+        <input id="cnt-title" placeholder="${esc(t("Title"))}" maxlength="80" />
         ${gameSelect("cnt-game")}
-        <button type="button" class="primary" data-act="tracker-add" data-kind="counters">Add counter</button>
+        <button type="button" class="primary" data-act="tracker-add" data-kind="counters">${esc(t("Add counter"))}</button>
       </form>
     </div>`;
 }
 
 function boardHtml() {
   const tabs = [
-    ["records", "Records"],
-    ["achievements", "Achievements"],
-    ["goals", "Goals"],
-    ["missions", "Missions"],
-    ["counters", "Counters"]
+    ["records", t("Records")],
+    ["achievements", t("Achievements")],
+    ["goals", t("Goals")],
+    ["missions", t("Missions")],
+    ["counters", t("Counters")]
   ];
   const body = {
     records: recordsHtml,
@@ -3994,17 +4083,18 @@ function boardHtml() {
     missions: missionsHtml,
     counters: countersHtml
   }[ui.board] || recordsHtml;
-  return `<div class="board"><div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="board" data-board="${id}" class="${ui.board === id ? "on" : ""}">${label}</button>`).join("")}</div>${body()}</div>`;
+  return `<div class="board"><div class="board-nav">${tabs.map(([id, label]) => `<button type="button" data-act="board" data-board="${id}" class="${ui.board === id ? "on" : ""}">${esc(label)}</button>`).join("")}</div>${body()}</div>`;
 }
 
 function updateChrome() {
+  applyShellLanguage();
   const titles = {
-    library: ["Library", "Your games"],
-    board: ["Board", "Records & goals"],
-    activity: ["Activity", "Recent sessions"],
-    online: ["Online", onlineSignedIn() ? ("@" + ((ui.online.profile && ui.online.profile.username) || "account")) : "Accounts & friends"],
-    add: ["Add", "Grow the library"],
-    settings: ["Settings", "Presence & covers"]
+    library: [t("Library"), t("Your games")],
+    board: [t("Board"), t("Records & goals")],
+    activity: [t("Activity"), t("Recent sessions")],
+    online: [t("Online"), onlineSignedIn() ? ("@" + ((ui.online.profile && ui.online.profile.username) || "account")) : t("Accounts & friends")],
+    add: [t("Add"), t("Grow the library")],
+    settings: [t("Settings"), t("Presence & covers")]
   };
   const title = titles[ui.view] || titles.library;
   document.getElementById("kicker").textContent = title[0];
@@ -4017,8 +4107,8 @@ function updateChrome() {
   const week = weekSeconds();
   const run = streak();
   document.getElementById("nav-stats").innerHTML = `
-    <strong data-nav-week>${esc(formatHours(week))}</strong><span>this week</span>
-    <div class="split"><div><b data-nav-total>${esc(formatHours(totalSeconds()))}</b><span title="Steam games use Steam cache hours. Other games use Playlog totals.">logged</span></div><div><b data-streak>${run}</b><span>day streak</span></div></div>`;
+    <strong data-nav-week>${esc(formatHours(week))}</strong><span>${esc(t("this week"))}</span>
+    <div class="split"><div><b data-nav-total>${esc(formatHours(totalSeconds()))}</b><span title="${esc(t("Steam games use Steam cache hours. Other games use Playlog totals."))}">${esc(t("logged"))}</span></div><div><b data-streak>${run}</b><span>${esc(t("day streak"))}</span></div></div>`;
 }
 
 function editingText(root) {
@@ -4141,7 +4231,7 @@ function patchLive() {
     const game = gameById(el.dataset.live);
     const session = game && openSession(game.id);
     const active = ui.snap && ui.snap.activeGameId === (game && game.id);
-    el.textContent = active && session ? "Live " + formatClock(session.seconds) : "";
+    el.textContent = active && session ? t("Live {clock}", { clock: formatClock(session.seconds) }) : "";
   });
   patchOnlineLive();
   document.querySelectorAll("[data-game]").forEach((el) => {
@@ -4174,7 +4264,7 @@ function patchLive() {
   const discord = ui.snap && ui.snap.discord;
   if (discordLine) {
     discordLine.hidden = !(discord && discord.enabled);
-    if (discord && discord.enabled) discordLine.textContent = discord.connected ? "Discord presence is live" : (discord.error || "Not connected yet");
+    if (discord && discord.enabled) discordLine.textContent = discord.connected ? t("Discord presence is live") : (discord.error || t("Not connected yet"));
   }
   document.querySelectorAll('[data-act="discord-toggle"]').forEach((el) => {
     const on = !!(discord && discord.enabled);
@@ -4183,7 +4273,7 @@ function patchLive() {
   });
   document.querySelectorAll("[data-discord-status]").forEach((el) => {
     if (!discord) return;
-    el.textContent = discord.connected ? "Connected" : (discord.error || "Not connected yet");
+    el.textContent = discord.connected ? t("Connected") : (discord.error || t("Not connected yet"));
   });
   syncNow();
 }
@@ -4206,12 +4296,12 @@ function syncNow() {
   document.body.classList.add("has-now");
   if (bar.dataset.id !== game.id) {
     bar.dataset.id = game.id;
-    bar.innerHTML = `${coverHtml(game.name, game.cover, true)}<div class="grow"><strong>${esc(game.name)}</strong><span class="meta" data-detail>${detail ? esc(detail) : "Playing now"}</span></div><em data-clock>${esc(clock)}</em><button type="button" class="primary" data-act="open" data-id="${esc(game.id)}">Open</button>`;
+    bar.innerHTML = `${coverHtml(game.name, game.cover, true)}<div class="grow"><strong>${esc(game.name)}</strong><span class="meta" data-detail>${detail ? esc(detail) : t("Playing now")}</span></div><em data-clock>${esc(clock)}</em><button type="button" class="primary" data-act="open" data-id="${esc(game.id)}">${esc(t("Open"))}</button>`;
   } else {
     const clockEl = bar.querySelector("[data-clock]");
     if (clockEl) clockEl.textContent = clock;
     const detailEl = bar.querySelector("[data-detail]");
-    if (detailEl) detailEl.textContent = detail || "Playing now";
+    if (detailEl) detailEl.textContent = detail || t("Playing now");
   }
 }
 
@@ -4230,7 +4320,7 @@ function syncDrawer(force) {
   const recent = sessions().filter((session) => session.gameId === game.id).map((session) => session.id + ":" + (session.endedAt || "open") + ":" + Math.floor((session.seconds || 0) / 30)).join(",");
   const picks = ui.coverHits && ui.coverHits.id === game.id ? ui.coverHits.matches.length + ":" + (ui.coverHits.token || "") : "";
   const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length].join(":") : "wait";
-  const token = [game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
+  const token = [currentLang(), game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
   if (!editingText("#drawer") && token !== ui.drawerToken) {
     drawer.innerHTML = drawerHtml(game);
     ui.drawerToken = token;
@@ -4354,12 +4444,12 @@ function payloadFrom(candidate, extra) {
 }
 
 async function importGames(list) {
-  if (!list.length) { toast("Select a game first."); return; }
+  if (!list.length) { toast(t("Select a game first.")); return; }
   const snap = await mutate("/api/import", { method: "POST", body: { games: list } });
   if (!snap) return;
   const added = snap.added || 0;
   const skipped = snap.skipped || 0;
-  toast(added ? `Added ${added}${skipped ? `, skipped ${skipped}` : ""}` : "Already in the library");
+  toast(added ? (skipped ? t("Added {n}, skipped {skipped}", { n: added, skipped: skipped }) : t("Added {n}", { n: added })) : t("Already in the library"));
   ui.picked.clear();
   if (ui.scanGames.length) {
     ui.scanGames = ui.scanGames.map((game) => ({ ...game, already: game.already || list.some((item) => item.name === game.name && item.platform === game.platform) }));
@@ -4428,20 +4518,34 @@ async function addTracker(kind) {
   } else if (kind === "counters") {
     body = { title: fieldValue("cnt-title"), gameId: fieldValue("cnt-game"), count: 0, step: 1 };
   }
-  if (!body || !body.title) { toast("Give it a name."); return; }
+  if (!body || !body.title) { toast(t("Give it a name.")); return; }
   const snap = await mutate("/api/trackers/" + kind, { method: "POST", body });
   if (!snap) return;
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   ui.builtKey = "";
   render();
-  toast("Saved");
+  toast(t("Saved"));
 }
 
 async function onClick(event) {
   const pop = document.getElementById("changes");
   if (pop && !pop.hidden && !event.target.closest("#changes") && !event.target.closest('[data-act="show-changes"]')) pop.hidden = true;
+  if (ui.langOpen && !event.target.closest("[data-lang-menu]")) {
+    ui.langOpen = "";
+    paintLanguageMenus();
+  }
   const target = event.target.closest("[data-act], [data-view]");
   if (!target) return;
+  if (target.dataset.act === "lang-toggle") {
+    const kind = target.dataset.langKind || "side";
+    ui.langOpen = ui.langOpen === kind ? "" : kind;
+    paintLanguageMenus();
+    return;
+  }
+  if (target.dataset.act === "lang-set") {
+    setAppLanguage(target.dataset.lang);
+    return;
+  }
   if (target.dataset.view) { setView(target.dataset.view); return; }
   const act = target.dataset.act;
   const id = target.dataset.id;
@@ -4453,7 +4557,7 @@ async function onClick(event) {
   if (act === "theme") {
     const def = THEMES.find((theme) => theme.id === target.dataset.theme);
     if (!def || !themeOpen(def)) {
-      toast(def && def.need ? def.need : "That theme is still locked");
+      toast(def && def.need ? t(def.need) : t("That theme is still locked"));
       return;
     }
     if (ui.theme === def.id) return;
@@ -4523,7 +4627,7 @@ async function onClick(event) {
     const password = (document.getElementById("online-password") || {}).value || "";
     const name = (document.getElementById("online-name") || {}).value || "";
     if (!email.trim() || !password) {
-      toast("Email and password are required");
+      toast(t("Email and password are required"));
       return;
     }
     ui.onlineBusy = true;
@@ -4531,16 +4635,16 @@ async function onClick(event) {
     render(true);
     try {
       if (act === "online-signup") {
-        if (!name.trim()) throw new Error("Display name is required");
+        if (!name.trim()) throw new Error(t("Display name is required"));
         await onlineSignUp(name.trim(), email.trim(), password);
-        toast("Account created");
+        toast(t("Account created"));
       } else {
         await onlineSignIn(email.trim(), password);
-        toast("Signed in");
+        toast(t("Signed in"));
       }
       ui.onlineTab = "account";
     } catch (error) {
-      ui.onlineError = error.message || "Sign-in failed";
+      ui.onlineError = error.message || t("Sign-in failed");
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
@@ -4550,7 +4654,7 @@ async function onClick(event) {
   }
   if (act === "online-signout") {
     await onlineSignOut();
-    toast("Signed out");
+    toast(t("Signed out"));
     return;
   }
   if (act === "online-export") {
@@ -4563,32 +4667,32 @@ async function onClick(event) {
       link.download = "playlog-online-data.json";
       link.click();
       URL.revokeObjectURL(url);
-      toast("Online data downloaded");
+      toast(t("Online data downloaded"));
     } catch (error) {
-      toast(error.message || "Could not download Online data");
+      toast(error.message || t("Could not download Online data"));
     }
     return;
   }
   if (act === "online-delete-account") {
-    const ok = await askConfirm("This deletes the Online account, profile, friends, synced library, and playtime on Playlog Online. Local library files on this PC stay until you clear them.", {
-      title: "Delete account",
-      confirmLabel: "Delete account"
+    const ok = await askConfirm(t("This deletes the Online account, profile, friends, synced library, and playtime on Playlog Online. Local library files on this PC stay until you clear them."), {
+      title: t("Delete account"),
+      confirmLabel: t("Delete account")
     });
     if (!ok) return;
     try {
       await onlineApi("/api/me/account", { method: "DELETE" });
       clearOnlineSession();
       render(true);
-      toast("Account deleted");
+      toast(t("Account deleted"));
     } catch (error) {
-      toast(error.message || "Could not delete account");
+      toast(error.message || t("Could not delete account"));
     }
     return;
   }
   if (act === "online-refresh") {
     const had = !!ui.online.user;
     await refreshOnline(true, { soft: had, tab: ui.onlineTab });
-    toast(ui.onlineError || "Online refreshed");
+    toast(ui.onlineError || t("Online refreshed"));
     return;
   }
   if (act === "online-save-profile") {
@@ -4610,10 +4714,10 @@ async function onClick(event) {
       const data = await onlineApi("/api/me/profile", { method: "PATCH", body });
       ui.online.profile = data.profile || ui.online.profile;
       ui.online.accountEdited = false;
-      toast("Profile saved");
+      toast(t("Profile saved"));
       await refreshOnline(true);
     } catch (error) {
-      ui.onlineError = error.message || "Could not save profile";
+      ui.onlineError = error.message || t("Could not save profile");
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
@@ -4638,9 +4742,9 @@ async function onClick(event) {
           body: { dataUrl }
         });
         ui.online.profile = data.profile || ui.online.profile;
-        toast("Photo updated");
+        toast(t("Photo updated"));
       } catch (error) {
-        ui.onlineError = error.message || "Could not update photo";
+        ui.onlineError = error.message || t("Could not update photo");
         toast(ui.onlineError);
       } finally {
         ui.onlineBusy = false;
@@ -4657,9 +4761,9 @@ async function onClick(event) {
     try {
       const data = await onlineApi("/api/me/avatar", { method: "DELETE" });
       ui.online.profile = data.profile || Object.assign({}, ui.online.profile, { avatarUrl: null });
-      toast("Using default avatar");
+      toast(t("Using default avatar"));
     } catch (error) {
-      ui.onlineError = error.message || "Could not reset photo";
+      ui.onlineError = error.message || t("Could not reset photo");
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
@@ -4689,7 +4793,7 @@ async function onClick(event) {
         if (!Object.keys(ui.privacyHold).length) ui.privacyHold = null;
       }
       paintPrivacySwitches();
-      toast(error.message || "Could not update privacy");
+      toast(error.message || t("Could not update privacy"));
     });
     return;
   }
@@ -4703,9 +4807,9 @@ async function onClick(event) {
     onlineApi("/api/me/preferences", { method: "PATCH", body: { extra: { autoSignIn: next } }, quiet: true }).then((data) => {
       if (data && data.preferences) ui.online.preferences = data.preferences;
     }).catch((error) => {
-      toast((error && error.message) || "Could not save auto sign-in");
+      toast((error && error.message) || t("Could not save auto sign-in"));
     });
-    toast(next ? "Auto sign-in on" : "Auto sign-in off");
+    toast(next ? t("Auto sign-in on") : t("Auto sign-in off"));
     return;
   }
   if (act === "online-sync-enabled") {
@@ -4731,7 +4835,7 @@ async function onClick(event) {
     }).catch((error) => {
       ui.online.preferences = Object.assign({}, ui.online.preferences || {}, { syncEnabled: prevOn });
       paintOnlineIfVisible(true);
-      toast(error.message || "Could not update autosync");
+      toast(error.message || t("Could not update autosync"));
     });
     return;
   }
@@ -4741,9 +4845,9 @@ async function onClick(event) {
     render(true);
     try {
       const data = await syncPlaytimeOnline();
-      toast("Synced playtime for " + (data && data.upserted != null ? data.upserted : playtimePayload().length) + " games");
+      toast(t("Synced playtime for {n} games", { n: data && data.upserted != null ? data.upserted : playtimePayload().length }));
     } catch (error) {
-      ui.onlineError = error.message || "Sync failed";
+      ui.onlineError = error.message || t("Sync failed");
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
@@ -4758,12 +4862,12 @@ async function onClick(event) {
     try {
       const data = await pushLibraryOnline(false);
       const count = data && data.sync && data.sync.gameCount != null ? data.sync.gameCount : "?";
-      toast("Pushed library (" + count + " games, rev " + (data && data.sync ? data.sync.libraryRevision : "?") + ")");
+      toast(t("Pushed library ({n} games, rev {rev})", { n: count, rev: data && data.sync ? data.sync.libraryRevision : "?" }));
     } catch (error) {
       if (error && error.conflict) {
         await promptLibraryConflict(error);
       } else {
-        ui.onlineError = error.message || "Library push failed";
+        ui.onlineError = error.message || t("Library push failed");
         toast(ui.onlineError);
       }
     } finally {
@@ -4784,16 +4888,16 @@ async function onClick(event) {
       const merged = restore && restore.merged != null ? restore.merged : 0;
       const deduped = restore && restore.deduped != null ? restore.deduped : 0;
       const remaining = restore && restore.duplicatesRemaining != null ? restore.duplicatesRemaining : 0;
-      let msg = "Pulled library (+" + added + " / updated " + updated;
-      if (merged) msg += " / merged " + merged;
-      if (deduped) msg += " / removed " + deduped + " dupes";
+      let msg = t("Pulled library (+{added} / updated {updated}", { added: added, updated: updated });
+      if (merged) msg += t(" / merged {n}", { n: merged });
+      if (deduped) msg += t(" / removed {n} dupes", { n: deduped });
       msg += ")";
       toast(msg);
       if (remaining > 0) {
-        toast("Still " + remaining + " duplicate(s) — use Fix duplicates");
+        toast(t("Still {n} duplicate(s) — use Fix duplicates", { n: remaining }));
       }
     } catch (error) {
-      ui.onlineError = error.message || "Library pull failed";
+      ui.onlineError = error.message || t("Library pull failed");
       toast(ui.onlineError);
     } finally {
       ui.onlineBusy = false;
@@ -4812,17 +4916,17 @@ async function onClick(event) {
       const removed = snap.removed != null ? snap.removed : 0;
       const remaining = snap.remaining != null ? snap.remaining : 0;
       if (removed > 0) {
-        toast("Merged " + removed + " duplicate game" + (removed === 1 ? "" : "s"));
+        toast(t(removed === 1 ? "Merged {n} duplicate game" : "Merged {n} duplicate games", { n: removed }));
       } else if (remaining > 0) {
-        toast("Still " + remaining + " possible duplicate(s) — check names manually");
+        toast(t("Still {n} possible duplicate(s) — check names manually", { n: remaining }));
       } else {
-        toast("No duplicates found");
+        toast(t("No duplicates found"));
       }
       if (removed > 0 && remaining > 0) {
-        toast(remaining + " possible duplicate(s) still need a manual check");
+        toast(t("{n} possible duplicate(s) still need a manual check", { n: remaining }));
       }
     } catch (error) {
-      toast((error && error.message) || "Could not fix duplicates");
+      toast((error && error.message) || t("Could not fix duplicates"));
     } finally {
       ui.libraryBusy = false;
       ui.onlineBusy = false;
@@ -4832,13 +4936,13 @@ async function onClick(event) {
   }
   if (act === "clear-library") {
     const ok = await askConfirm(
-      "Clear your entire local library? This removes every game and play session on this PC. It cannot be undone here. Your Online cloud copy is not deleted unless you push afterward.",
-      { title: "Clear library", confirmLabel: "Clear library" }
+      t("Clear your entire local library? This removes every game and play session on this PC. It cannot be undone here. Your Online cloud copy is not deleted unless you push afterward."),
+      { title: t("Clear library"), confirmLabel: t("Clear library") }
     );
     if (!ok) return;
-    const sure = await askConfirm("This permanently empties the local library.", {
-      title: "Are you sure?",
-      confirmLabel: "Empty library"
+    const sure = await askConfirm(t("This permanently empties the local library."), {
+      title: t("Are you sure?"),
+      confirmLabel: t("Empty the library")
     });
     if (!sure) return;
     ui.onlineBusy = true;
@@ -4850,7 +4954,7 @@ async function onClick(event) {
       ui.confirmId = "";
       ui.drawerToken = "";
       const cleared = snap.clearedGames != null ? snap.clearedGames : 0;
-      toast("Cleared " + cleared + " game" + (cleared === 1 ? "" : "s") + " from this PC");
+      toast(t(cleared === 1 ? "Cleared {n} game from this PC" : "Cleared {n} games from this PC", { n: cleared }));
       syncDrawer(true);
     } finally {
       ui.onlineBusy = false;
@@ -4862,7 +4966,7 @@ async function onClick(event) {
     const typed = ((document.getElementById("online-friend-user") || {}).value || "").trim();
     const username = (target.dataset.username || typed || "").trim().toLowerCase();
     if (!username) {
-      toast("Search for a name");
+      toast(t("Search for a name"));
       return;
     }
     // Optimistic outgoing pending row when we already know the person from search/suggestions/lookup.
@@ -4891,7 +4995,7 @@ async function onClick(event) {
       cacheOnlineState();
       paintOnlineIfVisible(true);
     }
-    toast("Friend request sent");
+    toast(t("Friend request sent"));
     onlineApi("/api/friends/request", { method: "POST", body: { username } }).then(() => {
       refreshOnline(true, { soft: true, background: true, tab: "friends" });
     }).catch((error) => {
@@ -4902,7 +5006,7 @@ async function onClick(event) {
         ui.online.friendSearchResults = prevSearchResults;
         paintOnlineIfVisible(true);
       }
-      toast(error.message || "Could not send request");
+      toast(error.message || t("Could not send request"));
     });
     return;
   }
@@ -4921,7 +5025,7 @@ async function onClick(event) {
       cacheOnlineState();
       paintOnlineIfVisible(true);
     }
-    toast("Friend added");
+    toast(t("Friend added"));
     onlineApi("/api/friends/" + encodeURIComponent(id) + "/accept", { method: "POST", body: {} }).then(() => {
       refreshOnline(true, { soft: true, background: true, tab: "friends" });
     }).catch((error) => {
@@ -4930,7 +5034,7 @@ async function onClick(event) {
         ui.online.pending = arr(ui.online.pending).concat([pending]);
         paintOnlineIfVisible(true);
       }
-      toast(error.message || "Could not accept");
+      toast(error.message || t("Could not accept"));
     });
     return;
   }
@@ -4943,14 +5047,14 @@ async function onClick(event) {
       cacheOnlineState();
       paintOnlineIfVisible(true);
     }
-    toast("Updated");
+    toast(t("Updated"));
     onlineApi("/api/friends/" + encodeURIComponent(id) + "/remove", { method: "POST", body: {} }).then(() => {
       refreshOnline(true, { soft: true, background: true, tab: "friends" });
     }).catch((error) => {
       if (pending) ui.online.pending = arr(ui.online.pending).concat([pending]);
       if (friend) ui.online.friends = arr(ui.online.friends).concat([friend]);
       paintOnlineIfVisible(true);
-      toast(error.message || "Could not update friendship");
+      toast(error.message || t("Could not update friendship"));
     });
     return;
   }
@@ -4958,7 +5062,7 @@ async function onClick(event) {
     const typed = ((document.getElementById("online-lookup") || {}).value || "").trim();
     const username = (target.dataset.username || typed || "").trim().toLowerCase();
     if (!username) {
-      toast("Enter a username");
+      toast(t("Enter a username"));
       return;
     }
     try {
@@ -4967,7 +5071,7 @@ async function onClick(event) {
       saveUi();
       render(true);
     } catch (error) {
-      toast(error.message || "User not found");
+      toast(error.message || t("User not found"));
     }
     return;
   }
@@ -5028,7 +5132,7 @@ async function onClick(event) {
     const snap = await mutate("/api/games/" + id + "/cover-remote", { method: "POST", body: { url: target.dataset.url, appId: target.dataset.app || "" }, timeoutMs: 20000 });
     if (snap) {
       ui.coverHits = null;
-      toast("Cover saved");
+      toast(t("Cover saved"));
     }
     return;
   }
@@ -5036,12 +5140,12 @@ async function onClick(event) {
     if (ui.missingGamesBusy) return;
     ui.missingGamesBusy = true;
     render(true);
-    toast("Looking for installed games…");
+    toast(t("Looking for installed games…"));
     try {
       const snap = await mutate("/api/games/missing", { method: "POST", body: {}, timeoutMs: 120000 });
       if (snap) {
         const added = snap.added || 0;
-        toast(added ? ("Added " + added + " missing game" + (added === 1 ? "" : "s")) : "No missing installed games");
+        toast(added ? t(added === 1 ? "Added {n} missing game" : "Added {n} missing games", { n: added }) : t("No missing installed games"));
       }
     } finally {
       ui.missingGamesBusy = false;
@@ -5053,13 +5157,13 @@ async function onClick(event) {
     if (ui.coverSearchBusy) return;
     ui.coverSearchBusy = true;
     render(true);
-    toast("Looking up covers…");
+    toast(t("Looking up covers…"));
     try {
       const snap = await mutate("/api/covers/fill", { method: "POST", body: {}, timeoutMs: 25000 });
       if (snap) {
-        if (snap.filled) toast(snap.filled + " covers saved");
-        else if (snap.unresolved) toast("Some covers are still missing. Open a game and search for a new one.");
-        else toast("No missing covers left to fill");
+        if (snap.filled) toast(t("{n} covers saved", { n: snap.filled }));
+        else if (snap.unresolved) toast(t("Some covers are still missing. Open a game and search for a new one."));
+        else toast(t("No missing covers left to fill"));
       }
     } finally {
       ui.coverSearchBusy = false;
@@ -5083,23 +5187,23 @@ async function onClick(event) {
         return;
       }
       if (ui.discordHold === enabled) ui.discordHold = null;
-      toast(enabled ? "Discord presence on" : "Discord presence off");
+      toast(enabled ? t("Discord presence on") : t("Discord presence off"));
     });
     return;
   }
   if (act === "refresh-page") {
-    toast("Refreshing page");
+    toast(t("Refreshing page"));
     showBusy();
     location.reload();
     return;
   }
   if (act === "restart-client") {
-    const restart = await askConfirm("The app will close briefly and reopen. Open games keep tracking after restart.", {
-      title: "Restart Playlog?",
-      confirmLabel: "Restart"
+    const restart = await askConfirm(t("The app will close briefly and reopen. Open games keep tracking after restart."), {
+      title: t("Restart Playlog?"),
+      confirmLabel: t("Restart")
     });
     if (!restart) return;
-    toast("Restarting Playlog");
+    toast(t("Restarting Playlog"));
     showBusy();
     try { await api("/api/restart", { method: "POST", body: {} }); }
     catch (error) { toast(error.message); hideBusy(); }
@@ -5155,7 +5259,7 @@ async function onClick(event) {
     const button = target;
     button.disabled = true;
     button.classList.add("is-checking");
-    toast("Checking for updates");
+    toast(t("Checking for updates"));
     try { await checkUpdate(true); }
     finally {
       button.disabled = false;
@@ -5173,18 +5277,18 @@ async function onClick(event) {
   if (act === "update-now") {
     const button = target;
     button.disabled = true;
-    button.textContent = "Updating…";
+    button.textContent = t("Updating…");
     await new Promise((resolve) => setTimeout(resolve, 30));
     try {
       showBusy();
       await api("/api/update", { method: "POST" });
-      document.getElementById("update-title").textContent = "Playlog is updating";
-      document.getElementById("update-from").textContent = "It will close and open again. Your games stay on this PC.";
+      document.getElementById("update-title").textContent = t("Playlog is updating");
+      document.getElementById("update-from").textContent = t("It will close and open again. Your games stay on this PC.");
       document.getElementById("update-notes").innerHTML = "";
     } catch (error) {
       hideBusy();
       button.disabled = false;
-      button.textContent = "Update";
+      button.textContent = t("Update");
       toast(error.message);
     }
     return;
@@ -5222,13 +5326,13 @@ async function onClick(event) {
     return;
   }
   if (act === "launch") {
-    try { await api("/api/launch/" + id, { method: "POST" }); toast("Launching…"); }
+    try { await api("/api/launch/" + id, { method: "POST" }); toast(t("Launching…")); }
     catch (error) { toast(error.message); }
     return;
   }
   if (act === "quick-time") {
     await mutate("/api/games/" + id + "/sessions", { method: "POST", body: { minutes: Number(target.dataset.min) } });
-    toast("Time logged");
+    toast(t("Time logged"));
     return;
   }
   if (act === "save-time") {
@@ -5236,7 +5340,7 @@ async function onClick(event) {
     const minutes = Number(document.getElementById("time-m").value || 0) + Math.round(hours * 60);
     const date = document.getElementById("time-date").value;
     const snap = await mutate("/api/games/" + id + "/sessions", { method: "POST", body: { minutes, date } });
-    if (snap) toast("Time logged");
+    if (snap) toast(t("Time logged"));
     return;
   }
   if (act === "delete-session") { await mutate("/api/sessions/" + id, { method: "DELETE" }); return; }
@@ -5258,10 +5362,10 @@ async function onClick(event) {
     }
     const snap = await mutate("/api/games/" + encodeURIComponent(id), { method: "DELETE" });
     if (snap) {
-      toast("Removed");
+      toast(t("Removed"));
       return;
     }
-    toast("Could not remove — try again");
+    toast(t("Could not remove — try again"));
     try {
       const latest = await api("/api/snapshot");
       apply(latest, true);
@@ -5281,7 +5385,7 @@ async function onClick(event) {
   if (act === "cover") { await mutate("/api/games/" + id + "/cover", { method: "POST", body: {} }); return; }
   if (act === "scan") {
     const button = document.getElementById("scan-btn");
-    if (button) { button.disabled = true; button.textContent = "Scanning…"; }
+    if (button) { button.disabled = true; button.textContent = t("Scanning…"); }
     ui.scanning = true;
     try {
       const data = await api("/api/scan", { method: "POST" });
@@ -5289,12 +5393,12 @@ async function onClick(event) {
       ui.scanCounts = data.counts || null;
       ui.picked = new Set(ui.scanGames.filter((game) => !game.already).map(keyOf));
       mountScan();
-      toast(`Found ${ui.scanGames.length} games`);
+      toast(t("Found {n} games", { n: ui.scanGames.length }));
     } catch (error) {
       toast(error.message);
     } finally {
       ui.scanning = false;
-      if (button) { button.disabled = false; button.textContent = "Scan installed games"; }
+      if (button) { button.disabled = false; button.textContent = t("Scan installed games"); }
     }
     return;
   }
@@ -5307,7 +5411,7 @@ async function onClick(event) {
   if (act === "import") {
     const chosen = ui.scanGames.filter((game) => ui.picked.has(keyOf(game)) && !game.already).map((game) => payloadFrom(game));
     const button = document.getElementById("import-btn");
-    if (button) { button.disabled = true; button.textContent = "Adding…"; }
+    if (button) { button.disabled = true; button.textContent = t("Adding…"); }
     await importGames(chosen);
     return;
   }
@@ -5352,7 +5456,7 @@ async function identifyManual(path) {
     if (app && !app.value && match.appId) app.value = match.appId;
     if (platform && match.platform) platform.value = match.platform;
     ui.manualMatch = match;
-    if (box) box.innerHTML = `<p class="muted">Looks like ${esc(match.name)}${match.appId ? " · App " + esc(match.appId) : ""}.</p>`;
+    if (box) box.innerHTML = `<p class="muted">${esc(match.appId ? t("Looks like {name} · App {id}.", { name: match.name, id: match.appId }) : t("Looks like {name}.", { name: match.name }))}</p>`;
   } catch (error) {
     toast(error.message);
   }
@@ -5360,7 +5464,7 @@ async function identifyManual(path) {
 
 async function addManual() {
   const name = document.getElementById("m-name").value.trim();
-  if (!name) { toast("Give the game a name."); return; }
+  if (!name) { toast(t("Give the game a name.")); return; }
   const hours = Number(document.getElementById("m-hours").value || 0);
   const tags = document.getElementById("m-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean);
   const game = {
@@ -5380,7 +5484,7 @@ async function addManual() {
   };
   const snap = await mutate("/api/import", { method: "POST", body: { games: [game] } });
   if (!snap) return;
-  toast("Added " + name);
+  toast(t("Added {name}", { name: name }));
   document.getElementById("m-name").value = "";
   document.getElementById("m-app").value = "";
   document.getElementById("m-exe").value = "";
@@ -5423,7 +5527,7 @@ document.body.addEventListener("change", (event) => {
   if (target.dataset.act === "toggle-cand") {
     if (target.checked) ui.picked.add(target.dataset.key); else ui.picked.delete(target.dataset.key);
     const button = document.getElementById("import-btn");
-    if (button) button.textContent = `Add selected (${ui.picked.size})`;
+    if (button) button.textContent = `${esc(t("Add selected ({n})", { n: ui.picked.size }))}`;
   }
   if (target.dataset.field && target.dataset.field !== "name" && target.dataset.field !== "notes") commitField(target);
 });
@@ -5463,7 +5567,7 @@ document.getElementById("restore-file").addEventListener("change", async (event)
   try {
     const data = JSON.parse(await file.text());
     const snap = await mutate("/api/restore", { method: "POST", body: data });
-    if (snap) toast(`Restored ${snap.added || 0} games`);
+    if (snap) toast(t("Restored {n} games", { n: snap.added || 0 }));
   } catch (error) {
     toast(error.message);
   }
@@ -5525,18 +5629,18 @@ function paintUpdateBadge(available) {
   badge.setAttribute("aria-hidden", on ? "false" : "true");
   if (button) {
     button.classList.toggle("has-update", on);
-    button.title = on ? "Update available" : "Check for updates";
-    button.setAttribute("aria-label", on ? "Update available" : "Check for updates");
+    button.title = on ? t("Update available") : t("Check for updates");
+    button.setAttribute("aria-label", on ? t("Update available") : t("Check for updates"));
   }
 }
 function showUpdatePrompt(info) {
   const layer = document.getElementById("update");
   if (!layer || !info) return;
-  document.getElementById("update-title").textContent = "Playlog " + info.latest + " is ready";
-  document.getElementById("update-from").textContent = "You have " + (info.current || "an older version");
+  document.getElementById("update-title").textContent = t("Playlog {version} is ready", { version: info.latest });
+  document.getElementById("update-from").textContent = t("You have {version}", { version: info.current || t("an older version") });
   const raw = info.notes;
   const notes = (Array.isArray(raw) ? raw : (raw ? String(raw).split(/\r?\n/) : [])).map((line) => String(line).trim()).filter(Boolean);
-  document.getElementById("update-notes").innerHTML = (notes.length ? notes : ["Updates and fixes."]).map((line) => `<li>${esc(line)}</li>`).join("");
+  document.getElementById("update-notes").innerHTML = (notes.length ? notes : [t("Updates and fixes.")]).map((line) => `<li>${esc(line)}</li>`).join("");
   layer.hidden = false;
 }
 function bootSplashActive() {
@@ -5611,7 +5715,7 @@ async function checkUpdate(force, opts) {
       if (coerceUpdateAvailable(info)) applyUpdateInfo(info, false, true);
       if (quiet) return;
       if (force) {
-        toast("Still checking for updates — try again in a moment");
+        toast(t("Still checking for updates — try again in a moment"));
         return;
       }
       // Boot probe timed out mid-flight: do not freeze as "checked / up to date".
@@ -5619,17 +5723,17 @@ async function checkUpdate(force, opts) {
     }
     const okFlag = info && (info.ok === true || info.ok === 1 || String(info.ok).toLowerCase() === "true");
     if (info && info.ok != null && !okFlag && !coerceUpdateAvailable(info)) {
-      if (force) toast(info.error || "Could not reach GitHub releases");
+      if (force) toast(info.error || t("Could not reach GitHub releases"));
       return;
     }
     const available = applyUpdateInfo(info, force, quiet);
     ui.updateChecked = true;
     ui.pendingUpdate = info;
     if (!available && force) {
-      toast("Playlog " + (info && info.current ? info.current : "") + " is up to date");
+      toast(t("Playlog {version} is up to date", { version: info && info.current ? info.current : "" }));
     }
   } catch (error) {
-    if (force) toast(error.message || "Could not check for updates");
+    if (force) toast(error.message || t("Could not check for updates"));
   } finally {
     ui.updateChecking = false;
   }
@@ -5668,6 +5772,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 loadUi();
+applyShellLanguage();
 onlineSessionBoot = restoreOnlineSessionFromDisk();
 ui.updateDismissed = false;
 ui.updateChecked = false;
@@ -5722,10 +5827,10 @@ async function respondToFriendRequest(item, accept) {
       method: "POST",
       body: {}
     });
-    toast(accept ? "Friend added" : "Friend request declined");
+    toast(accept ? t("Friend added") : t("Friend request declined"));
     refreshOnline(true, { soft: true, background: true, tab: "friends" });
   } catch (error) {
-    toast((error && error.message) || "Could not update friendship");
+    toast((error && error.message) || t("Could not update friendship"));
     refreshOnline(true, { soft: true, background: true, tab: "friends" });
   }
 }
@@ -5735,15 +5840,15 @@ async function noteIncomingFriendRequests() {
   const next = incomingFriendRequests().find((item) => !seenFriendRequestIds[String(item.id)]);
   if (!next) return;
   friendRequestPromptOpen = true;
-  const who = (next.user && (next.user.displayName || next.user.username)) || "Someone";
+  const who = (next.user && (next.user.displayName || next.user.username)) || t("Someone");
   const handle = next.user && next.user.username ? " (@" + next.user.username + ")" : "";
   try {
     const choice = await askDialog({
-      title: "Friend request",
-      body: who + handle + " sent you a friend request.",
-      confirmLabel: "Accept",
-      altLabel: "Decline",
-      cancelLabel: "Later"
+      title: t("Friend request"),
+      body: t("{who} sent you a friend request.", { who: who + handle }),
+      confirmLabel: t("Accept"),
+      altLabel: t("Decline"),
+      cancelLabel: t("Later")
     });
     if (choice === true) await respondToFriendRequest(next, true);
     else if (choice === "alt") await respondToFriendRequest(next, false);

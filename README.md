@@ -11,14 +11,14 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 
 ## Using the app
 
-The sidebar opens Library, Board, Activity, Online, Add game, and Settings.
+The sidebar opens Library, Board, Activity, Online, Add game, and Settings. A language menu in the sidebar, and again in Settings, sets the app language. Each choice shows its flag. The choice is saved on this PC. With no saved choice, Playlog stays in English. Arabic, Hebrew, Persian, and Urdu lay out right to left.
 
 - **Library** lists your games, hours, and covers. Filters cover status, favorites, and games that are not installed.
 - **Search for missing games** rescans Steam, Epic, GOG, Riot, Xbox, and the other launchers Playlog already knows, then adds installed games that are not in the library yet. The button says **Searching…** while that runs. Games you removed stay out. Owned games that are not installed are left for the normal scan and wishlist path. Every installed title, including tools such as Source SDK Base 2007, is added, scanned, and given playtime the same way as other games.
 - **Search for missing covers** looks up art for games that do not have a cover yet. Lookup uses Steam, Epic, GOG, and the web, including Riot, Xbox, and other launchers that have no store art of their own. A started lookup finishes instead of stopping after the first store. Missing covers are filled in small parallel batches. Games that already have a saved cover are skipped. Timeouts are retried. Titles with no art, including tools, stay blank after a bounded search. The button says **Searching…** while that runs. Open a game to search for a new cover or pick a file.
 - **Add game** can scan this PC, find a title by name or Steam App ID, or add an exe or shortcut yourself.
 - **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions.
-- **Settings** can turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too.
+- **Settings** can change the app language, turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too. The legal pages themselves stay in English.
 - The version row can check for updates, show the latest changes, refresh the page, or restart Playlog.
 
 PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
@@ -42,7 +42,7 @@ Start-Playlog.ps1  →  src/*.ps1 tracker
 Loopback HTTP  127.0.0.1:48123
         │  serves web/ + /api/*
         ▼
-Static UI (web/index.html, app.js, styles.css)
+Static UI (web/index.html, app.js, i18n.js, styles.css)
 ```
 
 | Piece | Role |
@@ -52,7 +52,7 @@ Static UI (web/index.html, app.js, styles.css)
 | **Loopback server** | `src/Server.ps1` listens only on `127.0.0.1:48123` (TcpListener). Serves the static UI and JSON APIs for library, snapshots, updates, Discord config, etc. Nothing binds to the LAN. Required for Windows process/library tracking — Online (`playlog-online.vercel.app`) does not replace it. Quiet `/api/snapshot` polls use ETag/304. |
 | **Store & scan** | `src/Store.ps1` persists JSON under `data/`. `src/Scan.ps1` discovers Steam, Epic, GOG, Riot, Xbox, Minecraft, FiveM, and related titles; Epic hours come from the launcher playtime API when signed in. Covers try Steam, then Epic/GOG, then web thumbnails (`src/Covers.ps1`). A started lookup finishes the later sources instead of stopping on a short budget. Missing covers are filled a few at a time. Games that already have a cached cover are left alone. A timeout is retried; a finished search with no art is skipped until you search again. |
 | **Tracker** | `src/Tracker.ps1` watches matching game processes and credits time while they are alive — including when unfocused/tabbed out. Sessions under ~20 seconds are dropped. Launcher totals seed the baseline; local auto sessions accumulate on top. Mid-session attach seeds the live clock from the Windows process start time. |
-| **UI** | Static files in `web/`, painted by the host. Library, Activity, Board, Online, Settings. |
+| **UI** | Static files in `web/`, painted by the host. Library, Activity, Board, Online, Settings. `web/i18n.js` holds the language packs. |
 
 ## Playtime tracking
 

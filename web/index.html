@@ -17,13 +17,13 @@
   <span class="blob blob-b"></span>
   <span class="blob blob-c"></span>
 </div>
-<div id="boot" class="boot" role="status" aria-live="polite" aria-label="Loading Playlog">
+<div id="boot" class="boot" role="status" aria-live="polite" aria-label="Loading Playlog" data-i18n-aria="Loading Playlog">
   <div class="boot-flow" aria-hidden="true"></div>
   <div class="boot-glass">
     <div class="boot-lockup">
       <span class="boot-mark"><img src="/favicon.svg" alt="" /></span>
       <strong>Playlog</strong>
-      <em>Local game library</em>
+      <em data-i18n="Local game library">Local game library</em>
       <div class="boot-dots" aria-hidden="true">
         <span></span>
         <span></span>
@@ -38,18 +38,19 @@
       <span class="mark"><img src="/favicon.svg" alt="" /></span>
       <div>
         <strong>Playlog</strong>
-        <em>Local library</em>
+        <em data-i18n="Local library">Local library</em>
       </div>
     </div>
     <div class="nav-body">
     <nav class="nav-links" aria-label="Primary">
-      <button type="button" data-view="library" class="active">Library</button>
-      <button type="button" data-view="board">Board</button>
-      <button type="button" data-view="activity">Activity</button>
-      <button type="button" data-view="online">Online</button>
-      <button type="button" data-view="add">Add game</button>
-      <button type="button" data-view="settings">Settings</button>
+      <button type="button" data-view="library" class="active" data-i18n="Library">Library</button>
+      <button type="button" data-view="board" data-i18n="Board">Board</button>
+      <button type="button" data-view="activity" data-i18n="Activity">Activity</button>
+      <button type="button" data-view="online" data-i18n="Online">Online</button>
+      <button type="button" data-view="add" data-i18n="Add game">Add game</button>
+      <button type="button" data-view="settings" data-i18n="Settings">Settings</button>
     </nav>
+    <div id="lang-side" class="lang-side"></div>
     <div class="nav-stats" id="nav-stats"></div>
     <div class="themes" id="themes" aria-label="Theme">
       <button type="button" data-act="theme" data-theme="ink" title="Flow"></button>
@@ -75,26 +76,26 @@
     </div>
     </div>
     <div class="nav-foot">
-      <p><span class="pulse" aria-hidden="true"></span> Tracking while Playlog is running</p>
-      <button type="button" id="discord-switch" class="switch" data-act="discord-toggle" aria-pressed="false"><span>Discord presence</span></button>
+      <p><span class="pulse" aria-hidden="true"></span> <span data-i18n="Tracking while Playlog is running">Tracking while Playlog is running</span></p>
+      <button type="button" id="discord-switch" class="switch" data-act="discord-toggle" aria-pressed="false"><span data-i18n="Discord presence">Discord presence</span></button>
       <p id="discord-line" class="discord-line" hidden></p>
-      <button type="button" id="btn-data" class="texty">Open data folder</button>
-      <button type="button" id="btn-export" class="texty">Export backup</button>
-      <button type="button" id="btn-restore" class="texty">Restore backup</button>
+      <button type="button" id="btn-data" class="texty" data-i18n="Open data folder">Open data folder</button>
+      <button type="button" id="btn-export" class="texty" data-i18n="Export backup">Export backup</button>
+      <button type="button" id="btn-restore" class="texty" data-i18n="Restore backup">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.49</span>
-        <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates">
+        <span id="app-version" class="app-version">1.4.50</span>
+        <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates" data-i18n-aria="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
         </button>
-        <button type="button" class="update-check" data-act="show-changes" title="Latest changes" aria-label="Latest changes">
+        <button type="button" class="update-check" data-act="show-changes" title="Latest changes" aria-label="Latest changes" data-i18n-aria="Latest changes">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.2h5.2L12 4.8v9H4.2z"/><path d="M9.2 2.4V5h2.6"/><path d="M6 7.4h4.2M6 9.4h4.2M6 11.4h2.6"/></svg>
         </button>
-        <button type="button" class="update-check" data-act="refresh-page" title="Refresh page" aria-label="Refresh page">
+        <button type="button" class="update-check" data-act="refresh-page" title="Refresh page" aria-label="Refresh page" data-i18n-aria="Refresh page">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 8a5.6 5.6 0 0 1 9.6-3.9"/><path d="M12.6 2.1v3.2H9.4"/><path d="M13.6 8a5.6 5.6 0 0 1-9.6 3.9"/><path d="M3.4 13.9v-3.2H6.6"/></svg>
         </button>
-        <button type="button" class="update-check" data-act="restart-client" title="Restart app" aria-label="Restart app">
+        <button type="button" class="update-check" data-act="restart-client" title="Restart app" aria-label="Restart app" data-i18n-aria="Restart app">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5"/><path d="M13.5 2.2v3.1H10.4"/></svg>
         </button>
       </div>
@@ -108,12 +109,12 @@
         <h1 id="title">Your games</h1>
       </div>
       <label class="search" id="search-wrap">
-        <span class="sr">Search</span>
-        <input id="q" type="search" placeholder="Search games  (/)" autocomplete="off" />
+        <span class="sr" data-i18n="Search">Search</span>
+        <input id="q" type="search" placeholder="Search games  (/)" data-i18n-placeholder="Search games  (/)" autocomplete="off" />
       </label>
     </header>
     <div id="view" class="view">
-      <p class="muted">Loading library…</p>
+      <p class="muted" data-i18n="Loading library…">Loading library…</p>
     </div>
   </section>
 </div>
@@ -122,13 +123,13 @@
 <div id="nowbar" class="nowbar" hidden></div>
 <div id="update" class="update-layer" hidden>
   <div class="update-card" role="dialog" aria-labelledby="update-title">
-    <p class="kicker">Update</p>
-    <h2 id="update-title">A Playlog update is ready</h2>
+    <p class="kicker" data-i18n="Update">Update</p>
+    <h2 id="update-title" data-i18n="A Playlog update is ready">A Playlog update is ready</h2>
     <p class="muted" id="update-from"></p>
     <ul id="update-notes"></ul>
     <div class="actions">
-      <button type="button" class="primary" data-act="update-now">Update</button>
-      <button type="button" class="ghost" data-act="update-later">Later</button>
+      <button type="button" class="primary" data-act="update-now" data-i18n="Update">Update</button>
+      <button type="button" class="ghost" data-act="update-later" data-i18n="Later">Later</button>
     </div>
   </div>
 </div>
@@ -145,17 +146,18 @@
   </div>
 </div>
 <div id="changes" class="changes-pop" hidden>
-  <p class="kicker">Latest changes</p>
-  <h2 id="changes-version">1.4.49</h2>
+  <p class="kicker" data-i18n="Latest changes">Latest changes</p>
+  <h2 id="changes-version">1.4.50</h2>
   <ul id="changes-notes">
-    <li>Steam games show the signed-in Steam hours</li>
-    <li>Steam playtime is read from the most recent account on this PC</li>
-    <li>Playlog sessions stay stored on the game page</li>
+    <li>Choose the app language from the sidebar or Settings</li>
+    <li>Each language in the menu shows its flag</li>
+    <li>Arabic, Hebrew, Persian, and Urdu lay out right to left</li>
   </ul>
-  <button type="button" class="ghost" data-act="close-changes">Close</button>
+  <button type="button" class="ghost" data-act="close-changes" data-i18n="Close">Close</button>
 </div>
 <div id="toast" role="status"></div>
 <div id="busy-bar" role="progressbar" aria-label="Loading" aria-hidden="true"></div>
+<script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

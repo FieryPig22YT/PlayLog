@@ -478,7 +478,7 @@ function Invoke-Route {
         Send-LegalPage $Stream $path
         return
     }
-    if ($path -eq '/app.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png' -or $path -eq '/avatar-default.svg') {
+    if ($path -eq '/app.js' -or $path -eq '/i18n.js' -or $path -eq '/styles.css' -or $path -eq '/favicon.svg' -or $path -eq '/logo.svg' -or $path -eq '/icon.png' -or $path -eq '/logo.png' -or $path -eq '/avatar-default.svg') {
         $file = Join-Path (Join-Path $script:Root 'web') ($path.TrimStart('/'))
         Send-File $Stream $file (Get-ContentType $file)
         return
