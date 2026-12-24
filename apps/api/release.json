@@ -1,8 +1,8 @@
 {
-  "version": "1.4.50",
+  "version": "1.4.51",
   "notes": [
-    "Choose the app language from the sidebar or Settings",
-    "Each language in the menu shows its flag",
-    "Arabic, Hebrew, Persian, and Urdu lay out right to left"
+    "Minecraft play is tracked, including Java and the Microsoft Store client",
+    "Roblox play is tracked from the player client",
+    "Minecraft and Roblox launcher windows do not count as play"
   ]
 }
