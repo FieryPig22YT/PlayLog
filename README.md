@@ -50,7 +50,7 @@ Static UI (web/index.html, app.js, i18n.js, styles.css)
 | **Desktop shell** | `Playlog.exe` — C# WinForms host with WebView2 (`src/PlaylogApp/Program.cs`). Ships with WebView2 DLLs at the repo root. Single-instance tray app; second launch focuses the existing window. Optional Windows startup (`--background`) opens quietly in the tray. |
 | **Launch** | `Playlog.exe` is the desktop window. If the UI fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser. |
 | **Loopback server** | `src/Server.ps1` listens only on `127.0.0.1:48123` (TcpListener). Serves the static UI and JSON APIs for library, snapshots, updates, Discord config, etc. Nothing binds to the LAN. Required for Windows process/library tracking — Online (`playlog-online.vercel.app`) does not replace it. Quiet `/api/snapshot` polls use ETag/304. |
-| **Store & scan** | `src/Store.ps1` persists JSON under `data/`. `src/Scan.ps1` discovers Steam, Epic, GOG, Riot, Xbox, Minecraft, FiveM, and related titles; Epic hours come from the launcher playtime API when signed in. Covers try Steam, then Epic/GOG, then web thumbnails (`src/Covers.ps1`). A started lookup finishes the later sources instead of stopping on a short budget. Missing covers are filled a few at a time. Games that already have a cached cover are left alone. A timeout is retried; a finished search with no art is skipped until you search again. |
+| **Store & scan** | `src/Store.ps1` persists JSON under `data/`. `src/Scan.ps1` discovers Steam, Epic, GOG, Riot, Xbox, Minecraft, Roblox, FiveM, and related titles; Epic hours come from the launcher playtime API when signed in. Covers try Steam, then Epic/GOG, then web thumbnails (`src/Covers.ps1`). A started lookup finishes the later sources instead of stopping on a short budget. Missing covers are filled a few at a time. Games that already have a cached cover are left alone. A timeout is retried; a finished search with no art is skipped until you search again. |
 | **Tracker** | `src/Tracker.ps1` watches matching game processes and credits time while they are alive — including when unfocused/tabbed out. Sessions under ~20 seconds are dropped. Launcher totals seed the baseline; local auto sessions accumulate on top. Mid-session attach seeds the live clock from the Windows process start time. |
 | **UI** | Static files in `web/`, painted by the host. Library, Activity, Board, Online, Settings. `web/i18n.js` holds the language packs. |
 
@@ -59,7 +59,7 @@ Static UI (web/index.html, app.js, i18n.js, styles.css)
 While Playlog is running it:
 
 1. Detects installed and owned games from local launcher caches and auto-adds them. Dismissed games stay out. **Search for missing games** runs that installed-game add again on demand.
-2. Matches running processes to library entries.
+2. Matches running processes to library entries. Minecraft Java (`javaw.exe`) counts only when the process is actually Minecraft. Roblox counts the player client. Launcher windows do not count as play.
 3. Keeps an **open auto session** while the process lives (focus is not required).
 4. Shows a 1-second live clock in the UI for the active game.
 5. On stop, ends the session (short ones are discarded) and folds time into the game total.

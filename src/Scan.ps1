@@ -198,6 +198,9 @@ function Find-CatalogByExe {
     }
     if (Test-GenericExe $ExeName) { return $null }
     if (Test-DeniedExe $ExeName) { return $null }
+    if (Get-Command Test-HostedLauncherExe -ErrorAction SilentlyContinue) {
+        if (Test-HostedLauncherExe $ExeName) { return $null }
+    }
     $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($ExeName))
     if ($stem.Length -lt 4) { return $null }
     if ($script:NoiseExes.ContainsKey($ExeName.ToLowerInvariant())) { return $null }
@@ -377,6 +380,7 @@ function Get-ExeScore {
     }
     if ($File.Name -match 'shipping') { $score += 10 }
     if ($File.Name -match 'launcher') { $score -= 8 }
+    if (Test-HostedLauncherExe $File.Name) { $score -= 40 }
     return $score
 }
 
@@ -384,13 +388,17 @@ function Resolve-CandidateExe {
     param($Candidate)
     if ($Candidate.exePath -and (Test-Path -LiteralPath $Candidate.exePath)) {
         $fileName = [System.IO.Path]::GetFileName($Candidate.exePath)
-        if (-not (Test-GenericExe $fileName) -and -not (Test-DeniedExe $fileName)) {
+        if ((Get-HostedGameKind $Candidate) -and (Test-HostedLauncherExe $fileName)) {
+            $Candidate.exePath = ''
+        } elseif (-not (Test-GenericExe $fileName) -and -not (Test-DeniedExe $fileName)) {
             $names = New-Object System.Collections.Generic.List[string]
             foreach ($name in @(Convert-StringArray $Candidate.exeNames)) { if (-not $names.Contains($name)) { $names.Add($name) } }
             if (-not $names.Contains($fileName)) { $names.Insert(0, $fileName) }
             $Candidate.exeNames = $names.ToArray()
+            return $Candidate
+        } else {
+            return $Candidate
         }
-        return $Candidate
     }
     if (-not $Candidate.installDir -or -not (Test-Path -LiteralPath $Candidate.installDir)) { return $Candidate }
     $files = @(Get-ExesUnder $Candidate.installDir 3)
@@ -399,6 +407,7 @@ function Resolve-CandidateExe {
     $names = New-Object System.Collections.Generic.List[string]
     $catalog = Find-CatalogEntry $Candidate.name $Candidate.appId
     foreach ($file in $files) {
+        if ((Get-HostedGameKind $Candidate) -and (Test-HostedLauncherExe $file.Name)) { continue }
         $score = Get-ExeScore $file $Candidate.name
         if ($score -lt 0) { continue }
         if ($catalog) {
@@ -412,7 +421,9 @@ function Resolve-CandidateExe {
         }
     }
     if ($best) { $Candidate.exePath = $best.FullName }
-    $Candidate.exeNames = $names.ToArray()
+    if ($names.Count -gt 0 -or -not (Get-HostedGameKind $Candidate)) {
+        $Candidate.exeNames = $names.ToArray()
+    }
     return $Candidate
 }
 
@@ -1175,6 +1186,9 @@ function Add-XboxFolderGames {
         if (-not (Test-Path -LiteralPath $root)) { continue }
         foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
             if ($dir.Name -match '^(Content|Games)$') { continue }
+            # Minecraft / Roblox installs are claimed by the dedicated scanners so hours stay on one library row.
+            if ($dir.Name -match '(?i)^Minecraft( for Windows| Preview for Windows| Launcher)?$') { continue }
+            if ($dir.Name -match '(?i)^Roblox') { continue }
             Add-IndexGame (New-Candidate -Name $dir.Name -Platform 'xbox' -InstallDir $dir.FullName -Installed $true)
         }
     }
@@ -1277,16 +1291,247 @@ function Add-LauncherAccountGames {
     }
 }
 
-function Add-Minecraft {
-    foreach ($path in @(
-        (Join-Path $env:ProgramFiles 'Minecraft Launcher\MinecraftLauncher.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Minecraft Launcher\MinecraftLauncher.exe')
+function Get-HostedGameKind {
+    param($Game)
+    if (-not $Game) { return '' }
+    $key = ''
+    try { $key = Normalize-GameName ([string]$Game.name) } catch { $key = '' }
+    if (-not $key) {
+        try { $key = Get-GameNameKey ([string]$Game.name) } catch { $key = '' }
+    }
+    if ($key -in @('minecraft', 'minecraftforwindows', 'minecraftwindows', 'minecraftlauncher', 'minecraftpreviewforwindows', 'minecraftpreview')) {
+        return 'minecraft'
+    }
+    if ($key -eq 'roblox') { return 'roblox' }
+    return ''
+}
+
+function Test-HostedLauncherExe {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $lower = $Name.ToLowerInvariant()
+    return $lower -in @(
+        'minecraftlauncher.exe',
+        'minecraft.exe',
+        'minecraftinstaller.exe',
+        'robloxplayerlauncher.exe',
+        'robloxplayerinstaller.exe',
+        'robloxcrashhandler.exe',
+        'robloxstudiobeta.exe',
+        'robloxstudio.exe',
+        'robloxstudiolauncherbeta.exe',
+        'bloxstrap.exe',
+        'fishstrap.exe',
+        'prismlauncher.exe',
+        'multimc.exe'
+    )
+}
+
+function Get-ProcessCommandLine {
+    param($Proc)
+    if (-not $Proc) { return '' }
+    try { if ($Proc.CommandLine) { return [string]$Proc.CommandLine } } catch {}
+    return ''
+}
+
+function Test-MinecraftJavaEvidence {
+    param($Proc)
+    $path = ''
+    try { $path = [string]$Proc.ExecutablePath } catch { $path = '' }
+    $cmd = Get-ProcessCommandLine $Proc
+    $blob = (($path + ' ' + $cmd).ToLowerInvariant()).Replace('/', '\')
+    if (-not $blob.Trim()) { return $false }
+    foreach ($needle in @(
+        '\.minecraft\',
+        '\minecraft launcher\runtime\',
+        '\packages\microsoft.4297127d64ec6',
+        '\packages\microsoft.minecraft',
+        '\lunarclient\',
+        '\.lunarclient\',
+        '\badlion',
+        '\prismlauncher\instances\',
+        '\multimc\instances\',
+        '\curseforge\minecraft\',
+        '\modrinthapp\',
+        '\feather\',
+        '\atlauncher\',
+        '\gdlauncher\',
+        '\technic\',
+        '\ftba\',
+        '\.tlauncher\'
     )) {
-        if ($path -and (Test-Path -LiteralPath $path)) {
-            Add-IndexGame (New-Candidate -Name 'Minecraft' -Platform 'manual' -InstallDir (Split-Path -Parent $path) -ExePath $path -ExeNames @('MinecraftLauncher.exe') -Tags @('sandbox') -Installed $true)
-            return
+        if ($path -and $path.ToLowerInvariant().Replace('/', '\').Contains($needle)) { return $true }
+    }
+    if (-not $cmd) { return $false }
+    return [bool]($cmd -match '(?i)(net\.minecraft|net\.fabricmc|net\.minecraftforge|cpw\.mods|org\.quiltmc|com\.mojang|launchwrapper|fabric-loader|--gameDir|--assetsDir|minecraft\.jar|versions\\[^\\]+\\[^\\]+\.jar)')
+}
+
+function Test-HostedGameProcess {
+    param([string]$Kind, $Game, $Proc)
+    $name = [string]$Proc.Name
+    if (-not $name) { return $false }
+    if (Test-HostedLauncherExe $name) { return $false }
+    $path = ''
+    try { $path = [string]$Proc.ExecutablePath } catch { $path = '' }
+    $lowerName = $name.ToLowerInvariant()
+    if ($Kind -eq 'minecraft') {
+        if ($lowerName -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) { return $true }
+        if ($lowerName -in @('java.exe', 'javaw.exe')) { return (Test-MinecraftJavaEvidence $Proc) }
+        if ($path) {
+            $norm = $path.ToLowerInvariant().Replace('/', '\')
+            if ($norm.Contains('\xboxgames\minecraft') -and $lowerName -eq 'minecraft.windows.exe') { return $true }
+            if (($norm.Contains('\windowsapps\microsoft.minecraft') -or $norm.Contains('\xboxgames\minecraft')) -and $lowerName -like 'minecraft*.exe' -and -not (Test-HostedLauncherExe $name)) {
+                return $true
+            }
+        }
+        if ($Game.installDir -and $path -and (Test-UnderDir $path $Game.installDir) -and $lowerName -eq 'minecraft.windows.exe') { return $true }
+        return $false
+    }
+    if ($Kind -eq 'roblox') {
+        if ($lowerName -eq 'robloxplayerbeta.exe') { return $true }
+        if ($lowerName -eq 'windows10universal.exe') {
+            if (-not $path) { return $true }
+            $norm = $path.ToLowerInvariant().Replace('/', '\')
+            return $norm.Contains('\roblox') -or $norm.Contains('robloxcorporation.roblox')
+        }
+        return $false
+    }
+    return $false
+}
+
+function Test-PlaylogPath {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    try { return [bool](Test-Path -LiteralPath $Path) } catch { return $false }
+}
+
+function Get-FirstExistingPath {
+    param([string[]]$Paths)
+    foreach ($path in @($Paths)) {
+        if ($path -and (Test-PlaylogPath $path)) { return $path }
+    }
+    return ''
+}
+
+function Find-AppxPackageDir {
+    param([string]$Prefix)
+    if (-not $Prefix -or -not $env:LOCALAPPDATA) { return '' }
+    $root = Join-Path $env:LOCALAPPDATA 'Packages'
+    if (-not (Test-PlaylogPath $root)) { return '' }
+    try {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            if ($dir.Name.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $dir.FullName }
+        }
+    } catch {}
+    return ''
+}
+
+function Find-NewestRobloxPlayer {
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($root in @(
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Roblox\Versions' } else { '' }),
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Roblox\Versions' } else { '' }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Roblox\Versions' } else { '' })
+    )) {
+        if ($root -and (Test-PlaylogPath $root)) { [void]$roots.Add($root) }
+    }
+    $best = $null
+    $bestTime = [datetime]::MinValue
+    foreach ($root in $roots) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            $exe = Join-Path $dir.FullName 'RobloxPlayerBeta.exe'
+            if (-not (Test-PlaylogPath $exe)) { continue }
+            try {
+                $stamp = (Get-Item -LiteralPath $exe).LastWriteTime
+                if (-not $best -or $stamp -gt $bestTime) {
+                    $best = $exe
+                    $bestTime = $stamp
+                }
+            } catch {}
         }
     }
+    return $best
+}
+
+function Add-Minecraft {
+    $gameExeNames = @('Minecraft.Windows.exe', 'Lunar Client.exe', 'Badlion Client.exe')
+    $installDir = ''
+    $exePath = ''
+    $found = $false
+
+    $javaDir = $(if ($env:APPDATA) { Join-Path $env:APPDATA '.minecraft' } else { '' })
+    if ($javaDir -and (Test-PlaylogPath $javaDir)) {
+        $found = $true
+        $installDir = $javaDir
+    }
+
+    foreach ($xbox in @('C:\XboxGames\Minecraft for Windows', 'D:\XboxGames\Minecraft for Windows', 'C:\XboxGames\Minecraft Preview for Windows', 'D:\XboxGames\Minecraft Preview for Windows')) {
+        if (-not (Test-PlaylogPath $xbox)) { continue }
+        $found = $true
+        $bedrock = Join-Path $xbox 'Content\Minecraft.Windows.exe'
+        if (-not (Test-PlaylogPath $bedrock)) { $bedrock = Join-Path $xbox 'Minecraft.Windows.exe' }
+        if (Test-PlaylogPath $bedrock) { $exePath = $bedrock }
+        if (-not $installDir) { $installDir = $xbox }
+    }
+
+    $uwp = Find-AppxPackageDir 'Microsoft.MinecraftUWP'
+    if (-not $uwp) { $uwp = Find-AppxPackageDir 'Microsoft.MinecraftWindowsBeta' }
+    if ($uwp) {
+        $found = $true
+        if (-not $installDir) { $installDir = $uwp }
+    }
+
+    $storeLauncher = Find-AppxPackageDir 'Microsoft.4297127D64EC6'
+    if ($storeLauncher) { $found = $true }
+
+    $launcher = Get-FirstExistingPath @(
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Minecraft Launcher\MinecraftLauncher.exe' } else { '' }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Minecraft Launcher\MinecraftLauncher.exe' } else { '' }),
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Minecraft Launcher\MinecraftLauncher.exe' } else { '' }),
+        'C:\XboxGames\Minecraft Launcher\Content\Minecraft.exe',
+        'C:\XboxGames\Minecraft Launcher\MinecraftLauncher.exe',
+        'D:\XboxGames\Minecraft Launcher\Content\Minecraft.exe'
+    )
+    if ($launcher) { $found = $true }
+
+    try {
+        $pkg = Get-AppxPackage -Name 'Microsoft.MinecraftUWP' -ErrorAction SilentlyContinue
+        if (-not $pkg) { $pkg = Get-AppxPackage -Name 'Microsoft.4297127D64EC6' -ErrorAction SilentlyContinue }
+        if ($pkg) { $found = $true }
+    } catch {}
+
+    if (-not $found) { return }
+    if (-not $installDir -and $launcher) { $installDir = Split-Path -Parent $launcher }
+    if (-not $installDir -and $storeLauncher) { $installDir = $storeLauncher }
+    Add-IndexGame (New-Candidate -Name 'Minecraft' -Platform 'manual' -InstallDir $installDir -ExePath $exePath -ExeNames $gameExeNames -Tags @('sandbox') -Installed $true)
+}
+
+function Add-Roblox {
+    $exe = Find-NewestRobloxPlayer
+    $installDir = ''
+    $found = [bool]$exe
+    if ($exe) { $installDir = Split-Path -Parent (Split-Path -Parent $exe) }
+    foreach ($root in @(
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Roblox' } else { '' }),
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Roblox' } else { '' }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Roblox' } else { '' })
+    )) {
+        if ($root -and (Test-PlaylogPath $root)) {
+            $found = $true
+            if (-not $installDir) { $installDir = $root }
+        }
+    }
+    $store = Find-AppxPackageDir 'ROBLOXCORPORATION.ROBLOX'
+    if ($store) {
+        $found = $true
+        if (-not $installDir) { $installDir = $store }
+    }
+    try {
+        $pkg = Get-AppxPackage -Name 'ROBLOXCORPORATION.ROBLOX' -ErrorAction SilentlyContinue
+        if ($pkg) { $found = $true }
+    } catch {}
+    if (-not $found) { return }
+    Add-IndexGame (New-Candidate -Name 'Roblox' -Platform 'manual' -InstallDir $installDir -ExePath $(if ($exe) { $exe } else { '' }) -ExeNames @('RobloxPlayerBeta.exe', 'Windows10Universal.exe') -Tags @('sandbox') -Installed $true)
 }
 
 function Build-Index {
@@ -1304,6 +1549,7 @@ function Build-Index {
     try { Add-XboxFolderGames } catch {}
     try { Add-FiveM } catch {}
     try { Add-Minecraft } catch {}
+    try { Add-Roblox } catch {}
 }
 
 function Publish-Candidate {
@@ -1557,7 +1803,7 @@ function Resolve-Shortcut {
 
 function Get-RunningProcesses {
     try {
-        @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath | Select-Object ProcessId, Name, ExecutablePath)
+        @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CommandLine | Select-Object ProcessId, Name, ExecutablePath, CommandLine)
     } catch {
         @()
     }
@@ -1573,23 +1819,39 @@ function Get-ProcessSuggestions {
     foreach ($proc in $procs) {
         $path = [string]$proc.ExecutablePath
         $name = [string]$proc.Name
-        if (-not $path -or -not $name) { continue }
+        if (-not $name) { continue }
         $lower = $name.ToLowerInvariant()
         if ($ignored.ContainsKey($lower)) { continue }
         if (Test-DeniedExe $name) { continue }
+        if (Test-HostedLauncherExe $name) { continue }
+        $hostedName = ''
+        if ($lower -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) { $hostedName = 'Minecraft' }
+        elseif ($lower -in @('robloxplayerbeta.exe', 'windows10universal.exe') -and (Test-HostedGameProcess 'roblox' $null $proc)) { $hostedName = 'Roblox' }
+        elseif (($lower -eq 'javaw.exe' -or $lower -eq 'java.exe') -and (Test-MinecraftJavaEvidence $proc)) { $hostedName = 'Minecraft' }
+        if (-not $path -and -not $hostedName) { continue }
         $catalog = Find-CatalogByExe $name
-        $owner = Find-IndexOwner $path
-        $gameFolder = Test-GameFolderPath $path
+        $owner = $(if ($path) { Find-IndexOwner $path } else { $null })
+        $gameFolder = $(if ($path) { Test-GameFolderPath $path } else { $false })
         $noisy = $script:NoiseExes.ContainsKey($lower)
-        $inWindows = $path.StartsWith($env:SystemRoot, [System.StringComparison]::OrdinalIgnoreCase)
-        if ($noisy -and -not $catalog -and -not $owner) { continue }
-        if ($inWindows -and -not $catalog) { continue }
+        $inWindows = $false
+        if ($path -and $env:SystemRoot) {
+            $inWindows = $path.StartsWith($env:SystemRoot, [System.StringComparison]::OrdinalIgnoreCase)
+        }
+        if ($noisy -and -not $catalog -and -not $owner -and -not $hostedName) { continue }
+        if ($inWindows -and -not $catalog -and -not $hostedName) { continue }
         $size = 0
-        try { $size = (New-Object System.IO.FileInfo $path).Length } catch { $size = 0 }
+        try { if ($path) { $size = (New-Object System.IO.FileInfo $path).Length } } catch { $size = 0 }
         $isForeground = ([int]$proc.ProcessId -eq $foreground)
-        $interesting = $catalog -or $owner -or $gameFolder -or ($isForeground -and $size -gt 15MB -and -not $noisy)
+        $interesting = $catalog -or $owner -or $gameFolder -or $hostedName -or ($isForeground -and $size -gt 15MB -and -not $noisy)
         if (-not $interesting) { continue }
         if ($owner -and (Test-GameInLibrary $owner)) { continue }
+        if ($hostedName) {
+            $already = $false
+            foreach ($game in @($script:Store.games)) {
+                if ((Get-HostedGameKind $game) -and ((Get-HostedGameKind $game) -eq $(if ($hostedName -eq 'Minecraft') { 'minecraft' } else { 'roblox' }))) { $already = $true; break }
+            }
+            if ($already) { continue }
+        }
         if (-not $owner -and $path) {
             $known = $false
             foreach ($game in @($script:Store.games)) {
@@ -1598,7 +1860,11 @@ function Get-ProcessSuggestions {
             if ($known) { continue }
         }
         $candidate = $null
-        if ($owner) {
+        if ($hostedName -eq 'Minecraft') {
+            $candidate = New-Candidate -Name 'Minecraft' -Platform 'manual' -ExePath $(if ($lower -eq 'minecraft.windows.exe') { $path } else { '' }) -InstallDir $(if ($path) { Split-Path -Parent $path } else { '' }) -ExeNames @('Minecraft.Windows.exe', 'Lunar Client.exe', 'Badlion Client.exe') -Tags @('sandbox') -Installed $true
+        } elseif ($hostedName -eq 'Roblox') {
+            $candidate = New-Candidate -Name 'Roblox' -Platform 'manual' -ExePath $(if ($lower -eq 'robloxplayerbeta.exe') { $path } else { '' }) -InstallDir $(if ($path) { Split-Path -Parent $path } else { '' }) -ExeNames @('RobloxPlayerBeta.exe', 'Windows10Universal.exe') -Tags @('sandbox') -Installed $true
+        } elseif ($owner) {
             if (-not $owner.exePath) { $owner.exePath = $path }
             $candidate = $owner
         } elseif ($catalog) {
@@ -1623,7 +1889,7 @@ function Get-ProcessSuggestions {
 function Test-GameFolderPath {
     param([string]$Path)
     $lower = $Path.ToLowerInvariant()
-    return $lower.Contains('\steamapps\common\') -or $lower.Contains('\epic games\') -or $lower.Contains('\gog games\') -or $lower.Contains('\gog galaxy\games\') -or $lower.Contains('\riot games\') -or $lower.Contains('\xboxgames\')
+    return $lower.Contains('\steamapps\common\') -or $lower.Contains('\epic games\') -or $lower.Contains('\gog games\') -or $lower.Contains('\gog galaxy\games\') -or $lower.Contains('\riot games\') -or $lower.Contains('\xboxgames\') -or $lower.Contains('\.minecraft\') -or $lower.Contains('\roblox\')
 }
 
 function Get-CoverFileExtension {
@@ -1925,11 +2191,15 @@ function Repair-Library {
         try {
             if (Sync-GameCoverFlags $game) { $changed = $true }
         } catch {}
+        if ($game.exePath -and (Get-HostedGameKind $game) -and (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
+            $game.exePath = ''
+            $changed = $true
+        }
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
-            $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true
+            $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -ExeNames $game.exeNames -Tags $game.tags -Installed $true
             Resolve-CandidateExe $candidate | Out-Null
-            if ($candidate.exePath) {
+            if ($candidate.exePath -and -not ((Get-HostedGameKind $game) -and (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$candidate.exePath))))) {
                 $game.exePath = [string]$candidate.exePath
                 $game.exeNames = @(Convert-StringArray $candidate.exeNames)
                 $changed = $true
@@ -1997,13 +2267,19 @@ function Link-InstalledGames {
             $samePlatform = [string]$candidate.platform -eq [string]$game.platform
             $sameId = $game.appId -and [string]$candidate.appId -eq [string]$game.appId -and $samePlatform
             $sameName = $samePlatform -and [string]$candidate.name -eq [string]$game.name
+            $sameHosted = $false
+            try {
+                $gameHost = Get-HostedGameKind $game
+                $candHost = Get-HostedGameKind $candidate
+                if ($gameHost -and $candHost -and $gameHost -eq $candHost) { $sameHosted = $true }
+            } catch { $sameHosted = $false }
             $sameLaunch = $false
             try {
                 if ($game.launchUrl -and $candidate.launchUrl -and ([string]$game.launchUrl -ieq [string]$candidate.launchUrl)) {
                     $sameLaunch = $true
                 }
             } catch { $sameLaunch = $false }
-            if ($sameId -or $sameName -or $sameLaunch) { $match = $candidate; break }
+            if ($sameId -or $sameName -or $sameLaunch -or $sameHosted) { $match = $candidate; break }
         }
         if ($match) {
             if ($match.installDir -and [string]$match.installDir -ne [string]$game.installDir) {
@@ -2022,6 +2298,24 @@ function Link-InstalledGames {
                 $game.exeNames = @(Convert-StringArray $match.exeNames)
                 $changed = $true
             }
+            $hosted = Get-HostedGameKind $game
+            if ($hosted -and $match.exeNames) {
+                $merged = New-Object System.Collections.Generic.List[string]
+                foreach ($exeName in @(Convert-StringArray $game.exeNames) + @(Convert-StringArray $match.exeNames)) {
+                    if (-not $exeName -or (Test-HostedLauncherExe $exeName)) { continue }
+                    if (-not $merged.Contains($exeName)) { [void]$merged.Add($exeName) }
+                }
+                $nextNames = @($merged)
+                $prevNames = @(Convert-StringArray $game.exeNames)
+                if (($nextNames -join '|') -ne ($prevNames -join '|')) {
+                    $game.exeNames = $nextNames
+                    $changed = $true
+                }
+            }
+            if ($hosted -and $game.exePath -and (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
+                $game.exePath = $(if ($match.exePath -and -not (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$match.exePath)))) { [string]$match.exePath } else { '' })
+                $changed = $true
+            }
             if ($match.cover -and -not $game.cover) {
                 $game.cover = [string]$match.cover
                 $changed = $true
@@ -2036,15 +2330,24 @@ function Link-InstalledGames {
         if ($game.exePath -and (Test-DeniedExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
             $game.exePath = ''
         }
+        if ($game.exePath -and (Get-HostedGameKind $game) -and (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
+            $game.exePath = ''
+            $changed = $true
+        }
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
             $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -Tags $game.tags -Installed $true
             if ($match -and $match.exeNames) { $candidate.exeNames = @(Convert-StringArray $match.exeNames) }
             Resolve-CandidateExe $candidate | Out-Null
             if ($candidate.exePath -and [string]$candidate.exePath -ne [string]$game.exePath) {
-                $game.exePath = [string]$candidate.exePath
-                $game.exeNames = @(Convert-StringArray $candidate.exeNames)
-                $changed = $true
+                $resolvedName = [System.IO.Path]::GetFileName([string]$candidate.exePath)
+                if ((Get-HostedGameKind $game) -and (Test-HostedLauncherExe $resolvedName)) {
+                    $candidate.exePath = ''
+                } else {
+                    $game.exePath = [string]$candidate.exePath
+                    $game.exeNames = @(Convert-StringArray $candidate.exeNames)
+                    $changed = $true
+                }
             }
         }
     }

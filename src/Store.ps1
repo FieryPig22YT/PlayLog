@@ -983,6 +983,9 @@ function Get-GameNameKey {
     $text = [regex]::Replace($text, ('[' + $marks + ']'), '')
     $text = [regex]::Replace($text, '\((?:windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog)\)', '')
     $text = [regex]::Replace($text, '[^a-z0-9]+', '')
+    if ($text -in @('minecraftforwindows', 'minecraftwindows', 'minecraftlauncher', 'minecraftpreviewforwindows', 'minecraftpreview')) {
+        return 'minecraft'
+    }
     return $text
 }
 

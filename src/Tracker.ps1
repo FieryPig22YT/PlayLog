@@ -8,6 +8,11 @@ function Test-ProcessMatch {
     $name = [string]$Proc.Name
     if (-not $name -or (Test-DeniedExe $name)) { return $false }
     if ($script:UtilityExes.ContainsKey($name.ToLowerInvariant())) { return $false }
+    # Minecraft / Roblox run under javaw, Store stubs, or their own launchers.
+    # Match the game process only; a launcher window is not play.
+    $hosted = ''
+    try { $hosted = Get-HostedGameKind $Game } catch { $hosted = '' }
+    if ($hosted) { return [bool](Test-HostedGameProcess $hosted $Game $Proc) }
     $path = [string]$Proc.ExecutablePath
     if ($path) {
         if ($Game.installDir -and (Test-UnderDir $path $Game.installDir)) { return $true }
@@ -187,7 +192,7 @@ function Update-Tracking {
     $procs = @()
     if ($trackable.Count -gt 0) {
         try {
-            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate | Select-Object ProcessId, Name, ExecutablePath, CreationDate)
+            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate, CommandLine | Select-Object ProcessId, Name, ExecutablePath, CreationDate, CommandLine)
         } catch {
             $procs = @()
         }

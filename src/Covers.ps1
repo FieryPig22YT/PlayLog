@@ -49,6 +49,10 @@ function Get-CoverAliasName {
         'warzone' { return 'Call of Duty Warzone' }
         'minecraftforwindows' { return 'Minecraft' }
         'minecraftwindows' { return 'Minecraft' }
+        'minecraftlauncher' { return 'Minecraft' }
+        'minecraftpreviewforwindows' { return 'Minecraft' }
+        'robloxplayer' { return 'Roblox' }
+        'robloxplayerbeta' { return 'Roblox' }
         default { return '' }
     }
 }
@@ -889,6 +893,14 @@ function Get-KnownCoverOverride {
             source = 'alias'
         }
     }
+    if ($key -eq 'roblox' -or $name -match '(?i)^roblox\b') {
+        return [ordered]@{
+            name = 'Roblox'
+            appId = ''
+            image = 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png'
+            source = 'alias'
+        }
+    }
     return $null
 }
 
@@ -984,7 +996,7 @@ function Test-GameNeedsCoverSearch {
     # hasCover with only a remote URL still needs a local cache or a fresh lookup.
     if (Get-GameCoverFlag $Game 'hasCover') { return $true }
     if (Get-GameCoverFlag $Game 'coverSkip') {
-        # Known fallbacks (Fortnite, FiveM, CS2, Source SDK Base 2007, Minecraft) still get a retry.
+        # Known fallbacks (Fortnite, FiveM, CS2, Source SDK Base 2007, Minecraft, Roblox) still get a retry.
         $alias = $null
         try { $alias = Get-KnownCoverOverride ([string]$Game.name) ([string]$Game.appId) ([string]$Game.platform) } catch { $alias = $null }
         if ($alias -and $alias.image) { return $true }
