@@ -405,6 +405,29 @@ $body
     Send-Bytes $Stream 200 'text/html; charset=utf-8' $bytes 'no-cache'
 }
 
+function Get-WebFileCacheLimit {
+    return 24MB
+}
+
+function Remove-WebFileCacheEntry {
+    param([string]$Path)
+    if (-not $script:WebFileCache -or -not $script:WebFileCache.ContainsKey($Path)) { return }
+    $old = $script:WebFileCache[$Path]
+    $script:WebFileCache.Remove($Path)
+    if ($old -and $old.Bytes) {
+        $script:WebFileCacheBytes = [Math]::Max(0, [int64]$script:WebFileCacheBytes - [int64]$old.Bytes.Length)
+    }
+    if ($script:WebFileCacheOrder) { [void]$script:WebFileCacheOrder.Remove($Path) }
+}
+
+function Trim-WebFileCache {
+    $limit = Get-WebFileCacheLimit
+    while ($script:WebFileCacheBytes -gt $limit -and $script:WebFileCacheOrder -and $script:WebFileCacheOrder.Count -gt 0) {
+        $oldest = [string]$script:WebFileCacheOrder[0]
+        Remove-WebFileCacheEntry $oldest
+    }
+}
+
 function Send-File {
     param($Stream, [string]$Path, [string]$ContentType, [string]$CacheControl = 'no-cache')
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -412,6 +435,8 @@ function Send-File {
         return
     }
     if (-not $script:WebFileCache) { $script:WebFileCache = @{} }
+    if (-not $script:WebFileCacheOrder) { $script:WebFileCacheOrder = New-Object System.Collections.ArrayList }
+    if ($null -eq $script:WebFileCacheBytes) { $script:WebFileCacheBytes = [int64]0 }
     $stamp = 0L
     $modified = ''
     try {
@@ -424,10 +449,19 @@ function Send-File {
     }
     $entry = $null
     if ($script:WebFileCache.ContainsKey($Path)) { $entry = $script:WebFileCache[$Path] }
-    if (-not $entry -or [int64]$entry.Stamp -ne $stamp) {
+    if ($entry -and [int64]$entry.Stamp -eq $stamp) {
+        [void]$script:WebFileCacheOrder.Remove($Path)
+        [void]$script:WebFileCacheOrder.Add($Path)
+    } else {
+        if ($entry) { Remove-WebFileCacheEntry $Path }
         $bytes = [System.IO.File]::ReadAllBytes($Path)
-        $script:WebFileCache[$Path] = @{ Stamp = $stamp; Bytes = $bytes; Modified = $modified }
-        $entry = $script:WebFileCache[$Path]
+        $entry = @{ Stamp = $stamp; Bytes = $bytes; Modified = $modified }
+        if ($bytes.Length -le 4MB) {
+            $script:WebFileCache[$Path] = $entry
+            [void]$script:WebFileCacheOrder.Add($Path)
+            $script:WebFileCacheBytes = [int64]$script:WebFileCacheBytes + [int64]$bytes.Length
+            Trim-WebFileCache
+        }
     }
     $extra = ''
     if ($CacheControl -and $CacheControl -ne 'no-cache' -and $entry.Modified) {

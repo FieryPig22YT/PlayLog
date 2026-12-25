@@ -251,9 +251,47 @@ namespace Playlog
             {
                 e.Cancel = true;
                 Hide();
+                SyncWebViewMemory();
                 return;
             }
             base.OnFormClosing(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            SyncWebViewMemory();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            SyncWebViewMemory();
+        }
+
+        bool WebViewIdle()
+        {
+            return !Visible || WindowState == FormWindowState.Minimized;
+        }
+
+        async void SyncWebViewMemory()
+        {
+            try
+            {
+                if (quitting || view == null || view.CoreWebView2 == null || !appPainted) return;
+                if (WebViewIdle())
+                {
+                    try { view.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
+                    try { await view.CoreWebView2.TrySuspendAsync(); } catch { }
+                }
+                else
+                {
+                    try { view.CoreWebView2.Resume(); } catch { }
+                    try { view.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+                    try { view.CoreWebView2.ExecuteScriptAsync("window.refreshPlaylog && window.refreshPlaylog()"); } catch { }
+                }
+            }
+            catch { }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -280,6 +318,7 @@ namespace Playlog
             WindowState = FormWindowState.Normal;
             Activate();
             AskForUpdate();
+            SyncWebViewMemory();
         }
 
         void AskForUpdate()
@@ -358,6 +397,7 @@ namespace Playlog
             view.CoreWebView2.Settings.AreDevToolsEnabled = false;
             view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             try { view.CoreWebView2.Settings.IsSwipeNavigationEnabled = false; } catch { }
+            try { view.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
             try { view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(HistoryLockScript); } catch { }
             // Paint is confirmed from the loopback document, including a successful
             // NavigationCompleted when Source is still catching up.
@@ -607,6 +647,7 @@ namespace Playlog
             // Drop any boot failsafe that was armed before this document painted.
             if (firstPaint) bootFailsafeGen++;
             KeepMainScreen();
+            SyncWebViewMemory();
             return true;
         }
 

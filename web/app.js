@@ -98,7 +98,10 @@ const ui = {
 };
 
 const coverWarm = new Map();
-const COVER_WARM_LIMIT = 240;
+const COVER_WARM_LIMIT = 16;
+const LIBRARY_OVERSCAN_ROWS = 3;
+let libraryWindowKey = "";
+let libraryWindowQueued = 0;
 const SNAP_CACHE_KEY = "playlog-snap-cache";
 const ONLINE_STATE_KEY = "playlog-online-cache";
 const ONLINE_CACHE_MS = 150000;
@@ -2222,7 +2225,7 @@ function apply(snap, force) {
 }
 
 async function refresh() {
-  if (inflight || ui.exiting || snapshotInFlight) return;
+  if (inflight || ui.exiting || snapshotInFlight || document.hidden) return;
   snapshotInFlight = true;
   const showBar = firstSnapshotBusy;
   if (showBar) {
@@ -2561,6 +2564,10 @@ function totalSeconds() {
 function openSession(id) {
   return sessions().find((session) => session.gameId === id && session.source === "auto" && !session.endedAt) || null;
 }
+function dropWarmCover(img) {
+  if (!img) return;
+  try { img.src = ""; } catch (_) {}
+}
 function warmCover(url) {
   if (!url) return null;
   if (coverWarm.has(url)) {
@@ -2570,7 +2577,9 @@ function warmCover(url) {
     return held;
   }
   while (coverWarm.size >= COVER_WARM_LIMIT) {
-    coverWarm.delete(coverWarm.keys().next().value);
+    const oldest = coverWarm.keys().next().value;
+    dropWarmCover(coverWarm.get(oldest));
+    coverWarm.delete(oldest);
   }
   const img = new Image();
   img.decoding = "async";
@@ -2604,8 +2613,7 @@ function coverHtml(name, cover, tiny) {
   let image = "";
   if (cover) {
     const ready = coverReady(cover);
-    const loading = tiny ? "lazy" : "eager";
-    image = `<img alt="" src="${esc(cover)}" loading="${loading}" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
+    image = `<img alt="" src="${esc(cover)}" loading="lazy" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="this.remove()" />`;
   }
   return `<div class="cover${tiny ? " tiny" : ""}${cover ? " has-cover" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
 }
@@ -2945,10 +2953,64 @@ function libraryHtml() {
     ${showContinue && recent.length ? `<div class="section-label">${esc(t("Jump back in"))}</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
     ${(ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : ""}
     <div class="section-label">${esc(t("{n} shown · {hours} logged", { n: list.length, hours: formatHoursLong(totalSeconds()) }))}</div>
-    ${list.length === 0 ? `<div class="empty"><h2>${esc(t("No games match."))}</h2><p>${esc(t("Try another filter or clear the search."))}</p></div>` : (ui.layout === "list" ? `<div class="list">${list.map(rowHtml).join("")}</div>` : `<div class="grid">${list.map(cardHtml).join("")}</div>`)}
+    ${list.length === 0 ? `<div class="empty"><h2>${esc(t("No games match."))}</h2><p>${esc(t("Try another filter or clear the search."))}</p></div>` : libraryShelfHtml(list)}
   `;
 }
 
+function libraryShelfHtml(list) {
+  const layout = ui.layout === "list" ? "list" : "grid";
+  const render = layout === "list" ? rowHtml : cardHtml;
+  const initial = Math.min(list.length, 48);
+  return `<div class="${layout}" data-library-window="${layout}">${list.slice(0, initial).map(render).join("")}</div>`;
+}
+function libraryWindowMetrics(host) {
+  const layout = host.dataset.libraryWindow === "list" ? "list" : "grid";
+  const gap = layout === "list" ? 8 : 16;
+  const sample = host.querySelector(layout === "list" ? ".row-card" : "article.card");
+  const rect = host.getBoundingClientRect();
+  let cols = 1;
+  if (layout === "grid") {
+    const tracks = getComputedStyle(host).gridTemplateColumns.split(" ").filter(Boolean);
+    cols = Math.max(1, tracks.length || Math.floor((rect.width + gap) / (230 + gap)) || 1);
+  }
+  const itemH = sample ? Math.max(1, sample.getBoundingClientRect().height) : (layout === "list" ? 76 : 280);
+  return { layout, gap, cols, itemH, rowH: itemH + gap, top: rect.top };
+}
+function syncLibraryWindow(force) {
+  if (ui.view !== "library" || !ui.snap) return;
+  const host = document.querySelector("[data-library-window]");
+  if (!host) return;
+  const list = sortedGames(visibleGames());
+  if (!list.length) return;
+  const metrics = libraryWindowMetrics(host);
+  const viewH = window.innerHeight || 800;
+  const scrolled = Math.max(0, -metrics.top);
+  const startRow = Math.max(0, Math.floor(scrolled / metrics.rowH) - LIBRARY_OVERSCAN_ROWS);
+  const visRows = Math.ceil(viewH / metrics.rowH) + LIBRARY_OVERSCAN_ROWS * 2;
+  let start = Math.min(list.length, startRow * metrics.cols);
+  let end = Math.min(list.length, (startRow + Math.max(visRows, 4)) * metrics.cols);
+  if (end < start) end = start;
+  if (end - start < metrics.cols * 4) end = Math.min(list.length, start + metrics.cols * 8);
+  const key = [metrics.layout, start, end, list.length, metrics.cols, Math.round(metrics.itemH), ui.query, ui.sort, ui.status, ui.platform].join(":");
+  if (!force && key === libraryWindowKey && host.querySelector(metrics.layout === "list" ? ".row-card" : "article.card")) return;
+  libraryWindowKey = key;
+  const render = metrics.layout === "list" ? rowHtml : cardHtml;
+  const beforeRows = Math.floor(start / metrics.cols);
+  const afterCount = Math.max(0, list.length - end);
+  const afterRows = Math.ceil(afterCount / metrics.cols);
+  const beforeH = beforeRows > 0 ? Math.max(0, beforeRows * metrics.rowH - metrics.gap) : 0;
+  const afterH = afterRows > 0 ? Math.max(0, afterRows * metrics.rowH - metrics.gap) : 0;
+  const spacer = (height) => height > 0 ? `<div class="library-spacer" style="height:${height}px" aria-hidden="true"></div>` : "";
+  host.innerHTML = spacer(beforeH) + list.slice(start, end).map(render).join("") + spacer(afterH);
+  patchLive();
+}
+function queueLibraryWindow() {
+  if (libraryWindowQueued) return;
+  libraryWindowQueued = requestAnimationFrame(() => {
+    libraryWindowQueued = 0;
+    syncLibraryWindow(false);
+  });
+}
 function cardHtml(game) {
   const live = ui.snap && ui.snap.activeGameId === game.id;
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
@@ -4199,6 +4261,10 @@ function render(force) {
       }
       patchLive();
       syncDrawer(false);
+      if (name === "library") {
+        syncLibraryWindow(true);
+        queueLibraryWindow();
+      }
       return;
     }
   }
@@ -4220,6 +4286,10 @@ function render(force) {
   }
   patchLive();
   syncDrawer(force);
+  if (name === "library") {
+    syncLibraryWindow(true);
+    queueLibraryWindow();
+  }
 }
 
 function tickLiveClocks() {
@@ -5805,8 +5875,16 @@ function refreshOnlineOnFocus() {
 }
 window.addEventListener("focus", refreshOnlineOnFocus);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshOnlineOnFocus();
+  document.body.classList.toggle("page-hidden", !!document.hidden);
+  if (!document.hidden) {
+    refresh();
+    refreshOnlineOnFocus();
+    queueLibraryWindow();
+  }
 });
+window.addEventListener("scroll", queueLibraryWindow, { passive: true });
+window.addEventListener("resize", queueLibraryWindow);
+window.refreshPlaylog = function () { refresh(); };
 
 loadUi();
 applyShellLanguage();

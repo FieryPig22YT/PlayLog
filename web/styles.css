@@ -235,10 +235,7 @@ body {
 .ambient .blob {
   position: absolute;
   border-radius: 42% 58% 50% 50% / 48% 42% 58% 52%;
-  filter: blur(2px);
-  opacity: 0.58;
-  mix-blend-mode: screen;
-  will-change: transform, border-radius;
+  opacity: 0.42;
 }
 .ambient .blob-a {
   width: min(62vw, 640px);
@@ -249,7 +246,6 @@ body {
     radial-gradient(circle at 34% 34%, color-mix(in srgb, var(--lime) 88%, white), transparent 56%),
     radial-gradient(circle at 72% 68%, color-mix(in srgb, var(--pink) 70%, transparent), transparent 64%);
   box-shadow: 0 0 120px color-mix(in srgb, var(--lime) 35%, transparent);
-  animation: blob-drift-a 18s ease-in-out infinite alternate;
 }
 .ambient .blob-b {
   width: min(54vw, 540px);
@@ -260,8 +256,7 @@ body {
     radial-gradient(circle at 40% 40%, color-mix(in srgb, var(--pink) 82%, white), transparent 54%),
     radial-gradient(circle at 70% 72%, color-mix(in srgb, var(--lime) 48%, transparent), transparent 66%);
   box-shadow: 0 0 110px color-mix(in srgb, var(--pink) 32%, transparent);
-  animation: blob-drift-b 22s ease-in-out infinite alternate;
-  opacity: 0.5;
+  opacity: 0.36;
 }
 .ambient .blob-c {
   width: min(48vw, 480px);
@@ -272,26 +267,24 @@ body {
     radial-gradient(circle at 45% 40%, color-mix(in srgb, var(--blue) 72%, transparent), transparent 58%),
     radial-gradient(circle at 60% 70%, color-mix(in srgb, var(--glow-2) 90%, transparent), transparent 68%);
   box-shadow: 0 0 100px color-mix(in srgb, var(--glow-2) 40%, transparent);
-  animation: blob-drift-c 26s ease-in-out infinite alternate;
-  opacity: 0.46;
+  opacity: 0.32;
 }
 html[data-theme="paper"] .ambient .blob,
 html[data-theme="platinum"] .ambient .blob {
-  mix-blend-mode: multiply;
-  opacity: 0.2;
-  filter: blur(18px);
+  opacity: 0.16;
   box-shadow: none;
 }
 body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
+  content: none;
+}
+body.page-hidden .ambient,
+body.page-hidden .blob {
+  display: none;
+}
+.library-spacer {
+  grid-column: 1 / -1;
+  width: 100%;
   pointer-events: none;
-  opacity: 0.04;
-  mix-blend-mode: soft-light;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='0.9'/></svg>");
-  background-size: 160px 160px;
 }
 @keyframes blob-drift-a {
   0% { transform: translate3d(0, 0, 0) scale(1); border-radius: 42% 58% 50% 50% / 48% 42% 58% 52%; }
@@ -1921,7 +1914,6 @@ body.exiting #busy-bar { opacity: 0; }
     scroll-behavior: auto !important;
   }
   .ambient .blob {
-    filter: blur(14px);
     opacity: 0.28;
     transform: none !important;
   }
