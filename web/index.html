@@ -84,7 +84,7 @@
       <button type="button" id="btn-restore" class="texty" data-i18n="Restore backup">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.52</span>
+        <span id="app-version" class="app-version">1.4.53</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates" data-i18n-aria="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -147,10 +147,11 @@
 </div>
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker" data-i18n="Latest changes">Latest changes</p>
-  <h2 id="changes-version">1.4.52</h2>
+  <h2 id="changes-version">1.4.53</h2>
+  <p id="changes-newer" class="changes-newer" hidden></p>
   <ul id="changes-notes">
-    <li>Keep this PC keeps this PC's library when the cloud library changed</li>
-    <li>The cloud library conflict prompt stays dismissed unless the cloud library changes again</li>
+    <li>Latest changes shows the installed version</li>
+    <li>When an update is available, Latest changes also shows the newer version</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes" data-i18n="Close">Close</button>
 </div>

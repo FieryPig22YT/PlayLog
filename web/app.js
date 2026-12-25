@@ -5625,6 +5625,35 @@ function placeChanges(pop) {
   pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296)) + "px";
   pop.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + "px";
 }
+function paintChangesVersions(current, update) {
+  const versionEl = document.getElementById("changes-version");
+  const newerEl = document.getElementById("changes-newer");
+  const installed = String(current || "").trim();
+  if (versionEl && installed) versionEl.textContent = installed;
+  if (!newerEl) return;
+  const latest = update && update.latest ? String(update.latest).trim() : "";
+  const showNewer = !!(update && coerceUpdateAvailable(update) && latest && installed && latest !== installed);
+  newerEl.hidden = !showNewer;
+  newerEl.textContent = showNewer ? t("Newer version {version}", { version: latest }) : "";
+}
+async function readChangesUpdate() {
+  const pending = ui.pendingUpdate;
+  if (pending && coerceUpdateAvailable(pending) && pending.latest) return pending;
+  try {
+    let info = await api("/api/update", { quiet: true, timeoutMs: 8000 });
+    for (let i = 0; i < 20 && info && info.checking; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      info = await api("/api/update", { quiet: true, timeoutMs: 8000 });
+    }
+    if (info && coerceUpdateAvailable(info) && info.latest) {
+      ui.pendingUpdate = info;
+      paintUpdateBadge(true);
+    }
+    return info;
+  } catch (_) {
+    return ui.pendingUpdate;
+  }
+}
 async function showChanges() {
   const pop = document.getElementById("changes");
   if (!pop) return;
@@ -5637,11 +5666,15 @@ async function showChanges() {
   try {
     const info = await api("/api/changes");
     if (!info || pop.hidden) return;
-    if (info.version) document.getElementById("changes-version").textContent = info.version;
+    const installed = info.version || "";
+    ui.changesVersion = installed;
+    paintChangesVersions(installed, ui.pendingUpdate);
     const notes = noteList(info.notes);
     if (notes.length) {
       document.getElementById("changes-notes").innerHTML = notes.map((line) => `<li>${esc(line)}</li>`).join("");
     }
+    const update = await readChangesUpdate();
+    if (!pop.hidden) paintChangesVersions(installed, update);
   } catch (_) {}
 }
 function paintVersion(info) {
@@ -5698,6 +5731,8 @@ function applyUpdateInfo(info, force, quiet) {
   if (available) {
     ui.pendingUpdate = info;
     paintUpdateBadge(true);
+    const changes = document.getElementById("changes");
+    if (changes && !changes.hidden) paintChangesVersions(ui.changesVersion || info.current, info);
     if (force) {
       ui.updateDismissed = false;
       showUpdatePrompt(info);

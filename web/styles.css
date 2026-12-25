@@ -891,6 +891,8 @@ body.exiting #changes {
   -webkit-backdrop-filter: blur(22px) saturate(1.25);
 }
 .changes-pop h2 { margin: 2px 0 8px; font-family: var(--display); font-size: 22px; font-weight: 700; letter-spacing: -0.015em; }
+.changes-newer { margin: -4px 0 8px; color: var(--muted); font-size: 13px; }
+.changes-newer[hidden] { display: none; }
 .changes-pop ul { margin: 0 0 12px; padding-left: 18px; color: var(--muted); }
 .changes-pop li + li { margin-top: 6px; }
 .changes-pop[hidden] { display: none; }

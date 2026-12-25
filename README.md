@@ -19,7 +19,7 @@ The sidebar opens Library, Board, Activity, Online, Add game, and Settings. A la
 - **Add game** can scan this PC, find a title by name or Steam App ID, or add an exe or shortcut yourself.
 - **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions.
 - **Settings** can change the app language, turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too. The legal pages themselves stay in English.
-- The version row can check for updates, show the latest changes, refresh the page, or restart Playlog.
+- The version row can check for updates, show the latest changes, refresh the page, or restart Playlog. Latest changes shows the installed version, and when an update is available it also shows the newer version.
 
 PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
