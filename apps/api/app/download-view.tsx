@@ -4,7 +4,7 @@ import { SETUP_NAME, UPDATE_ZIP_NAME } from "@/lib/release";
 
 export function DownloadView() {
   return (
-    <SiteShell page="download" kicker="Download" title="Install Playlog">
+    <SiteShell page="download" kicker="Download" title="Install Playlog" version={release.version}>
       <p className="lead">
         Download Playlog-Setup.exe to install Playlog on Windows. The installer
         puts Playlog in %LOCALAPPDATA%\Playlog and can add a Start menu shortcut.
@@ -35,7 +35,6 @@ export function DownloadView() {
         </article>
       </div>
       <h2 style={{ marginTop: 28 }}>Latest changes</h2>
-      <p className="lead">{release.version}</p>
       <ul className="notes">
         {release.notes.map((note) => (
           <li key={note}>{note}</li>

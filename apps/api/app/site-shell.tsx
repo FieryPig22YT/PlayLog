@@ -15,11 +15,13 @@ export function SiteShell({
   page,
   kicker,
   title,
+  version,
   children,
 }: {
   page: SitePage;
   kicker: string;
   title: string;
+  version?: string;
   children: ReactNode;
 }) {
   return (
@@ -58,7 +60,10 @@ export function SiteShell({
         <section className="workspace">
           <header className="top">
             <p className="kicker">{kicker}</p>
-            <h1>{title}</h1>
+            <div className="title-row">
+              <h1>{title}</h1>
+              {version ? <span className="heading-version">{version}</span> : null}
+            </div>
           </header>
           <div className="view">{children}</div>
         </section>

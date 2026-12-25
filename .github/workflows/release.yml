@@ -54,8 +54,6 @@ jobs:
           fi
 
           {
-            echo "$version"
-            echo
             echo "The tag source zip is the repository source, not the installer. The repository stays public."
             echo
             cat "$RUNNER_TEMP/playlog-notes.txt"

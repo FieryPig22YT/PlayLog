@@ -19,7 +19,7 @@ The sidebar opens Library, Board, Activity, Online, Add game, and Settings. A la
 - **Add game** can scan this PC, find a title by name or Steam App ID, or add an exe or shortcut yourself.
 - **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions.
 - **Settings** can change the app language, turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too. The legal pages themselves stay in English.
-- The version row can check for updates, show the latest changes, refresh the page, or restart Playlog. Latest changes shows the installed version, and when an update is available it also shows the newer version.
+- The version row can check for updates, show the latest changes, refresh the page, or restart Playlog. The installed version sits beside the main heading. Latest changes lists the notes only.
 
 PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
@@ -98,14 +98,14 @@ In-app updates read the public GitHub Releases feed for this repo:
 
 ### Shipping a release
 
-Source of truth is **`version.json`**. Pushing a new `.version` to `main` runs `.github/workflows/release.yml`, which creates a GitHub Release whose tag and title are that version and whose changelog body starts with that version and then lists `.notes`.
+Source of truth is **`version.json`**. Pushing a new `.version` to `main` runs `.github/workflows/release.yml`, which creates a GitHub Release whose tag and title are that version and whose changelog body lists `.notes`.
 
 Keep these in sync every release:
 
 | File | What |
 | --- | --- |
 | `version.json` | `.version` + `.notes` (changelog bullets) |
-| `web/index.html` | `#app-version`, `#changes-version`, `#changes-notes` |
+| `web/index.html` | `#app-version`, `#heading-version`, `#changes-notes` |
 | `.github/workflows/release.yml` | Leave as-is — it reads `version.json` |
 | `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow). That workflow also builds `Playlog-Setup.exe` with Inno Setup (`src/PlaylogApp/Build-Installer.ps1`) and attaches `Playlog-Setup.exe`, `Playlog.exe`, and `Playlog-windows.zip` to the GitHub Release. Commit the rebuilt host when you can so the tag zip is not stuck on an older binary. |
 
