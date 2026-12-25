@@ -1,7 +1,7 @@
 {
-  "version": "1.4.55",
+  "version": "1.4.56",
   "notes": [
-    "Playlog no longer shows could not start after the library is already open",
-    "The restart buttons can be clicked"
+    "The screens are clearer and more appealing",
+    "Compare is a heading when comparing with friends"
   ]
 }

@@ -3028,17 +3028,19 @@ function sessionHtml(session) {
 function addHtml() {
   return `
     <div class="add-grid">
-      <section class="panel">
-        <h2>${esc(t("Scan this PC"))}</h2>
-        <p>${esc(t("Looks through Steam, Epic, GOG, Riot, and Xbox folders. Steam playtime can come along."))}</p>
-        <button type="button" class="primary" id="scan-btn" data-act="scan">${esc(t("Scan installed games"))}</button>
-      </section>
-      <section class="panel">
-        <h2>${esc(t("Find by name or App ID"))}</h2>
-        <p>${esc(t("Matches installed games and a built-in list. A numeric id is looked up on Steam when you're online."))}</p>
-        <label class="field"><span>${esc(t("Name or App ID"))}</span><input id="find-q" placeholder="Hades, Elden Ring, 1245620" /></label>
-        <div id="hits" class="hits"></div>
-      </section>
+      <div class="add-stack">
+        <section class="panel">
+          <h2>${esc(t("Scan this PC"))}</h2>
+          <p>${esc(t("Looks through Steam, Epic, GOG, Riot, and Xbox folders. Steam playtime can come along."))}</p>
+          <button type="button" class="primary" id="scan-btn" data-act="scan">${esc(t("Scan installed games"))}</button>
+        </section>
+        <section class="panel">
+          <h2>${esc(t("Find by name or App ID"))}</h2>
+          <p>${esc(t("Matches installed games and a built-in list. A numeric id is looked up on Steam when you're online."))}</p>
+          <label class="field"><span>${esc(t("Name or App ID"))}</span><input id="find-q" placeholder="Hades, Elden Ring, 1245620" /></label>
+          <div id="hits" class="hits"></div>
+        </section>
+      </div>
       <section class="panel">
         <h2>${esc(t("Add it yourself"))}</h2>
         <p>${esc(t("Pick the exe and Playlog will try to name it. A shortcut works too."))}</p>
@@ -3416,13 +3418,13 @@ function onlineFriendCard(item) {
   const play = item.playtime || null;
   const compare = ui.onlineFriendCompare || "hours";
   const hours = play
-    ? `<span class="online-friend-stat${compare === "hours" ? " is-compare" : ""}">${esc(formatHours(play.totalSeconds))}</span>`
+    ? `<span class="online-friend-stat${compare === "hours" ? " is-compare" : ""}"><small>${esc(t("Hours"))}</small><b>${esc(formatHours(play.totalSeconds))}</b></span>`
     : "";
   const games = play && play.gameCount
-    ? `<span class="online-friend-stat${compare === "games" ? " is-compare" : ""}">${esc(t("{n} games", { n: play.gameCount }))}</span>`
+    ? `<span class="online-friend-stat${compare === "games" ? " is-compare" : ""}"><small>${esc(t("Games"))}</small><b>${esc(t("{n} games", { n: play.gameCount }))}</b></span>`
     : "";
   const session = isPlayingLive(live)
-    ? `<span class="online-friend-stat${compare === "session" ? " is-compare" : ""}"${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</span>`
+    ? `<span class="online-friend-stat${compare === "session" ? " is-compare" : ""}"><small>${esc(t("Session"))}</small><b${onlineClockAttrs(live)}>${esc(liveElapsedLabel(live))}</b></span>`
     : "";
   const stats = hours || games || session
     ? `<p class="online-friend-stats">${hours}${games}${session}</p>`
@@ -3550,14 +3552,18 @@ function onlineFriendsHtml() {
   const statusFilter = ui.onlineFriendStatus || "all";
   const compare = ui.onlineFriendCompare || "hours";
   const filterBar = `<div class="filters online-friend-filters">
-      <button type="button" class="${statusFilter === "all" ? "on" : ""}" data-act="online-friend-status" data-status="all">${esc(t("All"))}</button>
-      <button type="button" class="${statusFilter === "playing" ? "on" : ""}" data-act="online-friend-status" data-status="playing">${esc(t("In a game"))}</button>
-      <button type="button" class="${statusFilter === "idle" ? "on" : ""}" data-act="online-friend-status" data-status="idle">${esc(t("Idle"))}</button>
-      <button type="button" class="${statusFilter === "offline" ? "on" : ""}" data-act="online-friend-status" data-status="offline">${esc(t("Offline"))}</button>
-      <span class="meta">${esc(t("Compare"))}</span>
-      <button type="button" class="${compare === "hours" ? "on" : ""}" data-act="online-friend-compare" data-compare="hours">${esc(t("Hours"))}</button>
-      <button type="button" class="${compare === "games" ? "on" : ""}" data-act="online-friend-compare" data-compare="games">${esc(t("Games"))}</button>
-      <button type="button" class="${compare === "session" ? "on" : ""}" data-act="online-friend-compare" data-compare="session">${esc(t("Session"))}</button>
+      <div class="online-friend-filter-group" role="group" aria-label="${esc(t("Friends"))}">
+        <button type="button" class="${statusFilter === "all" ? "on" : ""}" data-act="online-friend-status" data-status="all">${esc(t("All"))}</button>
+        <button type="button" class="${statusFilter === "playing" ? "on" : ""}" data-act="online-friend-status" data-status="playing">${esc(t("In a game"))}</button>
+        <button type="button" class="${statusFilter === "idle" ? "on" : ""}" data-act="online-friend-status" data-status="idle">${esc(t("Idle"))}</button>
+        <button type="button" class="${statusFilter === "offline" ? "on" : ""}" data-act="online-friend-status" data-status="offline">${esc(t("Offline"))}</button>
+      </div>
+      <div class="online-friend-compare" role="group" aria-labelledby="online-friend-compare-label">
+        <span id="online-friend-compare-label" class="online-friend-compare-label">${esc(t("Compare"))}</span>
+        <button type="button" class="${compare === "hours" ? "on" : ""}" data-act="online-friend-compare" data-compare="hours">${esc(t("Hours"))}</button>
+        <button type="button" class="${compare === "games" ? "on" : ""}" data-act="online-friend-compare" data-compare="games">${esc(t("Games"))}</button>
+        <button type="button" class="${compare === "session" ? "on" : ""}" data-act="online-friend-compare" data-compare="session">${esc(t("Session"))}</button>
+      </div>
     </div>`;
   const incomingRows = incoming.length
     ? incoming.map((item) => onlinePersonRow(item.user, `
