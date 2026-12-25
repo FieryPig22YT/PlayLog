@@ -540,6 +540,8 @@ function Get-CoverTitleScoreOne {
     if (-not $prefix -and -not $suffix) { return 0 }
     if ($extra -gt 4) { return 0 }
     if ($prefix -and (Test-CoverSequelExtra $queryCore $hitCore)) { return 0 }
+    # A one-word title such as Minecraft must not take a longer distinct game (Minecraft Dungeons).
+    if ($prefix -and $queryCore.Count -lt 2 -and $extra -gt 0) { return 0 }
 
     # One-word queries only match a longer title when Pick can see it is unique.
     if ($queryCore.Count -lt 2) {
@@ -885,7 +887,7 @@ function Get-KnownCoverOverride {
             source = 'alias'
         }
     }
-    if ($key -eq 'minecraft' -or $name -match '(?i)^minecraft(\b| for windows)') {
+    if ($key -in @('minecraft', 'minecraftforwindows', 'minecraftwindows', 'minecraftlauncher', 'minecraftpreviewforwindows', 'minecraftpreview') -or $name -match '(?i)^minecraft(\s+(for windows|preview for windows|launcher))?$') {
         return [ordered]@{
             name = 'Minecraft'
             appId = ''

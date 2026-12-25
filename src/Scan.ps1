@@ -168,20 +168,42 @@ function Test-LegacySteamCoverUrl {
     return [bool]($Url -match '/steam/apps/\d+/header\.jpg(\?|$)')
 }
 
+function Test-CatalogFuzzyName {
+    param([string]$Needle, [string]$Candidate)
+    if (-not $Needle -or -not $Candidate) { return $false }
+    if ($Needle -eq $Candidate) { return $true }
+    $longer = $Needle
+    $shorter = $Candidate
+    if ($Candidate.Length -gt $Needle.Length) {
+        $longer = $Candidate
+        $shorter = $Needle
+    }
+    if ($shorter.Length -lt 6) { return $false }
+    # Prefix only. A substring hit would treat Minecraft Dungeons as Minecraft.
+    if (-not $longer.StartsWith($shorter)) { return $false }
+    $rest = $longer.Substring($shorter.Length)
+    if (-not $rest) { return $true }
+    # Edition / store leftovers only. A new word such as "dungeons" is a different game.
+    return [bool]($rest -match '^(forwindows|windows|pc|win32|win64|x64|gamepass|xbox|steam|epic|gog|launcher|preview|previewforwindows|goty|gameoftheyear|definitive|remastered|remake|edition|deluxe|ultimate|complete|enhanced|anniversary|special)+$')
+}
+
 function Find-CatalogEntry {
     param([string]$Name, [string]$AppId)
     if ($AppId -and $script:CatalogByAppId -and $script:CatalogByAppId.ContainsKey([string]$AppId)) {
         return $script:CatalogByAppId[[string]$AppId]
     }
     $needle = Normalize-GameName $Name
+    try {
+        $mapped = Get-GameNameKey $Name
+        if ($mapped) { $needle = $mapped }
+    } catch {}
     if (-not $needle) { return $null }
     if ($script:CatalogByName -and $script:CatalogByName.ContainsKey($needle)) {
         return $script:CatalogByName[$needle]
     }
     foreach ($row in @($script:CatalogFuzzy)) {
         if (-not $row) { continue }
-        $candidate = [string]$row.Key
-        if ($needle.Contains($candidate) -or $candidate.Contains($needle)) {
+        if (Test-CatalogFuzzyName $needle ([string]$row.Key)) {
             return $row.Entry
         }
     }
@@ -1345,7 +1367,8 @@ function Test-MinecraftJavaEvidence {
         '\.minecraft\',
         '\minecraft launcher\runtime\',
         '\packages\microsoft.4297127d64ec6',
-        '\packages\microsoft.minecraft',
+        '\packages\microsoft.minecraftuwp',
+        '\packages\microsoft.minecraftwindowsbeta',
         '\lunarclient\',
         '\.lunarclient\',
         '\badlion',
@@ -1379,8 +1402,10 @@ function Test-HostedGameProcess {
         if ($lowerName -in @('java.exe', 'javaw.exe')) { return (Test-MinecraftJavaEvidence $Proc) }
         if ($path) {
             $norm = $path.ToLowerInvariant().Replace('/', '\')
-            if ($norm.Contains('\xboxgames\minecraft') -and $lowerName -eq 'minecraft.windows.exe') { return $true }
-            if (($norm.Contains('\windowsapps\microsoft.minecraft') -or $norm.Contains('\xboxgames\minecraft')) -and $lowerName -like 'minecraft*.exe' -and -not (Test-HostedLauncherExe $name)) {
+            $minecraftXbox = [bool]($norm -match '\\xboxgames\\minecraft( for windows| preview for windows| launcher)?(\\|$)')
+            $minecraftStore = [bool]($norm -match '\\windowsapps\\microsoft\.minecraft(uwp|windowsbeta)')
+            if ($minecraftXbox -and $lowerName -eq 'minecraft.windows.exe') { return $true }
+            if (($minecraftStore -or $minecraftXbox) -and $lowerName -like 'minecraft*.exe' -and -not (Test-HostedLauncherExe $name)) {
                 return $true
             }
         }
@@ -2170,6 +2195,9 @@ function Repair-InstallDir {
 function Repair-Library {
     param([int]$Offset = 0, [int]$Limit = 0)
     $changed = $false
+    try {
+        if (Repair-MinecraftDungeonsSplit) { $changed = $true }
+    } catch {}
     $games = @($script:Store.games)
     $start = [Math]::Max(0, $Offset)
     $end = $games.Count

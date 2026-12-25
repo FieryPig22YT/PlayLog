@@ -94,6 +94,7 @@
   {"name": "VALORANT", "appId": "", "platform": "riot", "exes": ["VALORANT-Win64-Shipping.exe"], "tags": ["fps"]},
   {"name": "League of Legends", "appId": "", "platform": "riot", "exes": ["League of Legends.exe"], "tags": ["moba"]},
   {"name": "Minecraft", "appId": "", "platform": "manual", "exes": ["Minecraft.Windows.exe", "Lunar Client.exe", "Badlion Client.exe"], "tags": ["sandbox"]},
+  {"name": "Minecraft Dungeons", "appId": "1672970", "platform": "steam", "exes": ["Dungeons.exe", "Dungeons-Win64-Shipping.exe"], "tags": ["action", "adventure"]},
   {"name": "osu!", "appId": "", "platform": "manual", "exes": ["osu!.exe"], "tags": ["rhythm"]},
   {"name": "Roblox", "appId": "", "platform": "manual", "exes": ["RobloxPlayerBeta.exe", "Windows10Universal.exe"], "tags": ["sandbox"]},
   {"name": "Undertale", "appId": "391540", "platform": "steam", "exes": ["UNDERTALE.exe"], "tags": ["rpg"]},

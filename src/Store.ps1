@@ -190,8 +190,10 @@ function Load-Store {
         $script:Store = Convert-RawStore $loaded
         Ensure-TrackerLists
         $bootRemoved = 0
+        $splitChanged = $false
+        try { $splitChanged = [bool](Repair-MinecraftDungeonsSplit) } catch { $splitChanged = $false }
         try { $bootRemoved = [int](Invoke-LibraryBootDedupe) } catch { $bootRemoved = 0 }
-        if ($bootRemoved -gt 0 -or ($loadedFrom -and $loadedFrom -ne $path)) {
+        if ($bootRemoved -gt 0 -or $splitChanged -or ($loadedFrom -and $loadedFrom -ne $path)) {
             # Persist recovered copies and the one-time boot duplicate sweep.
             Save-Store
         }
@@ -989,6 +991,61 @@ function Get-GameNameKey {
     return $text
 }
 
+function Test-MinecraftFamilyExe {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $text = ([string]$Name).Trim().Replace('/', '\')
+    $leaf = $text
+    $slash = $text.LastIndexOf('\')
+    if ($slash -ge 0) { $leaf = $text.Substring($slash + 1) }
+    $leaf = $leaf.ToLowerInvariant()
+    # Do not use GetFileNameWithoutExtension: Minecraft.Windows would lose ".Windows".
+    if ($leaf.EndsWith('.exe')) { $leaf = $leaf.Substring(0, $leaf.Length - 4) }
+    return $leaf -in @('minecraft.windows', 'lunar client', 'badlion client', 'feather client')
+}
+
+function Test-MinecraftFamilyInstall {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    $norm = ([string]$Path).ToLowerInvariant().Replace('/', '\')
+    while ($norm.Contains('\\')) { $norm = $norm.Replace('\\', '\') }
+    if ($norm -match 'dungeons|lovika') { return $false }
+    return [bool]($norm -match '\\\.minecraft(\\|$)|\\minecraft launcher(\\|$)|\\xboxgames\\minecraft( for windows| preview for windows| launcher)?(\\|$)|\\packages\\microsoft\.4297127d64ec6|\\windowsapps\\microsoft\.minecraft(uwp|windowsbeta)|\\packages\\microsoft\.minecraft(uwp|windowsbeta)')
+}
+
+function Repair-MinecraftDungeonsSplit {
+    # Undo libraries that already glued Minecraft onto a Minecraft Dungeons row.
+    $changed = $false
+    foreach ($game in @($script:Store.games)) {
+        if (-not $game) { continue }
+        $nameKey = Get-GameNameKey ([string]$game.name)
+        if (-not $nameKey -or $nameKey -eq 'minecraft') { continue }
+        $kept = New-Object System.Collections.Generic.List[string]
+        $stripped = $false
+        foreach ($exeName in @(Convert-StringArray $game.exeNames)) {
+            if (Test-MinecraftFamilyExe $exeName) { $stripped = $true; continue }
+            if ($exeName -and -not $kept.Contains($exeName)) { [void]$kept.Add($exeName) }
+        }
+        if ($stripped) {
+            $game.exeNames = @($kept)
+            $changed = $true
+        }
+        $exePath = ''
+        try { if ($game.exePath) { $exePath = [string]$game.exePath } } catch { $exePath = '' }
+        if ($exePath -and ((Test-MinecraftFamilyExe $exePath) -or (Test-MinecraftFamilyInstall $exePath))) {
+            $game.exePath = ''
+            $changed = $true
+        }
+        $installDir = ''
+        try { if ($game.installDir) { $installDir = [string]$game.installDir } } catch { $installDir = '' }
+        if ($installDir -and (Test-MinecraftFamilyInstall $installDir) -and $nameKey.StartsWith('minecraftdungeons')) {
+            $game.installDir = ''
+            $changed = $true
+        }
+    }
+    return $changed
+}
+
 function Get-NormalizedPathKey {
     param([string]$Path)
     if (-not $Path) { return '' }
@@ -1070,11 +1127,15 @@ function Get-GameIdentityKeys {
     $dirKey = Get-NormalizedPathKey $installDir
     if ($dirKey) { Add-GameIdentityKey $keys ('dir:' + $dirKey) }
 
+    $nameKeyForExe = Get-GameNameKey ([string]$Game.name)
     foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {
         $base = [System.IO.Path]::GetFileNameWithoutExtension(([string]$exeName).Trim()).ToLowerInvariant()
         if (-not $base) { continue }
         # Skip generic redistributable / helper process names.
         if ($base -match '^(unitycrashhandler|crashpad|launcher|setup|install|unins\d*|vcredist|dxsetup|easyanticheat|eac|battleye)') { continue }
+        # Minecraft Dungeons used to inherit these exe names from the Minecraft catalog row.
+        # They must not identify a non-Minecraft title, or the two games collapse into one library entry.
+        if ((Test-MinecraftFamilyExe $base) -and $nameKeyForExe -ne 'minecraft') { continue }
         Add-GameIdentityKey $keys ('exename:' + $base)
     }
 
