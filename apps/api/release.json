@@ -1,7 +1,7 @@
 {
-  "version": "1.4.58",
+  "version": "1.4.59",
   "notes": [
-    "The library uses less memory while it stays open",
-    "Closing or minimizing the window lets the page release memory"
+    "War Thunder shows the vehicle name",
+    "Minecraft Launcher is tracked as Minecraft"
   ]
 }
