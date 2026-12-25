@@ -1,6 +1,7 @@
 {
-  "version": "1.4.57",
+  "version": "1.4.58",
   "notes": [
-    "Minecraft and Minecraft Dungeons stay separate"
+    "The library uses less memory while it stays open",
+    "Closing or minimizing the window lets the page release memory"
   ]
 }
