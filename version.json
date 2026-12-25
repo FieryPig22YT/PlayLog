@@ -1,8 +1,7 @@
 {
-  "version": "1.4.51",
+  "version": "1.4.52",
   "notes": [
-    "Minecraft play is tracked, including Java and the Microsoft Store client",
-    "Roblox play is tracked from the player client",
-    "Minecraft and Roblox launcher windows do not count as play"
+    "Keep this PC keeps this PC's library when the cloud library changed",
+    "The cloud library conflict prompt stays dismissed unless the cloud library changes again"
   ]
 }

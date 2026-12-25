@@ -765,7 +765,7 @@ function Invoke-Route {
             Set-LibraryPushRevision $revision
             Save-Store
         }
-        Send-Json $Stream 200 @{ ok = $true; libraryPushRevision = $revision }
+        Send-Snapshot $Stream
         return
     }
     if ($method -eq 'POST' -and $path -eq '/api/startup') {

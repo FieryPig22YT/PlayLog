@@ -938,10 +938,8 @@ function applyOnlineBundle(data) {
   if (data.live !== undefined) ui.online.live = arr(data.live);
   if (data.sync !== undefined) {
     ui.online.sync = data.sync || null;
-    if (ui.online.libraryPushRevision == null) {
-      const localRev = snapshotLibraryPushRevision();
-      if (localRev) ui.online.libraryPushRevision = localRev;
-    }
+    const localRev = currentLibraryPushRevision();
+    if (localRev) rememberLibraryPushRevision(localRev);
   }
   cacheOnlineState();
 }
@@ -1211,7 +1209,7 @@ async function refreshOnline(force, opts) {
     syncLiveActivity(!!force);
     ensureLibraryAutosyncLoop();
     await maybeRestoreCloudLibrary();
-    if (ui.online.sync || snapshotLibraryPushRevision() || ui.online.libraryPushRevision) {
+    if (ui.online.sync || currentLibraryPushRevision()) {
       ui.online.libraryRevisionReady = true;
     }
     if (tab === "account" || force) scheduleLibraryAutosync("online-ready");
@@ -1755,7 +1753,7 @@ async function runLibraryAutosync(reason) {
   }
 }
 
-function markLibrarySyncedLocally(syncMeta) {
+async function markLibrarySyncedLocally(syncMeta) {
   const fp = cloudLibraryFingerprint(ui.snap);
   ui.online.librarySyncedFp = fp;
   ui.online.libraryCloudFp = fp;
@@ -1765,8 +1763,8 @@ function markLibrarySyncedLocally(syncMeta) {
   ui.online.libraryAutosyncStatus = "ok";
   ui.online.libraryAutosyncError = "";
   if (syncMeta && syncMeta.libraryRevision != null) {
-    ui.online.libraryPushRevision = String(syncMeta.libraryRevision);
-    persistLibraryPushRevision(ui.online.libraryPushRevision);
+    rememberLibraryPushRevision(syncMeta.libraryRevision);
+    await persistLibraryPushRevision(ui.online.libraryPushRevision);
   }
 }
 
@@ -1776,18 +1774,47 @@ function snapshotLibraryPushRevision() {
   return "";
 }
 
+function libraryRevisionValue(revision) {
+  if (revision == null || revision === "") return "";
+  return String(revision);
+}
+
+function newerLibraryRevision(a, b) {
+  const left = libraryRevisionValue(a);
+  const right = libraryRevisionValue(b);
+  if (!left) return right;
+  if (!right) return left;
+  const ln = Number(left);
+  const rn = Number(right);
+  if (Number.isFinite(ln) && Number.isFinite(rn)) return rn > ln ? right : left;
+  return left;
+}
+
+function currentLibraryPushRevision() {
+  return newerLibraryRevision(ui.online.libraryPushRevision, snapshotLibraryPushRevision());
+}
+
+function rememberLibraryPushRevision(revision) {
+  const kept = newerLibraryRevision(currentLibraryPushRevision(), revision);
+  if (!kept) return "";
+  ui.online.libraryPushRevision = kept;
+  if (ui.snap) ui.snap.libraryPushRevision = kept;
+  return kept;
+}
+
 async function persistLibraryPushRevision(revision) {
-  if (!revision) return;
+  const kept = rememberLibraryPushRevision(revision);
+  if (!kept) return;
   try {
     const snap = await api("/api/library/sync-revision", {
       method: "POST",
-      body: { libraryPushRevision: String(revision) },
+      body: { libraryPushRevision: kept },
       quiet: true
     });
     if (snap && snap.games) apply(snap, false);
-    else if (ui.snap) ui.snap.libraryPushRevision = String(revision);
+    else rememberLibraryPushRevision((snap && snap.libraryPushRevision) || kept);
   } catch (_) {
-    if (ui.snap) ui.snap.libraryPushRevision = String(revision);
+    rememberLibraryPushRevision(kept);
   }
 }
 
@@ -1811,9 +1838,9 @@ function cloudLooksRicherThanLocal() {
 async function maybeRestoreCloudLibrary() {
   if (!libraryAutosyncEnabled()) return false;
   if (ui.online.libraryRestoreInFlight) return false;
-  const localRev = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision || "");
+  const localRev = currentLibraryPushRevision();
   if (localRev) {
-    ui.online.libraryPushRevision = localRev;
+    rememberLibraryPushRevision(localRev);
     ui.online.libraryRestorePending = false;
     return false;
   }
@@ -1827,7 +1854,7 @@ async function maybeRestoreCloudLibrary() {
   if (!cloudLooksRicherThanLocal()) {
     // Existing install after this update: keep the local library and remember the cloud revision.
     if (sync.libraryRevision != null) {
-      ui.online.libraryPushRevision = String(sync.libraryRevision);
+      rememberLibraryPushRevision(sync.libraryRevision);
       await persistLibraryPushRevision(ui.online.libraryPushRevision);
     }
     ui.online.libraryRestorePending = false;
@@ -1853,9 +1880,9 @@ async function maybeRestoreCloudLibrary() {
 
 async function ensureLibraryRevisionReady() {
   if (!libraryAutosyncEnabled()) return false;
-  const localRev = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision || "");
+  const localRev = currentLibraryPushRevision();
   if (localRev) {
-    ui.online.libraryPushRevision = String(localRev);
+    rememberLibraryPushRevision(localRev);
     ui.online.libraryRevisionReady = true;
     return true;
   }
@@ -1874,10 +1901,7 @@ async function ensureLibraryRevisionReady() {
 }
 
 function libraryBaseRevision() {
-  if (ui.online.libraryPushRevision != null && ui.online.libraryPushRevision !== "") {
-    return String(ui.online.libraryPushRevision);
-  }
-  const localRev = snapshotLibraryPushRevision();
+  const localRev = currentLibraryPushRevision();
   if (localRev) return localRev;
   // Never adopt the server revision for a first PUT on a fresh install — that
   // would overwrite the cloud copy with an empty/local-only library.
@@ -1919,7 +1943,7 @@ async function promptLibraryConflict(error) {
 async function resolveLibraryRevisionConflict(error, opts) {
   const sync = error && error.data && error.data.sync;
   const serverRev = sync && sync.libraryRevision != null ? String(sync.libraryRevision) : "";
-  const stored = snapshotLibraryPushRevision() || (ui.online.libraryPushRevision ? String(ui.online.libraryPushRevision) : "");
+  const stored = currentLibraryPushRevision();
   if (sync) ui.online.sync = sync;
   const missingRevision = !stored || stored === "0";
   if (missingRevision && serverRev && serverRev !== "0") {
@@ -1956,7 +1980,7 @@ async function pushLibraryOnline(force, opts) {
     });
     if (data && data.sync) ui.online.sync = data.sync;
     ui.online.lastSyncAt = new Date().toISOString();
-    markLibrarySyncedLocally(data && data.sync);
+    await markLibrarySyncedLocally(data && data.sync);
     if (!quiet) await refreshOnline(true);
     else paintOnlineIfVisible(false);
     return data;
@@ -1993,7 +2017,7 @@ async function pullLibraryOnline() {
     const snap = await api("/api/restore", { method: "POST", body, timeoutMs: 60000 });
     apply(snap, true);
     ui.online.lastSyncAt = new Date().toISOString();
-    markLibrarySyncedLocally(data.sync);
+    await markLibrarySyncedLocally(data.sync);
     await refreshOnline(true);
     return {
       sync: data.sync,
@@ -2154,8 +2178,12 @@ function apply(snap, force) {
   const cloudFp = cloudLibraryFingerprint(snap);
   const cloudChanged = !!(cloudFp && cloudFp !== ui.online.libraryCloudFp);
   ui.snap = snap;
-  if (snap.libraryPushRevision && ui.online.libraryPushRevision == null) {
-    ui.online.libraryPushRevision = String(snap.libraryPushRevision);
+  // A snapshot poll that started before Keep this PC can still carry the old
+  // revision. Never rewind a newer in-memory revision from that stale copy.
+  const keptRev = newerLibraryRevision(ui.online.libraryPushRevision, snap.libraryPushRevision);
+  if (keptRev) {
+    ui.online.libraryPushRevision = keptRev;
+    snap.libraryPushRevision = keptRev;
   }
   ui.liveAnchorAt = Date.now();
   rebuildGameIndex();

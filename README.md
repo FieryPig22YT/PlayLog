@@ -84,7 +84,7 @@ What stays local:
 - Discord application ID / IPC details
 - Tracking itself (still loopback-only)
 
-Cloud library sync may include games, hours, sessions, tags, private notes, favorites, and board settings for the signed-in account only. Conflicts use revision last-write-wins; autosync pauses until you Pull or force Push.
+Cloud library sync may include games, hours, sessions, tags, private notes, favorites, and board settings for the signed-in account only. Conflicts use revision last-write-wins; autosync pauses until you Pull cloud or Keep this PC.
 
 API package: `apps/api/` (see that folder’s README).
 
