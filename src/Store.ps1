@@ -191,9 +191,11 @@ function Load-Store {
         Ensure-TrackerLists
         $bootRemoved = 0
         $splitChanged = $false
+        $launcherChanged = $false
         try { $splitChanged = [bool](Repair-MinecraftDungeonsSplit) } catch { $splitChanged = $false }
+        try { $launcherChanged = [bool](Repair-MinecraftLauncherRows) } catch { $launcherChanged = $false }
         try { $bootRemoved = [int](Invoke-LibraryBootDedupe) } catch { $bootRemoved = 0 }
-        if ($bootRemoved -gt 0 -or $splitChanged -or ($loadedFrom -and $loadedFrom -ne $path)) {
+        if ($bootRemoved -gt 0 -or $splitChanged -or $launcherChanged -or ($loadedFrom -and $loadedFrom -ne $path)) {
             # Persist recovered copies and the one-time boot duplicate sweep.
             Save-Store
         }
@@ -991,6 +993,103 @@ function Get-GameNameKey {
     return $text
 }
 
+function Test-MinecraftLauncherTitle {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $text = ([string]$Name).ToLowerInvariant()
+    $marks = [string][char]0x00AE + [char]0x2122 + [char]0x00A9
+    $text = [regex]::Replace($text, ('[' + $marks + ']'), '')
+    $text = [regex]::Replace($text, '[^a-z0-9]+', '')
+    return $text -eq 'minecraftlauncher'
+}
+
+function Test-MinecraftLauncherExe {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $text = ([string]$Name).Trim().Replace('/', '\')
+    $leaf = $text
+    $slash = $text.LastIndexOf('\')
+    if ($slash -ge 0) { $leaf = $text.Substring($slash + 1) }
+    $leaf = $leaf.ToLowerInvariant()
+    return $leaf -in @('minecraftlauncher.exe', 'minecraft.exe', 'minecraftinstaller.exe')
+}
+
+function Test-MinecraftLauncherInstall {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    $norm = ([string]$Path).ToLowerInvariant().Replace('/', '\')
+    while ($norm.Contains('\\')) { $norm = $norm.Replace('\\', '\') }
+    if ($norm -match 'dungeons|lovika') { return $false }
+    return [bool]($norm -match '\\minecraft launcher(\\|$)|\\packages\\microsoft\.4297127d64ec6|\\windowsapps\\microsoft\.4297127d64ec6')
+}
+
+function Test-MinecraftHostedHelperExe {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $leaf = ([string]$Name).Trim().ToLowerInvariant()
+    $slash = $leaf.LastIndexOf('\')
+    if ($slash -ge 0) { $leaf = $leaf.Substring($slash + 1) }
+    if ($leaf -in @('java.exe', 'javaw.exe', 'gamelaunchhelper.exe')) { return $true }
+    return (Test-MinecraftLauncherExe $leaf)
+}
+
+function Get-MinecraftGameInstallDir {
+    $javaDir = ''
+    try { if ($env:APPDATA) { $javaDir = Join-Path $env:APPDATA '.minecraft' } } catch { $javaDir = '' }
+    if ($javaDir -and (Test-Path -LiteralPath $javaDir)) { return $javaDir }
+    foreach ($xbox in @(
+        'C:\XboxGames\Minecraft for Windows',
+        'D:\XboxGames\Minecraft for Windows',
+        'C:\XboxGames\Minecraft Preview for Windows',
+        'D:\XboxGames\Minecraft Preview for Windows'
+    )) {
+        if (Test-Path -LiteralPath $xbox) { return $xbox }
+    }
+    return ''
+}
+
+function Repair-MinecraftLauncherRows {
+    # A launcher shortcut or process must not stay in the library as the game.
+    $changed = $false
+    $gameExes = @('Minecraft.Windows.exe', 'Lunar Client.exe', 'Badlion Client.exe')
+    foreach ($game in @($script:Store.games)) {
+        if (-not $game) { continue }
+        $nameKey = ''
+        try { $nameKey = Get-GameNameKey ([string]$game.name) } catch { $nameKey = '' }
+        if ($nameKey -ne 'minecraft') { continue }
+        if (Test-MinecraftLauncherTitle ([string]$game.name)) {
+            $game.name = 'Minecraft'
+            $changed = $true
+        }
+        $exePath = ''
+        try { if ($game.exePath) { $exePath = [string]$game.exePath } } catch { $exePath = '' }
+        if ($exePath -and ((Test-MinecraftLauncherExe $exePath) -or (Test-MinecraftLauncherInstall $exePath) -or (Test-MinecraftHostedHelperExe $exePath))) {
+            $game.exePath = ''
+            $changed = $true
+        }
+        $installDir = ''
+        try { if ($game.installDir) { $installDir = [string]$game.installDir } } catch { $installDir = '' }
+        if ($installDir -and (Test-MinecraftLauncherInstall $installDir)) {
+            $game.installDir = Get-MinecraftGameInstallDir
+            $changed = $true
+        }
+        $kept = New-Object System.Collections.Generic.List[string]
+        $stripped = $false
+        foreach ($exeName in @(Convert-StringArray $game.exeNames)) {
+            if ((Test-MinecraftLauncherExe $exeName) -or (Test-MinecraftHostedHelperExe $exeName)) { $stripped = $true; continue }
+            if ($exeName -and -not $kept.Contains($exeName)) { [void]$kept.Add($exeName) }
+        }
+        foreach ($exeName in $gameExes) {
+            if (-not $kept.Contains($exeName)) { [void]$kept.Add($exeName); $stripped = $true }
+        }
+        if ($stripped) {
+            $game.exeNames = @($kept)
+            $changed = $true
+        }
+    }
+    return $changed
+}
+
 function Test-MinecraftFamilyExe {
     param([string]$Name)
     if (-not $Name) { return $false }
@@ -1268,6 +1367,11 @@ function Merge-IncomingGameOntoExisting {
     param($Existing, $Incoming)
     if (-not $Existing -or -not $Incoming) { return $Existing }
     Merge-LocalGameFields $Existing $Incoming
+    try {
+        if (Test-MinecraftLauncherTitle ([string]$Existing.name)) {
+            Set-NoteProperty $Existing 'name' 'Minecraft'
+        }
+    } catch {}
     foreach ($name in @('exePath', 'installDir', 'launchUrl', 'appId', 'platform')) {
         $have = ''
         $extra = ''

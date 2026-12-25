@@ -3,6 +3,10 @@ $script:ActiveGameDetailAt = [datetime]::MinValue
 $script:ActiveGameDetailId = ''
 $script:WarThunderWasInBattle = $false
 $script:WarThunderBattleGameId = ''
+$script:WarThunderLastVehicle = ''
+$script:WarThunderInstallDir = ''
+$script:WarThunderUnitNames = $null
+$script:WarThunderUnitNamesStamp = ''
 
 function Test-GameIsWarThunder {
     param($Game)
@@ -61,13 +65,356 @@ function Add-PlaylogDetailPart {
     else { [void]$Parts.Add($text) }
 }
 
-function Format-WarThunderVehicleName {
+function Test-WarThunderPlaceholderVehicle {
+    param($Value)
+    $text = Get-PlaylogDetailText $Value
+    if (-not $text) { return $false }
+    $text = $text -replace '\\', '/'
+    if ($text.Contains('/')) {
+        $leaf = @($text -split '/' | Where-Object { $_ })
+        if ($leaf.Count -gt 0) { $text = [string]$leaf[-1] }
+    }
+    $text = ($text -replace '[_-]', ' ' -replace '\s+', ' ').Trim()
+    if ($text -match '^(?i)dummy(\s+.+)?$') { return $true }
+    return $false
+}
+
+function Get-WarThunderUnitId {
     param($Value)
     $text = Get-PlaylogDetailText $Value
     if (-not $text) { return '' }
+    $text = $text -replace '\\', '/'
+    $text = $text.Trim()
+    if (-not $text) { return '' }
+    return $text
+}
+
+function Get-WarThunderUnitLeafId {
+    param([string]$UnitId)
+    if (-not $UnitId) { return '' }
+    $leaf = @($UnitId -split '/' | Where-Object { $_ })
+    if ($leaf.Count -gt 0) { return [string]$leaf[-1] }
+    return $UnitId
+}
+
+function ConvertTo-WarThunderDisplayName {
+    param($Value)
+    $text = Get-PlaylogDetailText $Value
+    if (-not $text) { return '' }
+    $text = [regex]::Replace($text, '[\uE000-\uF8FF\u2400-\u243F]', '')
+    $text = [regex]::Replace($text, '[\u200B-\u200D\uFEFF]', '')
+    # Rank, nation, and event markers in units.csv, such as ▂, ◄, ☢, and ⋠.
+    $text = [regex]::Replace($text, '[\u2580-\u259F\u25A0-\u25FF\u2622\u22E0]', '')
+    $text = ($text -replace '\s+', ' ').Trim()
+    if ($text -match '^(?i)(\.|…|\.\.\.)$') { return '' }
+    return $text
+}
+
+function Get-WarThunderUnitNameMapPath {
+    $dir = $PSScriptRoot
+    if (-not $dir -and $script:Root) { $dir = Join-Path $script:Root 'src' }
+    if (-not $dir) { return '' }
+    return (Join-Path $dir 'warthunder-unit-names.json')
+}
+
+function Read-WarThunderUtf8Text {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    try {
+        return [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding $false))
+    } catch {
+        return ''
+    }
+}
+
+function Get-WarThunderCsvFields {
+    param([string]$Line)
+    $fields = New-Object System.Collections.Generic.List[string]
+    if (-not $Line) { return $fields }
+    $i = 0
+    $n = $Line.Length
+    while ($i -lt $n) {
+        if ($Line[$i] -eq [char]'"') {
+            $i++
+            $value = New-Object System.Text.StringBuilder
+            while ($i -lt $n) {
+                if ($Line[$i] -eq [char]'"') {
+                    if (($i + 1) -lt $n -and $Line[$i + 1] -eq [char]'"') {
+                        [void]$value.Append('"')
+                        $i += 2
+                        continue
+                    }
+                    $i++
+                    break
+                }
+                [void]$value.Append($Line[$i])
+                $i++
+            }
+            [void]$fields.Add($value.ToString())
+            if ($i -lt $n -and $Line[$i] -eq ';') { $i++; continue }
+            break
+        }
+        $j = $Line.IndexOf(';', $i)
+        if ($j -lt 0) {
+            [void]$fields.Add($Line.Substring($i))
+            break
+        }
+        [void]$fields.Add($Line.Substring($i, $j - $i))
+        $i = $j + 1
+    }
+    return $fields
+}
+
+function Test-WarThunderClassLabel {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    $text = ($Name -replace '\s+', ' ').Trim().ToLowerInvariant()
+    $labels = @(
+        'aaa', 'aa', 'spg', 'vehicle', 'artillery', 'carrier', 'ship', 'medium tank', 'light tank', 'heavy tank',
+        'armored car', 'armoured car', 'tank destroyer', 'aircraft', 'cargo ship', 'landing craft', 'tank',
+        'destroyer', 'battleship', 'light cruiser', 'heavy cruiser', 'light carrier', 'patrol boat', 'boat',
+        'search light', 'base building', 'airfield', 'flag', 'cargo truck', 'truck', 'coastal artillery',
+        'bombing point', 'runway', 'spaa', 'infantry tank'
+    )
+    return ($labels -contains $text)
+}
+
+function Test-WarThunderGenericUnitName {
+    param([string]$Name)
+    if (-not $Name) { return $true }
+    if (Test-WarThunderClassLabel $Name) { return $true }
+    $text = ($Name -replace '\s+', ' ').Trim()
+    if ($text -match '^(?i)(uss tls|n[°o]\s*\d+|25 pdr ordnance qf|25 pdr oqf|japonez|giapponese|taa)$') { return $true }
+    if ($text -match '^(?i)(tun\b|obuzier\b|motociclet)') { return $true }
+    if ($text -notmatch '[A-Za-z]') { return $true }
+    if ($text -match '^(?i)(nákladní loď|nakladni lod|nave da trasporto.*|nave da sbarco.*|cargou.*|cargo|ambulanza.*|ambulanță.*|motocicletta.*|motociletă.*|motocicleta.*|veicolo.*|vehicul.*|vozidlo|fahrzeug|semovente|panzerjäger|carro leggero|carro medio.*|carro pesante.*|portaerei.*|portavion.*|artiglieria.*|antiaerea|dělostřelectvo|samohybné dělo|dělo|automobil|tun antiaerian(?!.*\d)|navă de debarcare.*|vas .*debarcare.*|landing ship tank|antiaérien|anti-aérien|artillerie|véhicule|véhicule blindé|char léger|char moyen|char lourd|canon automoteur|porte-avion|barge de débarquement|transportowiec|statek towarowy|giapponese|usa|uk|ussr)$') {
+        return $true
+    }
+    return $false
+}
+
+function ConvertTo-WarThunderShortUnitName {
+    param([string]$Name)
+    $text = ConvertTo-WarThunderDisplayName $Name
+    if (-not $text) { return '' }
+    $text = [regex]::Replace($text, '(?i)^(medium tank|light tank|heavy tank|infantry tank)\s+', '')
+    $text = [regex]::Replace($text, '(?i)^(camion de marfă|camion cisternă|camion|autobotte)\s+', '')
+    return $text.Trim()
+}
+
+function Get-WarThunderAlternateUnitName {
+    param($Rows, [string]$UnitId)
+    if (-not $Rows) { return '' }
+    $candidates = New-Object System.Collections.Generic.List[object]
+    $rowList = New-Object System.Collections.Generic.List[object]
+    if ($Rows -is [System.Collections.IEnumerable] -and -not ($Rows -is [string]) -and -not ($Rows -is [hashtable])) {
+        foreach ($row in $Rows) { [void]$rowList.Add($row) }
+    } else {
+        [void]$rowList.Add($Rows)
+    }
+    foreach ($row in $rowList) {
+        $kind = [string]$row.kind
+        $fields = @($row.fields)
+        $rank = 3
+        if ($kind -eq '0') { $rank = 1 }
+        elseif ($kind -eq 'shop') { $rank = 2 }
+        # CSV fields: 0 id, 1 English, 3 Italian, 8 Czech, 18 Romanian.
+        foreach ($col in @(3, 18, 8)) {
+            if ($fields.Count -le $col) { continue }
+            $name = ConvertTo-WarThunderShortUnitName $fields[$col]
+            if (-not $name -or (Test-WarThunderGenericUnitName $name)) { continue }
+            if ($UnitId -match '90mm' -and $name -match '(?i)25\s*pdr') { continue }
+            [void]$candidates.Add(@{ rank = $rank; col = $col; name = $name })
+        }
+        # Some ship rows keep the real name only in the Chinese columns.
+        foreach ($col in @(10, 19)) {
+            if ($fields.Count -le $col) { continue }
+            $raw = ConvertTo-WarThunderDisplayName $fields[$col]
+            if ($raw -match '樫野') { [void]$candidates.Add(@{ rank = $rank; col = 3; name = 'Kashino' }) }
+            if ($raw -match '俄亥俄') { [void]$candidates.Add(@{ rank = $rank; col = 3; name = 'SS Ohio' }) }
+        }
+    }
+    if ($candidates.Count -eq 0) { return '' }
+
+    $preferred = $null
+    foreach ($item in $candidates) {
+        $name = [string]$item.name
+        if ($name -match '(?i)(flakvierling|gepard|kübelwagen|harley-davidson|dodge wc54|liberty|daihacu|^lst$)') {
+            if (-not $preferred -or [int]$item.rank -lt [int]$preferred.rank) { $preferred = $item }
+        }
+    }
+    if ($preferred) { return [string]$preferred.name }
+
+    $ordered = @($candidates | Sort-Object @{ Expression = { [int]$_.rank } }, @{ Expression = {
+        $col = [int]$_.col
+        if ($col -eq 3) { 0 } elseif ($col -eq 18) { 1 } else { 2 }
+    } })
+    $bestBare = $null
+    foreach ($item in $ordered) {
+        $name = [string]$item.name
+        if ($name -match '^(?i)m\d+[a-z0-9]*$') {
+            if (-not $bestBare) { $bestBare = $item }
+            continue
+        }
+        return $name
+    }
+    if ($bestBare) {
+        foreach ($item in $ordered) {
+            $name = [string]$item.name
+            if ($name -ne [string]$bestBare.name -and $name -match [regex]::Escape([string]$bestBare.name)) {
+                return $name
+            }
+        }
+        return [string]$bestBare.name
+    }
+    return ''
+}
+
+function Import-WarThunderUnitNamesFromCsv {
+    param([string]$Path, $Map)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path) -or -not $Map) { return }
+    $text = Read-WarThunderUtf8Text $Path
+    if (-not $text) { return }
+    $best = @{}
+    $rowsByUnit = @{}
+    foreach ($line in ($text -split "`r?`n")) {
+        if (-not $line) { continue }
+        $fields = @(Get-WarThunderCsvFields $line)
+        if ($fields.Count -lt 2) { continue }
+        $key = [string]$fields[0]
+        if (-not $key -or $key -eq '<ID|readonly|noverify>') { continue }
+        if ($key -notmatch '^(.*)_(shop|0|1)$') { continue }
+        $unit = [string]$Matches[1]
+        $kind = [string]$Matches[2]
+        if (-not $rowsByUnit.ContainsKey($unit)) { $rowsByUnit[$unit] = New-Object System.Collections.ArrayList }
+        [void]$rowsByUnit[$unit].Add(@{ kind = $kind; fields = $fields })
+        $name = ConvertTo-WarThunderDisplayName $fields[1]
+        if (-not $name) { continue }
+        $rank = 3
+        if ($kind -eq 'shop') { $rank = 1 }
+        elseif ($kind -eq '0') { $rank = 2 }
+        $prev = $best[$unit]
+        if ($prev -and [int]$prev.rank -le $rank) { continue }
+        $best[$unit] = @{ rank = $rank; name = $name }
+    }
+    foreach ($unit in @($best.Keys)) {
+        if ($unit -match '^(?i)dummy(_plane)?$') { continue }
+        $name = [string]$best[$unit].name
+        if (Test-WarThunderClassLabel $name) {
+            $alternate = Get-WarThunderAlternateUnitName $rowsByUnit[$unit] $unit
+            if ($alternate) { $name = $alternate }
+        }
+        $Map[$unit.ToLowerInvariant()] = $name
+        $leaf = Get-WarThunderUnitLeafId $unit
+        if ($leaf) {
+            $leafKey = $leaf.ToLowerInvariant()
+            # Path rows are often class labels such as SPG. Keep a leaf shop name if one is already stored.
+            if (-not $Map.ContainsKey($leafKey) -or $unit -notmatch '/') {
+                $Map[$leafKey] = $name
+            } elseif ((Test-WarThunderClassLabel ([string]$Map[$leafKey])) -and -not (Test-WarThunderClassLabel $name)) {
+                $Map[$leafKey] = $name
+            }
+        }
+    }
+}
+
+function Get-WarThunderLocalUnitsCsv {
+    $roots = New-Object System.Collections.Generic.List[string]
+    if ($script:WarThunderInstallDir) { [void]$roots.Add([string]$script:WarThunderInstallDir) }
+    foreach ($root in @($roots)) {
+        if (-not $root) { continue }
+        foreach ($rel in @('lang\units.csv', 'lang/units.csv', 'lang.vromfs.bin_u\lang\units.csv', 'lang.vromfs.bin_u/lang/units.csv')) {
+            $path = Join-Path $root $rel
+            if (Test-Path -LiteralPath $path) { return $path }
+        }
+    }
+    return ''
+}
+
+function Initialize-WarThunderUnitNames {
+    $bundled = Get-WarThunderUnitNameMapPath
+    $local = Get-WarThunderLocalUnitsCsv
+    $stamp = $bundled + '|' + $local + '|' + [string]$script:WarThunderInstallDir
+    if ($script:WarThunderUnitNames -and $script:WarThunderUnitNamesStamp -eq $stamp) { return }
+
+    $map = @{}
+    $jsonText = Read-WarThunderUtf8Text $bundled
+    if ($jsonText) {
+        try {
+            $parsed = $jsonText | ConvertFrom-Json
+            foreach ($prop in @($parsed.PSObject.Properties)) {
+                $name = ConvertTo-WarThunderDisplayName $prop.Value
+                if ($name) { $map[[string]$prop.Name.ToLowerInvariant()] = $name }
+            }
+        } catch {}
+    }
+    if ($local) { Import-WarThunderUnitNamesFromCsv $local $map }
+    $script:WarThunderUnitNames = $map
+    $script:WarThunderUnitNamesStamp = $stamp
+}
+
+function Get-WarThunderUnitDisplayName {
+    param($Value)
+    $unitId = Get-WarThunderUnitId $Value
+    if (-not $unitId) { return '' }
+    if (Test-WarThunderPlaceholderVehicle $unitId) { return '' }
+    Initialize-WarThunderUnitNames
+    $map = $script:WarThunderUnitNames
+    if (-not $map) { return '' }
+    $candidates = New-Object System.Collections.Generic.List[string]
+    # Prefer the leaf id. Path rows in units.csv are often class labels such as SPG or Carrier.
+    foreach ($key in @((Get-WarThunderUnitLeafId $unitId), $unitId)) {
+        if (-not $key) { continue }
+        [void]$candidates.Add($key)
+        $underscored = ($key -replace '\s+', '_')
+        if ($underscored -and $underscored -ne $key) { [void]$candidates.Add($underscored) }
+    }
+    foreach ($key in $candidates) {
+        $lookup = $key.ToLowerInvariant()
+        if ($map.ContainsKey($lookup)) {
+            $name = ConvertTo-WarThunderDisplayName $map[$lookup]
+            if ($name) { return $name }
+        }
+    }
+    return ''
+}
+
+function Format-WarThunderVehicleName {
+    param($Value)
+    $text = Get-WarThunderUnitId $Value
+    if (-not $text) { return '' }
+    if (Test-WarThunderPlaceholderVehicle $text) { return '' }
+    $display = Get-WarThunderUnitDisplayName $text
+    if ($display) { return $display }
+    $text = Get-WarThunderUnitLeafId $text
+    if (-not $text) { return '' }
+    if (Test-WarThunderPlaceholderVehicle $text) { return '' }
+    # Unit ids use a nation prefix such as ussr_ or us_. Keep names like su_30mkk.
+    if ($text -match '^(?i)(ussr|germ|usa|uk|jp|cn|it|fr|sw|il|us)[_-](.+)$') {
+        $rest = [string]$Matches[2]
+        if ($rest) { $text = $rest }
+    }
     $text = $text -replace '_', ' '
     $text = ($text -replace '\s+', ' ').Trim()
+    if ($text -match '^(?i)(ussr|germ|usa|uk|jp|cn|it|fr|sw|il|us)\s+(.+)$') {
+        $rest = [string]$Matches[2]
+        if ($rest) { $text = $rest.Trim() }
+    }
+    if (-not $text) { return '' }
+    if (Test-WarThunderPlaceholderVehicle $text) { return '' }
     return $text
+}
+
+function Select-WarThunderVehicleName {
+    param($State, $Indicators)
+    $candidates = New-Object System.Collections.Generic.List[object]
+    if ($Indicators) { [void]$candidates.Add($Indicators.type) }
+    if ($State) { [void]$candidates.Add($State.type) }
+    foreach ($candidate in $candidates) {
+        $name = Format-WarThunderVehicleName $candidate
+        if ($name) { return $name }
+    }
+    return ''
 }
 
 function Get-WarThunderMissionPhrase {
@@ -83,6 +430,7 @@ function Get-WarThunderMissionPhrase {
 function Reset-WarThunderBattleMemory {
     $script:WarThunderWasInBattle = $false
     $script:WarThunderBattleGameId = ''
+    $script:WarThunderLastVehicle = ''
 }
 
 function Get-WarThunderBattleDetail {
@@ -93,26 +441,33 @@ function Get-WarThunderBattleDetail {
 
     $valid = $false
     try { $valid = [bool]$state.valid } catch { $valid = $false }
-    if ($valid) { $script:WarThunderWasInBattle = $true }
+
+    # Ground vehicles keep /state valid false. /indicators valid means a vehicle is active.
+    $indicators = Get-PlaylogLocalJson 'http://127.0.0.1:8111/indicators'
+    $indicatorValid = $false
+    if ($indicators) {
+        try { $indicatorValid = [bool]$indicators.valid } catch { $indicatorValid = $false }
+    }
+
+    $inVehicle = $valid -or $indicatorValid
+    if ($inVehicle) { $script:WarThunderWasInBattle = $true }
 
     $mission = Get-PlaylogLocalJson 'http://127.0.0.1:8111/mission.json'
     $phrase = ''
     if ($mission) { $phrase = Get-WarThunderMissionPhrase $mission.status }
-    if (-not $valid) {
+    if (-not $inVehicle) {
         if (-not $script:WarThunderWasInBattle) { return $null }
         if ($phrase -ne 'Mission failed' -and $phrase -ne 'Mission complete') {
             $phrase = 'Left the battle'
         }
     }
 
-    $vehicle = Format-WarThunderVehicleName $state.type
-    if (-not $vehicle) {
-        $indicators = Get-PlaylogLocalJson 'http://127.0.0.1:8111/indicators'
-        $indicatorValid = $false
-        if ($indicators) {
-            try { $indicatorValid = [bool]$indicators.valid } catch { $indicatorValid = $false }
-        }
-        if ($indicatorValid) { $vehicle = Format-WarThunderVehicleName $indicators.type }
+    $vehicle = Select-WarThunderVehicleName $state $indicators
+    if ($vehicle) {
+        $script:WarThunderLastVehicle = $vehicle
+    } elseif ($script:WarThunderLastVehicle -and ($inVehicle -or $script:WarThunderWasInBattle)) {
+        # dummy_plane is the spawn/selection placeholder. Keep the last real name.
+        $vehicle = [string]$script:WarThunderLastVehicle
     }
 
     $parts = New-Object System.Collections.Generic.List[string]
@@ -148,6 +503,7 @@ function Update-ActiveGameDetail {
     }
     if ($script:WarThunderBattleGameId -ne $gameId) {
         $script:WarThunderWasInBattle = $false
+        $script:WarThunderLastVehicle = ''
         $script:WarThunderBattleGameId = $gameId
     }
     if ($script:ActiveGameDetailId -eq $gameId -and $script:ActiveGameDetailAt -and ((Get-Date) - [datetime]$script:ActiveGameDetailAt).TotalSeconds -lt 4) {
@@ -161,9 +517,18 @@ function Update-ActiveGameDetail {
 
     $detail = $null
     if (Test-GameIsWarThunder $game) {
+        $install = ''
+        try { if ($game.installDir) { $install = [string]$game.installDir } } catch { $install = '' }
+        if (-not $install) {
+            try {
+                if ($game.exePath) { $install = [System.IO.Path]::GetDirectoryName([string]$game.exePath) }
+            } catch { $install = '' }
+        }
+        $script:WarThunderInstallDir = $install
         try { $detail = Get-WarThunderBattleDetail } catch { $detail = $null }
     } else {
         Reset-WarThunderBattleMemory
+        $script:WarThunderInstallDir = ''
     }
 
     $script:ActiveGameDetail = $detail

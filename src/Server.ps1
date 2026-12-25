@@ -955,7 +955,19 @@ function Update-GameFields {
                 if (@('steam', 'epic', 'gog', 'riot', 'xbox', 'battlenet', 'manual') -contains $platform) { $game.platform = $platform }
             }
             'appId' { $game.appId = [string]$prop.Value }
-            'exePath' { $game.exePath = [string]$prop.Value }
+            'exePath' {
+                $nextExe = [string]$prop.Value
+                if ($nextExe -and ((Test-MinecraftLauncherExe $nextExe) -or (Test-MinecraftLauncherInstall $nextExe))) {
+                    if ((Get-GameNameKey ([string]$game.name)) -eq 'minecraft' -or (Test-MinecraftLauncherTitle ([string]$game.name))) {
+                        $game.name = 'Minecraft'
+                        $game.exePath = ''
+                    } else {
+                        $game.exePath = $nextExe
+                    }
+                } else {
+                    $game.exePath = $nextExe
+                }
+            }
             'installDir' { $game.installDir = [string]$prop.Value }
             'cover' {
                 $game.cover = [string]$prop.Value

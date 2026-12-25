@@ -8,6 +8,7 @@ function Test-ProcessMatch {
     $name = [string]$Proc.Name
     if (-not $name -or (Test-DeniedExe $name)) { return $false }
     if ($script:UtilityExes.ContainsKey($name.ToLowerInvariant())) { return $false }
+    if (Test-MinecraftLauncherExe $name) { return $false }
     # Minecraft / Roblox run under javaw, Store stubs, or their own launchers.
     # Match the game process only; a launcher window is not play.
     $hosted = ''

@@ -410,7 +410,7 @@ function Resolve-CandidateExe {
     param($Candidate)
     if ($Candidate.exePath -and (Test-Path -LiteralPath $Candidate.exePath)) {
         $fileName = [System.IO.Path]::GetFileName($Candidate.exePath)
-        if ((Get-HostedGameKind $Candidate) -and (Test-HostedLauncherExe $fileName)) {
+        if ((Get-HostedGameKind $Candidate) -and ((Test-HostedLauncherExe $fileName) -or (Test-MinecraftHostedHelperExe $fileName) -or (Test-MinecraftLauncherInstall $Candidate.exePath))) {
             $Candidate.exePath = ''
         } elseif (-not (Test-GenericExe $fileName) -and -not (Test-DeniedExe $fileName)) {
             $names = New-Object System.Collections.Generic.List[string]
@@ -423,6 +423,7 @@ function Resolve-CandidateExe {
         }
     }
     if (-not $Candidate.installDir -or -not (Test-Path -LiteralPath $Candidate.installDir)) { return $Candidate }
+    if ((Get-HostedGameKind $Candidate) -eq 'minecraft' -and (Test-MinecraftLauncherInstall $Candidate.installDir)) { return $Candidate }
     $files = @(Get-ExesUnder $Candidate.installDir 3)
     $best = $null
     $bestScore = -999
@@ -430,6 +431,7 @@ function Resolve-CandidateExe {
     $catalog = Find-CatalogEntry $Candidate.name $Candidate.appId
     foreach ($file in $files) {
         if ((Get-HostedGameKind $Candidate) -and (Test-HostedLauncherExe $file.Name)) { continue }
+        if ((Get-HostedGameKind $Candidate) -eq 'minecraft' -and (Test-MinecraftHostedHelperExe $file.Name)) { continue }
         $score = Get-ExeScore $file $Candidate.name
         if ($score -lt 0) { continue }
         if ($catalog) {
@@ -1317,14 +1319,22 @@ function Get-HostedGameKind {
     param($Game)
     if (-not $Game) { return '' }
     $key = ''
-    try { $key = Normalize-GameName ([string]$Game.name) } catch { $key = '' }
+    try { $key = Get-GameNameKey ([string]$Game.name) } catch { $key = '' }
     if (-not $key) {
-        try { $key = Get-GameNameKey ([string]$Game.name) } catch { $key = '' }
+        try { $key = Normalize-GameName ([string]$Game.name) } catch { $key = '' }
     }
+    if ($key -eq 'minecraftdungeons' -or $key.StartsWith('minecraftdungeons')) { return '' }
     if ($key -in @('minecraft', 'minecraftforwindows', 'minecraftwindows', 'minecraftlauncher', 'minecraftpreviewforwindows', 'minecraftpreview')) {
         return 'minecraft'
     }
     if ($key -eq 'roblox') { return 'roblox' }
+    $exePath = ''
+    $installDir = ''
+    try { if ($Game.exePath) { $exePath = [string]$Game.exePath } } catch { $exePath = '' }
+    try { if ($Game.installDir) { $installDir = [string]$Game.installDir } } catch { $installDir = '' }
+    if ((Test-MinecraftLauncherExe $exePath) -or (Test-MinecraftLauncherInstall $exePath) -or (Test-MinecraftLauncherInstall $installDir)) {
+        return 'minecraft'
+    }
     return ''
 }
 
@@ -1398,6 +1408,10 @@ function Test-HostedGameProcess {
     try { $path = [string]$Proc.ExecutablePath } catch { $path = '' }
     $lowerName = $name.ToLowerInvariant()
     if ($Kind -eq 'minecraft') {
+        if ($lowerName -eq 'gamelaunchhelper.exe') { return $false }
+        if ($path -and (Test-MinecraftLauncherInstall $path) -and $lowerName -notin @('java.exe', 'javaw.exe', 'minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) {
+            return $false
+        }
         if ($lowerName -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) { return $true }
         if ($lowerName -in @('java.exe', 'javaw.exe')) { return (Test-MinecraftJavaEvidence $Proc) }
         if ($path) {
@@ -1526,8 +1540,7 @@ function Add-Minecraft {
     } catch {}
 
     if (-not $found) { return }
-    if (-not $installDir -and $launcher) { $installDir = Split-Path -Parent $launcher }
-    if (-not $installDir -and $storeLauncher) { $installDir = $storeLauncher }
+    # The launcher folder is not the game. Java lives in .minecraft; Bedrock lives in its own install.
     Add-IndexGame (New-Candidate -Name 'Minecraft' -Platform 'manual' -InstallDir $installDir -ExePath $exePath -ExeNames $gameExeNames -Tags @('sandbox') -Installed $true)
 }
 
@@ -1778,6 +1791,25 @@ function Identify-Executable {
     if (-not (Test-Path -LiteralPath $resolved)) {
         return [ordered]@{ match = $null; matches = @(); error = 'File not found' }
     }
+    $exeName = [System.IO.Path]::GetFileName($resolved)
+    if ((Test-MinecraftLauncherExe $exeName) -or (Test-MinecraftLauncherInstall $resolved)) {
+        $owner = $null
+        foreach ($candidate in @($script:Index)) {
+            if ((Get-HostedGameKind $candidate) -eq 'minecraft') { $owner = $candidate; break }
+        }
+        if (-not $owner) {
+            $install = Get-MinecraftGameInstallDir
+            $owner = New-Candidate -Name 'Minecraft' -Platform 'manual' -InstallDir $install -ExeNames @('Minecraft.Windows.exe', 'Lunar Client.exe', 'Badlion Client.exe') -Tags @('sandbox') -Installed $true
+        }
+        $published = Publish-Candidate $owner
+        $published.exePath = $(if ($owner.exePath -and -not (Test-MinecraftLauncherExe ([string]$owner.exePath)) -and -not (Test-MinecraftLauncherInstall ([string]$owner.exePath)) -and -not (Test-MinecraftHostedHelperExe ([string]$owner.exePath))) { [string]$owner.exePath } else { '' })
+        $published.name = 'Minecraft'
+        return [ordered]@{
+            match = $published
+            matches = @($published)
+            path = $resolved
+        }
+    }
     $owner = Find-IndexOwner $resolved
     if (-not $owner) {
         $steam = Find-SteamContext $resolved
@@ -1799,7 +1831,6 @@ function Identify-Executable {
         if (-not $owner.exePath) { $owner.exePath = $resolved }
         $found.Add((Publish-Candidate $owner))
     }
-    $exeName = [System.IO.Path]::GetFileName($resolved)
     $catalog = Find-CatalogByExe $exeName
     if ($catalog) {
         $found.Add((Publish-Candidate (New-Candidate -Name $catalog.name -Platform $(if ($catalog.platform) { [string]$catalog.platform } else { 'manual' }) -AppId ([string]$catalog.appId) -ExePath $resolved -InstallDir (Split-Path -Parent $resolved) -ExeNames @($exeName) -Tags $catalog.tags -Installed $true)))
@@ -1849,6 +1880,7 @@ function Get-ProcessSuggestions {
         if ($ignored.ContainsKey($lower)) { continue }
         if (Test-DeniedExe $name) { continue }
         if (Test-HostedLauncherExe $name) { continue }
+        if ($path -and (Test-MinecraftLauncherInstall $path) -and $lower -notin @('javaw.exe', 'java.exe', 'minecraft.windows.exe')) { continue }
         $hostedName = ''
         if ($lower -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) { $hostedName = 'Minecraft' }
         elseif ($lower -in @('robloxplayerbeta.exe', 'windows10universal.exe') -and (Test-HostedGameProcess 'roblox' $null $proc)) { $hostedName = 'Roblox' }
@@ -2070,6 +2102,18 @@ function New-GameFromCandidate {
     $name = $(if ($Item.name) { [string]$Item.name.Trim() } else { '' })
     if (-not $name) { throw 'A game needs a name.' }
     if ($name.Length -gt 140) { $name = $name.Substring(0, 140) }
+    if (Test-MinecraftLauncherTitle $name) { $name = 'Minecraft' }
+    try {
+        if ($Item.exePath -and ((Test-MinecraftLauncherExe ([string]$Item.exePath)) -or (Test-MinecraftLauncherInstall ([string]$Item.exePath)))) {
+            $Item.exePath = ''
+            if (-not $Item.installDir -or (Test-MinecraftLauncherInstall ([string]$Item.installDir))) {
+                $Item.installDir = Get-MinecraftGameInstallDir
+            }
+            if (-not $Item.exeNames -or @(Convert-StringArray $Item.exeNames).Count -eq 0 -or (@(Convert-StringArray $Item.exeNames) | Where-Object { Test-MinecraftLauncherExe $_ })) {
+                $Item.exeNames = @('Minecraft.Windows.exe', 'Lunar Client.exe', 'Badlion Client.exe')
+            }
+        }
+    } catch {}
     $platform = $(if ($Item.platform) { [string]$Item.platform } else { 'manual' })
     $allowed = @('steam', 'epic', 'gog', 'riot', 'xbox', 'battlenet', 'ubisoft', 'ea', 'manual')
     if ($allowed -notcontains $platform) { $platform = 'manual' }
@@ -2197,6 +2241,9 @@ function Repair-Library {
     $changed = $false
     try {
         if (Repair-MinecraftDungeonsSplit) { $changed = $true }
+    } catch {}
+    try {
+        if (Repair-MinecraftLauncherRows) { $changed = $true }
     } catch {}
     $games = @($script:Store.games)
     $start = [Math]::Max(0, $Offset)
