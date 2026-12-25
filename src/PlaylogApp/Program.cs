@@ -124,10 +124,15 @@ namespace Playlog
         bool exitAnimating;
         bool webViewHooked;
         bool appPainted;
+        bool appNavigationSucceeded;
+        bool trackingAppNavigation;
+        ulong appNavigationId;
         bool bootFailsafeArmed;
         bool historyLocked;
         bool restoringApp;
         bool recovering;
+        bool restartPromptOpen;
+        string lastNavigationUri;
         BackMessageFilter backFilter;
         Process trackerProc;
         int trackerStarts;
@@ -354,7 +359,8 @@ namespace Playlog
             view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             try { view.CoreWebView2.Settings.IsSwipeNavigationEnabled = false; } catch { }
             try { view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(HistoryLockScript); } catch { }
-            // Paint is confirmed from Source / SourceChanged, not NavigationCompleted cancel.
+            // Paint is confirmed from the loopback document, including a successful
+            // NavigationCompleted when Source is still catching up.
             view.CoreWebView2.NavigationStarting += OnNavigationStarting;
             view.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
             view.CoreWebView2.SourceChanged += OnSourceChanged;
@@ -483,7 +489,17 @@ namespace Playlog
             try
             {
                 string uri = e.Uri ?? "";
-                if (IsAppDocument(uri)) return;
+                lastNavigationUri = uri;
+                if (IsAppDocument(uri))
+                {
+                    // Match the later completion to this navigation. A stale
+                    // about:blank completion must not count as the library.
+                    appNavigationId = e.NavigationId;
+                    trackingAppNavigation = true;
+                    return;
+                }
+                trackingAppNavigation = false;
+                appNavigationSucceeded = false;
                 if (!appNavigated && !appPainted) return;
                 e.Cancel = true;
                 BeginInvoke(new Action(RestoreMainScreen));
@@ -519,6 +535,10 @@ namespace Playlog
         {
             try
             {
+                // A successful loopback navigation means the library document is up,
+                // even if CoreWebView2.Source is still blank or stale.
+                if (trackingAppNavigation && e.NavigationId == appNavigationId)
+                    appNavigationSucceeded = e.IsSuccess;
                 // Handoff is ready-poll → Navigate(AppUrl). Do not treat cancel/success
                 // as the splash→app gate; splash completion can fire after Navigate.
                 if (MaybeFinishAppPaint()) return;
@@ -537,12 +557,38 @@ namespace Playlog
                 || source.IndexOf("localhost:48123", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        string CurrentDocumentSource()
+        {
+            try
+            {
+                if (view != null && view.CoreWebView2 != null)
+                {
+                    string core = view.CoreWebView2.Source ?? "";
+                    if (!string.IsNullOrEmpty(core) && !string.Equals(core, "about:blank", StringComparison.OrdinalIgnoreCase))
+                        return core;
+                }
+            }
+            catch { }
+            try
+            {
+                if (view != null && view.Source != null)
+                {
+                    string control = view.Source.ToString();
+                    if (!string.IsNullOrEmpty(control) && !string.Equals(control, "about:blank", StringComparison.OrdinalIgnoreCase))
+                        return control;
+                }
+            }
+            catch { }
+            return "";
+        }
+
         bool AppDocumentLoaded()
         {
             try
             {
                 if (view == null || view.CoreWebView2 == null) return false;
-                return IsAppDocument(view.CoreWebView2.Source ?? "");
+                if (IsAppDocument(CurrentDocumentSource())) return true;
+                return appNavigationSucceeded && IsAppDocument(lastNavigationUri);
             }
             catch { return false; }
         }
@@ -550,12 +596,16 @@ namespace Playlog
         bool MaybeFinishAppPaint()
         {
             if (!AppDocumentLoaded()) return false;
+            bool firstPaint = !appPainted;
             appNavigated = true;
             appPainted = true;
             recoveryPending = false;
             recovering = false;
+            restartPromptOpen = false;
             ClearRecoverMarker();
             status.Visible = false;
+            // Drop any boot failsafe that was armed before this document painted.
+            if (firstPaint) bootFailsafeGen++;
             KeepMainScreen();
             return true;
         }
@@ -610,6 +660,8 @@ namespace Playlog
                 {
                     appNavigated = false;
                     appPainted = false;
+                    appNavigationSucceeded = false;
+                    trackingAppNavigation = false;
                     historyLocked = false;
                     webViewHooked = false;
                     RecoverFromFailure();
@@ -625,7 +677,20 @@ namespace Playlog
                 try { BeginInvoke(new Action(RecoverFromFailure)); } catch { }
                 return;
             }
-            if (quitting || recovering) return;
+            if (quitting) return;
+            // The library can already be on screen while Source lags or a failsafe
+            // timer is still running. That is a successful start, not a recovery.
+            if (appPainted)
+            {
+                status.Visible = false;
+                return;
+            }
+            if (AppDocumentLoaded())
+            {
+                MaybeFinishAppPaint();
+                return;
+            }
+            if (recovering) return;
             recovering = true;
             bool alreadyRetried = recoveryPending || RecoverMarkerExists();
             if (!alreadyRetried)
@@ -637,31 +702,102 @@ namespace Playlog
             AskWhetherToRestart();
         }
 
+        bool FinishIfAppAlreadyShowing()
+        {
+            if (appPainted)
+            {
+                recovering = false;
+                restartPromptOpen = false;
+                status.Visible = false;
+                return true;
+            }
+            if (AppDocumentLoaded()) return MaybeFinishAppPaint();
+            return false;
+        }
+
         void AskWhetherToRestart()
         {
-            ForceShowForError();
-            ShowStatus("Playlog could not start.");
-            DialogResult answer = MessageBox.Show(
-                this,
-                "Playlog could not start. Restart Playlog?",
-                "Playlog",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button1);
-            if (answer == DialogResult.Yes)
+            if (FinishIfAppAlreadyShowing()) return;
+            if (restartPromptOpen) return;
+            restartPromptOpen = true;
+            // MessageBox runs a nested loop. Showing it from a WebView2 callback
+            // leaves Yes/No unable to receive clicks, so open it after this turn.
+            try
             {
-                WriteRecoverMarker();
-                RelaunchDesktop();
-                return;
+                BeginInvoke(new Action(ShowRestartPrompt));
             }
-            recoveryPending = true;
-            recovering = false;
-            ClearRecoverMarker();
-            ShowStatus("Playlog could not start. Restart it from the tray, or quit and open Playlog again.");
+            catch
+            {
+                restartPromptOpen = false;
+                ShowRestartPrompt();
+            }
+        }
+
+        void ShowRestartPrompt()
+        {
+            bool hidView = false;
+            try
+            {
+                if (quitting) return;
+                if (FinishIfAppAlreadyShowing()) return;
+                ForceShowForError();
+                ShowStatus("Playlog could not start.");
+                // WebView2 owns a child HWND that can sit above the dialog and
+                // swallow Yes/No. Hide it while the prompt is open.
+                try
+                {
+                    if (view != null)
+                    {
+                        view.Enabled = false;
+                        if (view.Visible)
+                        {
+                            view.Visible = false;
+                            hidView = true;
+                        }
+                    }
+                }
+                catch { }
+                DialogResult answer = MessageBox.Show(
+                    this,
+                    "Playlog could not start. Restart Playlog?",
+                    "Playlog",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button1);
+                if (answer == DialogResult.Yes)
+                {
+                    WriteRecoverMarker();
+                    RelaunchDesktop();
+                    return;
+                }
+                recoveryPending = true;
+                recovering = false;
+                ClearRecoverMarker();
+                if (FinishIfAppAlreadyShowing()) return;
+                ShowStatus("Playlog could not start. Restart it from the tray, or quit and open Playlog again.");
+            }
+            finally
+            {
+                if (view != null)
+                {
+                    try { view.Enabled = true; } catch { }
+                    if (hidView)
+                    {
+                        try { view.Visible = true; } catch { }
+                    }
+                }
+                restartPromptOpen = false;
+            }
         }
 
         void RelaunchDesktop()
         {
+            if (FinishIfAppAlreadyShowing())
+            {
+                quitting = false;
+                recovering = false;
+                return;
+            }
             quitting = true;
             recovering = true;
             try { tray.Visible = false; } catch { }
@@ -769,6 +905,9 @@ namespace Playlog
             view.SendToBack();
             status.BringToFront();
             status.Visible = true;
+            appNavigationSucceeded = false;
+            trackingAppNavigation = false;
+            lastNavigationUri = "";
         }
 
         static void ClearWebViewLockFiles(string profile)
@@ -897,7 +1036,7 @@ namespace Playlog
         void OnNavWatchdog(int gen)
         {
             if (gen != navWatchGen || quitting) return;
-            if (MaybeFinishAppPaint()) return;
+            if (appPainted || MaybeFinishAppPaint()) return;
             if (appNavTries < 3)
             {
                 appNavTries++;
@@ -923,7 +1062,7 @@ namespace Playlog
         void OnBootFailsafe(int gen)
         {
             if (gen != bootFailsafeGen || quitting) return;
-            if (MaybeFinishAppPaint()) return;
+            if (appPainted || MaybeFinishAppPaint()) return;
             ForceOpenAppUi();
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -933,7 +1072,7 @@ namespace Playlog
                     BeginInvoke(new Action(delegate
                     {
                         if (gen != bootFailsafeGen || quitting) return;
-                        if (MaybeFinishAppPaint()) return;
+                        if (appPainted || MaybeFinishAppPaint()) return;
                         RecoverFromFailure();
                     }));
                 }

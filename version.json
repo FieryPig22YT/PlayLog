@@ -1,7 +1,7 @@
 {
-  "version": "1.4.54",
+  "version": "1.4.55",
   "notes": [
-    "The version is beside the main heading",
-    "Latest changes lists the notes"
+    "Playlog no longer shows could not start after the library is already open",
+    "The restart buttons can be clicked"
   ]
 }
