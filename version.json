@@ -1,6 +1,6 @@
 {
-  "version": "1.4.60",
+  "version": "1.4.61",
   "notes": [
-    "The library stays visible while scrolling"
+    "The window stays responsive while running games are matched"
   ]
 }

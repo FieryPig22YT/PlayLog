@@ -59,7 +59,7 @@ Static UI (web/index.html, app.js, i18n.js, styles.css)
 While Playlog is running it:
 
 1. Detects installed and owned games from local launcher caches and auto-adds them. Dismissed games stay out. **Search for missing games** runs that installed-game add again on demand.
-2. Matches running processes to library entries. Minecraft Java (`javaw.exe`) counts only when the process is actually Minecraft. A Minecraft Launcher shortcut or process is saved as Minecraft, and the launcher window does not count as play. Minecraft Dungeons stays a separate library game with its own hours. Roblox counts the player client. Other launcher windows do not count as play.
+2. Matches running processes to library entries. Each process is checked once, then compared with the library, and the local page is answered between those checks. Minecraft Java (`javaw.exe`) counts only when the process is actually Minecraft. A Minecraft Launcher shortcut or process is saved as Minecraft, and the launcher window does not count as play. Minecraft Dungeons stays a separate library game with its own hours. Roblox counts the player client. Other launcher windows do not count as play.
 3. Keeps an **open auto session** while the process lives (focus is not required).
 4. Shows a 1-second live clock in the UI for the active game.
 5. On stop, ends the session (short ones are discarded) and folds time into the game total.

@@ -3,36 +3,333 @@ $script:LastPoll = Get-Date
 $script:NextPoll = (Get-Date).AddSeconds(2)
 $script:TimeRemainder = 0.0
 
-function Test-ProcessMatch {
-    param($Game, $Proc)
-    $name = [string]$Proc.Name
-    if (-not $name -or (Test-DeniedExe $name)) { return $false }
-    if ($script:UtilityExes.ContainsKey($name.ToLowerInvariant())) { return $false }
-    if (Test-MinecraftLauncherExe $name) { return $false }
-    # Minecraft / Roblox run under javaw, Store stubs, or their own launchers.
-    # Match the game process only; a launcher window is not play.
+function Step-PlaylogTrackingClients {
+    # The accept loop is one thread. Answer queued page requests between scan chunks.
+    if (-not (Get-Command Drain-PlaylogClients -ErrorAction SilentlyContinue)) { return }
+    try { [void](Drain-PlaylogClients -Limit 8) } catch {}
+}
+
+function Get-PlaylogProcessStart {
+    param($Proc)
+    if (-not $Proc) { return $null }
+    try {
+        if ($null -eq $Proc.CreationDate) { return $null }
+        if ($Proc.CreationDate -is [datetime]) { return [datetime]$Proc.CreationDate }
+        return [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$Proc.CreationDate)
+    } catch {
+        return $null
+    }
+}
+
+function New-PlaylogTrackProcess {
+    param($Proc)
+    $name = ''
+    try { $name = [string]$Proc.Name } catch { $name = '' }
+    $lower = ''
+    if ($name) { $lower = $name.ToLowerInvariant() }
+    $path = ''
+    try { $path = [string]$Proc.ExecutablePath } catch { $path = '' }
+    $full = ''
+    $fullOk = $false
+    if ($path) {
+        try {
+            $full = [System.IO.Path]::GetFullPath($path)
+            $fullOk = $true
+        } catch {
+            $full = ''
+            $fullOk = $false
+        }
+    }
+    $denied = $true
+    if ($name) {
+        try { $denied = [bool](Test-DeniedExe $name) } catch { $denied = $true }
+    }
+    $launcherExe = $false
+    $hostedLauncher = $false
+    $generic = $false
+    if ($name) {
+        try { $launcherExe = [bool](Test-MinecraftLauncherExe $name) } catch { $launcherExe = $false }
+        try { $hostedLauncher = [bool](Test-HostedLauncherExe $name) } catch { $hostedLauncher = $false }
+        try { $generic = [bool](Test-GenericExe $name) } catch { $generic = $false }
+    }
+    $launcherInstall = $false
+    if ($path) {
+        try { $launcherInstall = [bool](Test-MinecraftLauncherInstall $path) } catch { $launcherInstall = $false }
+    }
+    $javaEvidence = $false
+    if ($lower -in @('java.exe', 'javaw.exe')) {
+        try { $javaEvidence = [bool](Test-MinecraftJavaEvidence $Proc) } catch { $javaEvidence = $false }
+    }
+    $stem = ''
+    if ($name) {
+        try { $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($name)) } catch { $stem = '' }
+    }
+    $processId = 0
+    try { $processId = [int]$Proc.ProcessId } catch { $processId = 0 }
+    $pathNorm = ''
+    if ($path) { $pathNorm = $path.ToLowerInvariant().Replace('/', '\') }
+    return [pscustomobject]@{
+        Name = $name
+        Lower = $lower
+        Path = $path
+        FullPath = $full
+        FullOk = $fullOk
+        PathNorm = $pathNorm
+        Denied = $denied
+        Utility = [bool]($lower -and $script:UtilityExes.ContainsKey($lower))
+        LauncherExe = $launcherExe
+        HostedLauncher = $hostedLauncher
+        Generic = $generic
+        Noise = [bool]($lower -and $script:NoiseExes.ContainsKey($lower))
+        LauncherInstall = $launcherInstall
+        JavaEvidence = $javaEvidence
+        Stem = $stem
+        ProcessId = $processId
+        Started = (Get-PlaylogProcessStart $Proc)
+    }
+}
+
+function New-PlaylogTrackGame {
+    param($Game)
     $hosted = ''
     try { $hosted = Get-HostedGameKind $Game } catch { $hosted = '' }
-    if ($hosted) { return [bool](Test-HostedGameProcess $hosted $Game $Proc) }
-    $path = [string]$Proc.ExecutablePath
-    if ($path) {
-        if ($Game.installDir -and (Test-UnderDir $path $Game.installDir)) { return $true }
-        if ($Game.exePath -and (Test-SamePath $path $Game.exePath)) { return $true }
+    $install = ''
+    try { if ($Game.installDir) { $install = [string]$Game.installDir } } catch { $install = '' }
+    $safe = $false
+    $root = ''
+    if ($install) {
+        try { $safe = [bool](Test-SafeDir $install) } catch { $safe = $false }
+        if ($safe) {
+            try { $root = Normalize-Dir $install } catch { $root = '' }
+        }
     }
-    if (Test-GenericExe $name) { return $false }
-    if ($script:NoiseExes.ContainsKey($name.ToLowerInvariant())) { return $false }
-    if ($Game.exePath -and ($name -ieq [System.IO.Path]::GetFileName([string]$Game.exePath))) { return $true }
+    $exePath = ''
+    try { if ($Game.exePath) { $exePath = [string]$Game.exePath } } catch { $exePath = '' }
+    $exeFull = ''
+    $exeFullOk = $false
+    $exeLeaf = ''
+    if ($exePath) {
+        try {
+            $exeFull = [System.IO.Path]::GetFullPath($exePath)
+            $exeFullOk = $true
+        } catch {
+            $exeFull = ''
+            $exeFullOk = $false
+        }
+        try { $exeLeaf = [System.IO.Path]::GetFileName($exePath) } catch { $exeLeaf = '' }
+    }
+    $names = @{}
     foreach ($exeName in @(Convert-StringArray $Game.exeNames)) {
-        if ($name -ieq $exeName) { return $true }
+        if (-not $exeName) { continue }
+        $names[$exeName.ToLowerInvariant()] = $true
     }
-    $stem = Normalize-GameName ([System.IO.Path]::GetFileNameWithoutExtension($name))
-    $gameKey = Normalize-GameName ([string]$Game.name)
-    if ($stem.Length -ge 4 -and $stem -eq $gameKey) { return $true }
-    # FiveM spawns versioned host processes (FiveM_b####_GTAProcess.exe) under the install tree.
-    if ($gameKey -eq 'fivem' -and $name -match '(?i)^FiveM(_b\d+)?_') { return $true }
-    # Counter-Strike 2 still briefly exposes csgo.exe on some installs.
-    if ($gameKey -eq 'counterstrike2' -and $name -match '(?i)^(cs2|csgo)\.exe$') { return $true }
+    $gameKey = ''
+    try { $gameKey = Normalize-GameName ([string]$Game.name) } catch { $gameKey = '' }
+    return [pscustomobject]@{
+        Hosted = $hosted
+        InstallDir = $install
+        SafeDir = $safe
+        Root = $root
+        ExePath = $exePath
+        ExeFull = $exeFull
+        ExeFullOk = $exeFullOk
+        ExeLeaf = $exeLeaf
+        ExeNames = $names
+        GameKey = $gameKey
+    }
+}
+
+function Test-PreparedUnderDir {
+    param($ProcInfo, $GameInfo)
+    if (-not $GameInfo -or -not $ProcInfo) { return $false }
+    if (-not $GameInfo.SafeDir -or -not $GameInfo.Root -or -not $ProcInfo.FullOk -or -not $ProcInfo.FullPath) { return $false }
+    return $ProcInfo.FullPath.StartsWith(($GameInfo.Root + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PreparedSamePath {
+    param($ProcInfo, $GameInfo)
+    if (-not $ProcInfo -or -not $GameInfo) { return $false }
+    if (-not $ProcInfo.Path -or -not $GameInfo.ExePath) { return $false }
+    if ($ProcInfo.FullOk -and $GameInfo.ExeFullOk) {
+        return $ProcInfo.FullPath.Equals($GameInfo.ExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    return $ProcInfo.Path -ieq $GameInfo.ExePath
+}
+
+function Test-PreparedHostedProcess {
+    param($GameInfo, $ProcInfo)
+    # Same rules as Test-HostedGameProcess. Launcher, path, and Java checks are already on the process.
+    $kind = ''
+    if ($GameInfo) { $kind = [string]$GameInfo.Hosted }
+    if (-not $ProcInfo -or -not $ProcInfo.Name) { return $false }
+    if ($ProcInfo.HostedLauncher) { return $false }
+    $lowerName = [string]$ProcInfo.Lower
+    $path = [string]$ProcInfo.Path
+    if ($kind -eq 'minecraft') {
+        if ($lowerName -eq 'gamelaunchhelper.exe') { return $false }
+        if ($path -and $ProcInfo.LauncherInstall -and $lowerName -notin @('java.exe', 'javaw.exe', 'minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) {
+            return $false
+        }
+        if ($lowerName -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) { return $true }
+        if ($lowerName -in @('java.exe', 'javaw.exe')) { return [bool]$ProcInfo.JavaEvidence }
+        if ($path) {
+            $norm = [string]$ProcInfo.PathNorm
+            $minecraftXbox = [bool]($norm -match '\\xboxgames\\minecraft( for windows| preview for windows| launcher)?(\\|$)')
+            $minecraftStore = [bool]($norm -match '\\windowsapps\\microsoft\.minecraft(uwp|windowsbeta)')
+            if ($minecraftXbox -and $lowerName -eq 'minecraft.windows.exe') { return $true }
+            if (($minecraftStore -or $minecraftXbox) -and $lowerName -like 'minecraft*.exe' -and -not $ProcInfo.HostedLauncher) {
+                return $true
+            }
+        }
+        if ($GameInfo.InstallDir -and $path -and (Test-PreparedUnderDir $ProcInfo $GameInfo) -and $lowerName -eq 'minecraft.windows.exe') { return $true }
+        return $false
+    }
+    if ($kind -eq 'roblox') {
+        if ($lowerName -eq 'robloxplayerbeta.exe') { return $true }
+        if ($lowerName -eq 'windows10universal.exe') {
+            if (-not $path) { return $true }
+            $norm = [string]$ProcInfo.PathNorm
+            return $norm.Contains('\roblox') -or $norm.Contains('robloxcorporation.roblox')
+        }
+        return $false
+    }
     return $false
+}
+
+function Test-PreparedProcessMatch {
+    param($GameInfo, $ProcInfo)
+    # Same order as the old pair match. A Minecraft Launcher process is not play.
+    if (-not $ProcInfo -or -not $GameInfo) { return $false }
+    if (-not $ProcInfo.Name -or $ProcInfo.Denied) { return $false }
+    if ($ProcInfo.Utility) { return $false }
+    if ($ProcInfo.LauncherExe) { return $false }
+    if ($GameInfo.Hosted) { return [bool](Test-PreparedHostedProcess $GameInfo $ProcInfo) }
+    if ($ProcInfo.Path) {
+        if ($GameInfo.InstallDir -and (Test-PreparedUnderDir $ProcInfo $GameInfo)) { return $true }
+        if ($GameInfo.ExePath -and (Test-PreparedSamePath $ProcInfo $GameInfo)) { return $true }
+    }
+    if ($ProcInfo.Generic) { return $false }
+    if ($ProcInfo.Noise) { return $false }
+    if ($GameInfo.ExeLeaf -and ($ProcInfo.Name -ieq $GameInfo.ExeLeaf)) { return $true }
+    if ($ProcInfo.Lower -and $GameInfo.ExeNames -and $GameInfo.ExeNames.ContainsKey($ProcInfo.Lower)) { return $true }
+    if ($ProcInfo.Stem -and $ProcInfo.Stem.Length -ge 4 -and $ProcInfo.Stem -eq $GameInfo.GameKey) { return $true }
+    # FiveM spawns versioned host processes (FiveM_b####_GTAProcess.exe) under the install tree.
+    if ($GameInfo.GameKey -eq 'fivem' -and $ProcInfo.Name -match '(?i)^FiveM(_b\d+)?_') { return $true }
+    # Counter-Strike 2 still briefly exposes csgo.exe on some installs.
+    if ($GameInfo.GameKey -eq 'counterstrike2' -and $ProcInfo.Name -match '(?i)^(cs2|csgo)\.exe$') { return $true }
+    return $false
+}
+
+function Test-ProcessMatch {
+    param($Game, $Proc)
+    # Minecraft / Roblox run under javaw, Store stubs, or their own launchers.
+    # Match the game process only; a launcher window is not play.
+    return [bool](Test-PreparedProcessMatch (New-PlaylogTrackGame $Game) (New-PlaylogTrackProcess $Proc))
+}
+
+function Find-PlaylogTrackingMatches {
+    param($Games, $ProcRows, [int]$Foreground)
+    # Keep this loop aligned with Test-PreparedProcessMatch. The pair helpers stay
+    # the readable rule set; this scan inlines them so one library pass does not
+    # spend many seconds in PowerShell calls. Queued HTTP is served every 32 checks.
+    $hits = New-Object System.Collections.Generic.List[object]
+    foreach ($game in $Games) {
+        $gameInfo = New-PlaylogTrackGame $game
+        $hosted = [string]$gameInfo.Hosted
+        $installDir = [string]$gameInfo.InstallDir
+        $safe = [bool]$gameInfo.SafeDir
+        $rootDir = [string]$gameInfo.Root
+        $underPrefix = ''
+        if ($safe -and $rootDir) { $underPrefix = $rootDir + '\' }
+        $exePath = [string]$gameInfo.ExePath
+        $exeFull = [string]$gameInfo.ExeFull
+        $exeFullOk = [bool]$gameInfo.ExeFullOk
+        $exeLeaf = [string]$gameInfo.ExeLeaf
+        $exeNames = $gameInfo.ExeNames
+        $gameKey = [string]$gameInfo.GameKey
+        $matched = $false
+        $hasForeground = $false
+        $earliest = $null
+        $checked = 0
+        foreach ($procInfo in $ProcRows) {
+            $checked++
+            if (($checked % 32) -eq 0) { Step-PlaylogTrackingClients }
+            $isMatch = $false
+            if ($procInfo -and $procInfo.Name -and -not $procInfo.Denied -and -not $procInfo.Utility -and -not $procInfo.LauncherExe) {
+                if ($hosted) {
+                    $lowerName = [string]$procInfo.Lower
+                    $path = [string]$procInfo.Path
+                    if (-not $procInfo.HostedLauncher) {
+                        if ($hosted -eq 'minecraft') {
+                            if ($lowerName -ne 'gamelaunchhelper.exe') {
+                                $blocked = $path -and $procInfo.LauncherInstall -and $lowerName -notin @('java.exe', 'javaw.exe', 'minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')
+                                if (-not $blocked) {
+                                    if ($lowerName -in @('minecraft.windows.exe', 'lunar client.exe', 'badlion client.exe', 'feather client.exe')) {
+                                        $isMatch = $true
+                                    } elseif ($lowerName -in @('java.exe', 'javaw.exe')) {
+                                        $isMatch = [bool]$procInfo.JavaEvidence
+                                    } else {
+                                        if ($path) {
+                                            $norm = [string]$procInfo.PathNorm
+                                            $minecraftXbox = [bool]($norm -match '\\xboxgames\\minecraft( for windows| preview for windows| launcher)?(\\|$)')
+                                            $minecraftStore = [bool]($norm -match '\\windowsapps\\microsoft\.minecraft(uwp|windowsbeta)')
+                                            if ($minecraftXbox -and $lowerName -eq 'minecraft.windows.exe') { $isMatch = $true }
+                                            elseif (($minecraftStore -or $minecraftXbox) -and $lowerName -like 'minecraft*.exe') { $isMatch = $true }
+                                        }
+                                        if (-not $isMatch -and $installDir -and $path -and $underPrefix -and $procInfo.FullOk -and $procInfo.FullPath -and $procInfo.FullPath.StartsWith($underPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and $lowerName -eq 'minecraft.windows.exe') {
+                                            $isMatch = $true
+                                        }
+                                    }
+                                }
+                            }
+                        } elseif ($hosted -eq 'roblox') {
+                            if ($lowerName -eq 'robloxplayerbeta.exe') {
+                                $isMatch = $true
+                            } elseif ($lowerName -eq 'windows10universal.exe') {
+                                if (-not $path) { $isMatch = $true }
+                                else {
+                                    $norm = [string]$procInfo.PathNorm
+                                    $isMatch = $norm.Contains('\roblox') -or $norm.Contains('robloxcorporation.roblox')
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if ($procInfo.Path) {
+                        if ($installDir -and $underPrefix -and $procInfo.FullOk -and $procInfo.FullPath -and $procInfo.FullPath.StartsWith($underPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $isMatch = $true
+                        } elseif ($exePath) {
+                            if ($procInfo.FullOk -and $exeFullOk) {
+                                if ($procInfo.FullPath.Equals($exeFull, [System.StringComparison]::OrdinalIgnoreCase)) { $isMatch = $true }
+                            } elseif ($procInfo.Path -ieq $exePath) {
+                                $isMatch = $true
+                            }
+                        }
+                    }
+                    if (-not $isMatch -and -not $procInfo.Generic -and -not $procInfo.Noise) {
+                        if ($exeLeaf -and ($procInfo.Name -ieq $exeLeaf)) { $isMatch = $true }
+                        elseif ($procInfo.Lower -and $exeNames -and $exeNames.ContainsKey($procInfo.Lower)) { $isMatch = $true }
+                        elseif ($procInfo.Stem -and $procInfo.Stem.Length -ge 4 -and $procInfo.Stem -eq $gameKey) { $isMatch = $true }
+                        elseif ($gameKey -eq 'fivem' -and $procInfo.Name -match '(?i)^FiveM(_b\d+)?_') { $isMatch = $true }
+                        elseif ($gameKey -eq 'counterstrike2' -and $procInfo.Name -match '(?i)^(cs2|csgo)\.exe$') { $isMatch = $true }
+                    }
+                }
+            }
+            if (-not $isMatch) { continue }
+            $matched = $true
+            if ([int]$procInfo.ProcessId -eq $Foreground) { $hasForeground = $true }
+            $started = $procInfo.Started
+            if ($started -and (-not $earliest -or $started -lt $earliest)) { $earliest = $started }
+        }
+        Step-PlaylogTrackingClients
+        if (-not $matched) { continue }
+        $hits.Add([pscustomobject]@{
+            Game = $game
+            HasForeground = $hasForeground
+            Started = $earliest
+        })
+    }
+    return $hits.ToArray()
 }
 
 function Close-OpenSessions {
@@ -77,15 +374,17 @@ function Test-ImportSession {
 function Get-MatchedProcessStart {
     param($Game, $Procs)
     $earliest = $null
+    $gameInfo = New-PlaylogTrackGame $Game
+    $index = 0
     foreach ($proc in @($Procs)) {
-        if (-not (Test-ProcessMatch $Game $proc)) { continue }
-        $started = $null
-        try {
-            if ($null -ne $proc.CreationDate) {
-                if ($proc.CreationDate -is [datetime]) { $started = [datetime]$proc.CreationDate }
-                else { $started = [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$proc.CreationDate) }
-            }
-        } catch { $started = $null }
+        $procInfo = $proc
+        if (-not ($proc -and $proc.PSObject -and $proc.PSObject.Properties['LauncherExe'] -and $proc.PSObject.Properties['JavaEvidence'])) {
+            $procInfo = New-PlaylogTrackProcess $proc
+        }
+        $index++
+        if (($index % 32) -eq 0) { Step-PlaylogTrackingClients }
+        if (-not (Test-PreparedProcessMatch $gameInfo $procInfo)) { continue }
+        $started = $procInfo.Started
         if (-not $started) { continue }
         if (-not $earliest -or $started -lt $earliest) { $earliest = $started }
     }
@@ -198,6 +497,15 @@ function Update-Tracking {
             $procs = @()
         }
     }
+    Step-PlaylogTrackingClients
+
+    $procRows = New-Object System.Collections.Generic.List[object]
+    $procIndex = 0
+    foreach ($proc in $procs) {
+        $procRows.Add((New-PlaylogTrackProcess $proc))
+        $procIndex++
+        if (($procIndex % 32) -eq 0) { Step-PlaylogTrackingClients }
+    }
 
     $foreground = 0
     try { $foreground = [int][Playlog.WinForeground]::Pid() } catch { $foreground = 0 }
@@ -207,32 +515,16 @@ function Update-Tracking {
     $runningStarts = @{}
     $runningSet = @{}
     $focused = $null
-    foreach ($game in $trackable) {
-        $matched = $false
-        $hasForeground = $false
-        $earliest = $null
-        foreach ($proc in $procs) {
-            if (-not (Test-ProcessMatch $game $proc)) { continue }
-            $matched = $true
-            if ([int]$proc.ProcessId -eq $foreground) { $hasForeground = $true }
-            # Capture CreationDate in the same pass (avoids a second full process scan per game).
-            try {
-                if ($null -ne $proc.CreationDate) {
-                    $started = $null
-                    if ($proc.CreationDate -is [datetime]) { $started = [datetime]$proc.CreationDate }
-                    else { $started = [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$proc.CreationDate) }
-                    if ($started -and (-not $earliest -or $started -lt $earliest)) { $earliest = $started }
-                }
-            } catch {}
-        }
-        if (-not $matched) { continue }
+    $found = Find-PlaylogTrackingMatches $trackable $procRows $foreground
+    foreach ($hit in $found) {
+        $game = $hit.Game
         $id = [string]$game.id
         $runningIds.Add($id)
         $runningGames.Add($game)
-        $runningStarts[$id] = $earliest
+        $runningStarts[$id] = $hit.Started
         $runningSet[$id] = $true
         # Credit while the process is alive — focus is only used to prefer which game is "now playing".
-        if ($hasForeground) { $focused = $game }
+        if ($hit.HasForeground) { $focused = $game }
     }
 
     # Launcher baseline FIRST: refresh Steam/import totals before opening or growing a local auto session.
@@ -307,6 +599,7 @@ function Update-Tracking {
 
 function Update-TrackingIfDue {
     if ((Get-Date) -lt $script:NextPoll) { return }
+    # Hold the next pass until this one returns, so a slow scan cannot start again immediately.
     $script:NextPoll = (Get-Date).AddSeconds(5)
     if (-not $script:NextPlaytimeSync -or (Get-Date) -ge $script:NextPlaytimeSync) {
         # Steam local cache is cheap; Epic network is cached ~30m inside Get-EpicApiPlaytimeMinutes.
@@ -330,6 +623,7 @@ function Update-TrackingIfDue {
             $script:DiscordRetry = (Get-Date).AddSeconds(5)
         }
     }
+    $script:NextPoll = (Get-Date).AddSeconds(5)
 }
 
 function Close-DanglingSessions {
