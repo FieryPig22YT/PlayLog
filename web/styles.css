@@ -281,11 +281,6 @@ body.page-hidden .ambient,
 body.page-hidden .blob {
   display: none;
 }
-.library-spacer {
-  grid-column: 1 / -1;
-  width: 100%;
-  pointer-events: none;
-}
 @keyframes blob-drift-a {
   0% { transform: translate3d(0, 0, 0) scale(1); border-radius: 42% 58% 50% 50% / 48% 42% 58% 52%; }
   50% { transform: translate3d(6%, 8%, 0) scale(1.08); border-radius: 54% 46% 42% 58% / 40% 56% 44% 60%; }

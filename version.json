@@ -1,7 +1,6 @@
 {
-  "version": "1.4.59",
+  "version": "1.4.60",
   "notes": [
-    "War Thunder shows the vehicle name",
-    "Minecraft Launcher is tracked as Minecraft"
+    "The library stays visible while scrolling"
   ]
 }
