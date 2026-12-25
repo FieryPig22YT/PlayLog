@@ -54,9 +54,7 @@ jobs:
           fi
 
           {
-            echo "Download **Playlog-Setup.exe** to install Playlog."
-            echo
-            echo "**Playlog-windows.zip** is the package in-app updates use. **Playlog.exe** is the desktop host for an existing install."
+            echo "$version"
             echo
             echo "The tag source zip is the repository source, not the installer. The repository stays public."
             echo

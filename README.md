@@ -98,7 +98,7 @@ In-app updates read the public GitHub Releases feed for this repo:
 
 ### Shipping a release
 
-Source of truth is **`version.json`**. Pushing a new `.version` to `main` runs `.github/workflows/release.yml`, which creates a GitHub Release whose tag/title are that version and whose body is `.notes`.
+Source of truth is **`version.json`**. Pushing a new `.version` to `main` runs `.github/workflows/release.yml`, which creates a GitHub Release whose tag and title are that version and whose changelog body starts with that version and then lists `.notes`.
 
 Keep these in sync every release:
 

@@ -35,6 +35,7 @@ export function DownloadView() {
         </article>
       </div>
       <h2 style={{ marginTop: 28 }}>Latest changes</h2>
+      <p className="lead">{release.version}</p>
       <ul className="notes">
         {release.notes.map((note) => (
           <li key={note}>{note}</li>
