@@ -1,6 +1,6 @@
 {
-  "version": "1.4.61",
+  "version": "1.4.62",
   "notes": [
-    "The window stays responsive while running games are matched"
+    "The Windows installer has a new dark purple interface"
   ]
 }
