@@ -27,7 +27,8 @@ SetupIconFile=..\playlog.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern hidebevels
+DisableWelcomePage=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
@@ -42,6 +43,22 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
+Source: "ui\playlog-btn-back.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-browse.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-cancel.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-finish.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-install.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-next-disabled.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-next.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-btn-start.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-fixed.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-library.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-logo.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-off.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-on.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-radio-off.png"; Flags: dontcopy noencryption
+Source: "ui\playlog-radio-on.png"; Flags: dontcopy noencryption
+
 Source: "..\Playlog.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\playlog.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Start-Playlog.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,3 +82,5 @@ Name: "{autodesktop}\Playlog"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Open Playlog"; Flags: nowait postinstall skipifsilent
+
+#include "PlaylogUI.iss"
