@@ -283,7 +283,15 @@ function Get-SnapshotETag {
     $rev = 0
     if ($script:StoreRevision) { $rev = [int]$script:StoreRevision }
     # Open-session seconds are advanced in the UI; ETag ignores them so quiet/live polls can 304.
-    $key = "$rev|$active|$disc|$detail"
+    $closedKey = [string]$script:ClosedProcessKey
+    $closedHash = ''
+    if ($closedKey) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $closedHash = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($closedKey)))).Replace('-', '')
+        } finally { $sha.Dispose() }
+    }
+    $key = "$rev|$active|$disc|$detail|$closedHash"
     return [pscustomobject]@{ Key = $key; ETag = ('"' + $key.Replace('|', '.') + '"') }
 }
 
@@ -531,6 +539,12 @@ function Invoke-Route {
 
     if (-not $path.StartsWith('/api/')) {
         Send-Json $Stream 404 @{ error = 'Not found' }
+        return
+    }
+
+    # Lightweight session data for the tray, including while the window is closed.
+    if ($method -eq 'GET' -and $path -eq '/api/tray') {
+        Send-Json $Stream 200 (Get-PlaylogTrayStatus)
         return
     }
 

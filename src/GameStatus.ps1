@@ -174,9 +174,17 @@ function Test-WarThunderClassLabel {
         'armored car', 'armoured car', 'tank destroyer', 'aircraft', 'cargo ship', 'landing craft', 'tank',
         'destroyer', 'battleship', 'light cruiser', 'heavy cruiser', 'light carrier', 'patrol boat', 'boat',
         'search light', 'base building', 'airfield', 'flag', 'cargo truck', 'truck', 'coastal artillery',
-        'bombing point', 'runway', 'spaa', 'infantry tank'
+        'bombing point', 'runway', 'spaa', 'infantry tank',
+        'light aa gun', 'light aa', 'light aaa', 'howitzer', 'mlrs', 'machine gun', 'light cargo ship'
     )
     return ($labels -contains $text)
+}
+
+function Test-WarThunderDisplayClassLabel {
+    param([string]$Name)
+    if (Test-WarThunderClassLabel $Name) { return $true }
+    if (-not $Name) { return $false }
+    return ($Name -match '^(?i)(cacciatorpediniere( urss)?|autocarro( da trasporto)?)$')
 }
 
 function Test-WarThunderGenericUnitName {
@@ -185,6 +193,7 @@ function Test-WarThunderGenericUnitName {
     if (Test-WarThunderClassLabel $Name) { return $true }
     $text = ($Name -replace '\s+', ' ').Trim()
     if ($text -match '^(?i)(uss tls|n[°o]\s*\d+|25 pdr ordnance qf|25 pdr oqf|japonez|giapponese|taa)$') { return $true }
+    if ($text -match '^(?i)(cacciatorpediniere( urss)?|autocarro( da trasporto)?|torp\u00E9doborec|distrug\u0103tor.*|de trasport|lehk\u00E1 n\u00E1kladn\u00ED lo\u010F|lanciarazzi|obice|mitragliatrice|mitralier\u0103|aa leggera|aa legggera|artillerie katiu.*|mlrs|lrm)$') { return $true }
     if ($text -match '^(?i)(tun\b|obuzier\b|motociclet)') { return $true }
     if ($text -notmatch '[A-Za-z]') { return $true }
     if ($text -match '^(?i)(nákladní loď|nakladni lod|nave da trasporto.*|nave da sbarco.*|cargou.*|cargo|ambulanza.*|ambulanță.*|motocicletta.*|motociletă.*|motocicleta.*|veicolo.*|vehicul.*|vozidlo|fahrzeug|semovente|panzerjäger|carro leggero|carro medio.*|carro pesante.*|portaerei.*|portavion.*|artiglieria.*|antiaerea|dělostřelectvo|samohybné dělo|dělo|automobil|tun antiaerian(?!.*\d)|navă de debarcare.*|vas .*debarcare.*|landing ship tank|antiaérien|anti-aérien|artillerie|véhicule|véhicule blindé|char léger|char moyen|char lourd|canon automoteur|porte-avion|barge de débarquement|transportowiec|statek towarowy|giapponese|usa|uk|ussr)$') {
@@ -199,7 +208,60 @@ function ConvertTo-WarThunderShortUnitName {
     if (-not $text) { return '' }
     $text = [regex]::Replace($text, '(?i)^(medium tank|light tank|heavy tank|infantry tank)\s+', '')
     $text = [regex]::Replace($text, '(?i)^(camion de marfă|camion cisternă|camion|autobotte)\s+', '')
+    $text = [regex]::Replace($text, '(?i)^mitralier\u0103 antiaerian\u0103 u\u0219oar\u0103\s+', '')
+    $text = [regex]::Replace($text, '(?i)^zis-5\s+(gruzovoj|n\u00E1kladn\u00ED)$', 'ZiS-5')
+    if ($text -match '(?i)^Distrug\u0103tor tip \d+\s+(Z-?\d+\s+.+?)(?:\s+\(\d{4}\))?$') {
+        $text = [string]$Matches[1]
+    }
+    if ($text -match '(?i)^\d+(?:[.,]\d+)?\s*mm\s+(?:gaubica|houfnice)\s+([A-Za-z]+-?\d+[A-Za-z0-9-]*)$') {
+        $text = [string]$Matches[1]
+    }
     return $text.Trim()
+}
+
+function Get-WarThunderFallbackUnitName {
+    param($Rows, [string]$UnitId)
+    $leaf = (Get-WarThunderUnitLeafId $UnitId).ToLowerInvariant()
+    $orderedRows = @($Rows | Sort-Object @{ Expression = {
+        if ([string]$_.kind -eq '0') { 0 } elseif ([string]$_.kind -eq 'shop') { 1 } else { 2 }
+    } })
+    $model = ''
+    foreach ($row in $orderedRows) {
+        $fields = @($row.fields)
+        # Use other language columns only after the preferred columns found no name.
+        foreach ($col in @(2, 4, 5, 7, 9, 12, 14, 15, 6, 13, 17, 21, 10, 19, 20, 11, 16)) {
+            if ($fields.Count -le $col) { continue }
+            $raw = ConvertTo-WarThunderDisplayName $fields[$col]
+            if (-not $raw) { continue }
+            $english = ConvertTo-WarThunderDisplayName $fields[1]
+            if ($raw -ieq $english) { continue }
+
+            # Chinese labels often combine a bracketed class with a Latin model designation.
+            if ($col -in @(10, 19, 20, 11, 16)) {
+                $tail = [regex]::Replace($raw, '^\u3010[^\u3011]*\u3011', '').Trim()
+                $tail = [regex]::Replace($tail, '^\d+(?:[.,]\d+)?\s*(?:\u6BEB\u7C73|\u516C\u5206)\s*', '').Trim()
+                if ($tail -match '^[A-Za-z][A-Za-z0-9.\-]*(?:\s+\d+[A-Za-z0-9.\-]*)?$') {
+                    if (-not (Test-WarThunderGenericUnitName $tail) -and -not $model) { $model = $tail }
+                } elseif ($tail -match '^([A-Za-z]+-?\d+[A-Za-z0-9.\-]*)\s+[\u3400-\u9FFF]+$') {
+                    $token = [string]$Matches[1]
+                    if (-not $model) { $model = $token }
+                }
+                continue
+            }
+
+            # Accept another language only when it contains a model designation or a name
+            # that also appears in the unit id. Other translated class labels stay unused.
+            $name = ConvertTo-WarThunderShortUnitName $raw
+            if (-not $name -or (Test-WarThunderGenericUnitName $name)) { continue }
+            if ($UnitId -match '90mm' -and $name -match '(?i)25\s*pdr') { continue }
+            $tokens = @($leaf -split '[_-]' | Where-Object { $_.Length -ge 4 -and $_ -match '^[a-z]+$' })
+            foreach ($token in $tokens) {
+                if ($token -in @('arcade','event','support','light','heavy','cargo','ship','ships','destroyer','tutorial','ground','noground','artillery','carrier','vehicle','truck','quest','large','battle','battles','land')) { continue }
+                if ($name -ieq $token) { return $name }
+            }
+        }
+    }
+    return $model
 }
 
 function Get-WarThunderAlternateUnitName {
@@ -234,7 +296,7 @@ function Get-WarThunderAlternateUnitName {
             if ($raw -match '俄亥俄') { [void]$candidates.Add(@{ rank = $rank; col = 3; name = 'SS Ohio' }) }
         }
     }
-    if ($candidates.Count -eq 0) { return '' }
+    if ($candidates.Count -eq 0) { return (Get-WarThunderFallbackUnitName $rowList $UnitId) }
 
     $preferred = $null
     foreach ($item in $candidates) {
@@ -304,15 +366,60 @@ function Import-WarThunderUnitNamesFromCsv {
             $alternate = Get-WarThunderAlternateUnitName $rowsByUnit[$unit] $unit
             if ($alternate) { $name = $alternate }
         }
-        $Map[$unit.ToLowerInvariant()] = $name
+        $unitKey = $unit.ToLowerInvariant()
         $leaf = Get-WarThunderUnitLeafId $unit
+        $leafKey = ''
+        if ($leaf) { $leafKey = $leaf.ToLowerInvariant() }
+        # A local language file must not replace a bundled vehicle name with a class label.
+        if (Test-WarThunderDisplayClassLabel $name) {
+            foreach ($existingKey in @($unitKey, $leafKey)) {
+                if ($existingKey -and $Map.ContainsKey($existingKey)) {
+                    $existing = [string]$Map[$existingKey]
+                    if ($existing -and -not (Test-WarThunderGenericUnitName $existing)) {
+                        $name = $existing
+                        break
+                    }
+                }
+            }
+        }
+        $Map[$unitKey] = $name
         if ($leaf) {
-            $leafKey = $leaf.ToLowerInvariant()
             # Path rows are often class labels such as SPG. Keep a leaf shop name if one is already stored.
             if (-not $Map.ContainsKey($leafKey) -or $unit -notmatch '/') {
                 $Map[$leafKey] = $name
-            } elseif ((Test-WarThunderClassLabel ([string]$Map[$leafKey])) -and -not (Test-WarThunderClassLabel $name)) {
+            } elseif ((Test-WarThunderDisplayClassLabel ([string]$Map[$leafKey])) -and -not (Test-WarThunderGenericUnitName $name)) {
                 $Map[$leafKey] = $name
+            }
+        }
+    }
+}
+
+function Complete-WarThunderVariantNames {
+    param($Map)
+    if (-not $Map) { return }
+    foreach ($key in @($Map.Keys)) {
+        $name = [string]$Map[$key]
+        if (-not (Test-WarThunderDisplayClassLabel $name)) { continue }
+        $leaf = Get-WarThunderUnitLeafId ([string]$key)
+        # Event, illumination, and terrain variants use the same vehicle as their base unit.
+        $base = ''
+        if ($leaf -match '^(?i)(.+)_(event|illum|noground)$') {
+            $base = [string]$Matches[1]
+        } elseif ($leaf -ieq 'ger_panzerwerfer_42_a') {
+            $base = 'germ_panzerwerfer_42'
+        }
+        if (-not $base) { continue }
+        $candidates = @($base)
+        if ([string]$key -match '/') {
+            $prefix = ([string]$key).Substring(0, ([string]$key).LastIndexOf('/') + 1)
+            $candidates = @(($prefix + $base), $base)
+        }
+        foreach ($candidate in $candidates) {
+            if (-not $Map.ContainsKey($candidate)) { continue }
+            $baseName = [string]$Map[$candidate]
+            if ($baseName -and -not (Test-WarThunderGenericUnitName $baseName)) {
+                $Map[$key] = $baseName
+                break
             }
         }
     }
@@ -348,7 +455,9 @@ function Initialize-WarThunderUnitNames {
             }
         } catch {}
     }
+    Complete-WarThunderVariantNames $map
     if ($local) { Import-WarThunderUnitNamesFromCsv $local $map }
+    Complete-WarThunderVariantNames $map
     $script:WarThunderUnitNames = $map
     $script:WarThunderUnitNamesStamp = $stamp
 }
@@ -410,11 +519,17 @@ function Select-WarThunderVehicleName {
     $candidates = New-Object System.Collections.Generic.List[object]
     if ($Indicators) { [void]$candidates.Add($Indicators.type) }
     if ($State) { [void]$candidates.Add($State.type) }
+    $fallback = ''
     foreach ($candidate in $candidates) {
         $name = Format-WarThunderVehicleName $candidate
-        if ($name) { return $name }
+        if (-not $name) { continue }
+        if (Test-WarThunderClassLabel $name) {
+            if (-not $fallback) { $fallback = $name }
+            continue
+        }
+        return $name
     }
-    return ''
+    return $fallback
 }
 
 function Get-WarThunderMissionPhrase {

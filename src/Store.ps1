@@ -842,6 +842,7 @@ function Get-SnapshotObject {
         games = $games
         sessions = $sessions
         activeGameId = $active
+        closedProcessGameIds = @($script:ClosedProcessGameIds | Where-Object { $_ })
         serverTime = (Get-Date).ToString('o')
         theme = $(if ($script:Store.settings.theme) { [string]$script:Store.settings.theme } else { 'ink' })
         trackers = (Get-TrackerSnapshot)

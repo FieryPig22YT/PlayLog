@@ -1,6 +1,11 @@
 {
-  "version": "1.4.62",
+  "version": "1.4.63",
   "notes": [
-    "The Windows installer has a new dark purple interface"
+    "The system tray shows the current session time while a game is running",
+    "Library sorting by last played, hours, and name is clearer",
+    "Activity shows a yearly recap with total hours and the most played games",
+    "A warning appears if a tracking session remains open after the game closes",
+    "More War Thunder units show their vehicle names",
+    "In-app updates download from the Playlog download site"
   ]
 }

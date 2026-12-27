@@ -234,10 +234,12 @@ function Test-PlaylogHostCurrent {
 function Install-PlaylogReleaseHost {
     param([string]$Root, [string]$Version)
     if (-not $Root -or -not $Version) { return $false }
-    $url = 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($Version) + '/Playlog.exe'
-    $tmp = Join-Path $env:TEMP 'playlog-apply-Playlog.exe'
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+    $url = 'https://playlog-online.vercel.app/downloads/Playlog-windows.zip'
+    $tmp = Join-Path $env:TEMP ('playlog-apply-' + [guid]::NewGuid().ToString('N'))
     try {
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $zip = Join-Path $tmp 'Playlog-windows.zip'
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
         $request = [System.Net.HttpWebRequest]::Create($url)
         $request.UserAgent = 'Playlog'
         $request.AllowAutoRedirect = $true
@@ -247,21 +249,31 @@ function Install-PlaylogReleaseHost {
         $response = $request.GetResponse()
         try {
             $input = $response.GetResponseStream()
-            $output = [System.IO.File]::Create($tmp)
+            $output = [System.IO.File]::Create($zip)
             try { $input.CopyTo($output) } finally { $output.Close(); $input.Close() }
         } finally {
             $response.Close()
         }
-        $fs = [System.IO.File]::OpenRead($tmp)
+        $unpack = Join-Path $tmp 'unpack'
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+        $exe = Join-Path $unpack 'Playlog.exe'
+        $manifest = Get-Content -LiteralPath (Join-Path $unpack 'version.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $manifest.version -or (Compare-PlaylogFileVersion ([string]$manifest.version) $Version) -lt 0) { return $false }
+        $fs = [System.IO.File]::OpenRead($exe)
         try {
             if ($fs.ReadByte() -ne 0x4D -or $fs.ReadByte() -ne 0x5A) { return $false }
         } finally { $fs.Close() }
-        Copy-Item -LiteralPath $tmp -Destination (Join-Path $Root 'Playlog.exe') -Force
-        Write-PlaylogUpdateLog ("Installed release Playlog.exe " + $Version)
+        $hostVersion = Get-PlaylogExeFileVersion $exe
+        $currentVersion = Get-PlaylogExeFileVersion (Join-Path $Root 'Playlog.exe')
+        if ($hostVersion -and $currentVersion -and (Compare-PlaylogFileVersion $currentVersion $hostVersion) -gt 0) { return $false }
+        Copy-Item -LiteralPath $exe -Destination (Join-Path $Root 'Playlog.exe') -Force
+        Write-PlaylogUpdateLog ("Installed Playlog.exe from the download site for " + $Version)
         return $true
     } catch {
-        Write-PlaylogUpdateLog ("Release Playlog.exe download failed: " + $_.Exception.Message)
+        Write-PlaylogUpdateLog ("Download site Playlog.exe recovery failed: " + $_.Exception.Message)
         return $false
+    } finally {
+        try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force } } catch {}
     }
 }
 
@@ -284,7 +296,7 @@ if ($haveVersion -and $wantedVersion -and ((Compare-PlaylogFileVersion $haveVers
     $needReleaseHost = $false
 }
 if ($needReleaseHost -and $wantedVersion) {
-    Write-PlaylogUpdateLog ("Fetching release Playlog.exe for " + $wantedVersion + " (have " + $haveVersion + ")")
+    Write-PlaylogUpdateLog ("Fetching Playlog.exe from the download site for " + $wantedVersion + " (have " + $haveVersion + ")")
     [void](Install-PlaylogReleaseHost -Root $Dest -Version $wantedVersion)
 }
 if (-not (Test-PlaylogHostCurrent -Path $destExe -Wanted $wantedVersion)) {

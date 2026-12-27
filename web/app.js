@@ -472,6 +472,7 @@ function structureFingerprint(snap) {
     snap.theme || "",
     snap.activeGameId || "",
     snap.activeGameDetail || "",
+    arr(snap.closedProcessGameIds).join(","),
     snap.steamId || "",
     discord.enabled ? 1 : 0,
     discord.connected ? 1 : 0,
@@ -2597,7 +2598,7 @@ function warmLibraryCovers() {
     ids.add(game.id);
     warmCover(game.cover);
   };
-  sortedGames(games().filter((game) => game && !game.hidden && game.lastPlayed)).slice(0, 4).forEach(take);
+  sortedGames(games().filter((game) => game && !game.hidden && game.lastPlayed), "recent").slice(0, 4).forEach(take);
   (ui.queue || []).slice(0, 3).forEach((id) => take(gameById(id)));
   take(selected());
   if (ui.snap && ui.snap.activeGameId) take(gameById(ui.snap.activeGameId));
@@ -2635,19 +2636,60 @@ function visibleGames() {
     return blob.includes(query);
   });
 }
-function sortedGames(list) {
+function lastPlayedTime(game) {
+  const time = game.lastPlayed ? new Date(game.lastPlayed).getTime() : 0;
+  return Number.isFinite(time) ? time : 0;
+}
+function sortedGames(list, mode = ui.sort) {
   const copy = list.slice();
-  const recent = (game) => game.lastPlayed ? new Date(game.lastPlayed).getTime() : 0;
+  const recent = lastPlayedTime;
+  const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""), uiLocale(), { sensitivity: "base", numeric: true });
   copy.sort((a, b) => {
     const pin = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
     if (pin) return pin;
-    if (ui.sort === "name") return a.name.localeCompare(b.name);
-    if (ui.sort === "playtime") return displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a);
-    if (ui.sort === "rating") return (b.rating || 0) - (a.rating || 0) || a.name.localeCompare(b.name);
-    if (ui.sort === "added") return new Date(b.addedAt || 0) - new Date(a.addedAt || 0);
-    return recent(b) - recent(a) || displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a);
+    if (mode === "name") return byName(a, b);
+    if (mode === "playtime") return displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a) || byName(a, b);
+    if (mode === "rating") return (b.rating || 0) - (a.rating || 0) || byName(a, b);
+    if (mode === "added") return new Date(b.addedAt || 0) - new Date(a.addedAt || 0);
+    return recent(b) - recent(a) || displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a) || byName(a, b);
   });
   return copy;
+}
+
+function closedProcessWarningIds() {
+  const result = new Set();
+  if (!ui.snap) return result;
+  const closed = new Set(arr(ui.snap.closedProcessGameIds).map(String));
+  if (!closed.size) return result;
+  sessions().forEach((session) => {
+    if (session && session.source === "auto" && !session.endedAt && closed.has(String(session.gameId))) {
+      result.add(String(session.gameId));
+    }
+  });
+  return result;
+}
+function hasClosedProcessWarning(game) {
+  if (!game || !ui.snap || game.hidden) return false;
+  const id = String(game.id);
+  if (!arr(ui.snap.closedProcessGameIds).some((item) => String(item) === id)) return false;
+  return sessions().some((session) => session && String(session.gameId) === id && session.source === "auto" && !session.endedAt);
+}
+function closedProcessWarningHtml(game, detailed = false) {
+  if (!hasClosedProcessWarning(game)) return "";
+  const text = detailed
+    ? t("Playlog still has an open tracking session for this game, but its process is closed.")
+    : t("Tracking session still open, but the game is closed");
+  return `<span class="closed-process-warning${detailed ? " detailed" : ""}">${esc(text)}</span>`;
+}
+function closedProcessSummaryHtml() {
+  const warningIds = closedProcessWarningIds();
+  const affected = warningIds.size ? games().filter((game) => game && !game.hidden && warningIds.has(String(game.id))) : [];
+  if (!affected.length) return "";
+  return `<details class="panel closed-process-summary">
+    <summary>${esc(t("Open tracking sessions after the game closed: {n}", { n: affected.length }))}</summary>
+    <p class="muted">${esc(t("Open a game to review its sessions."))}</p>
+    <div class="closed-process-list">${affected.map((game) => `<button type="button" class="ghost" data-act="open" data-id="${esc(game.id)}">${esc(game.name)}</button>`).join("")}</div>
+  </details>`;
 }
 
 function bestStreak() {
@@ -2801,7 +2843,7 @@ function viewKey(viewName) {
   }
   if (view === "activity") {
     const ids = sessions().map((session) => session.id + ":" + (session.endedAt || "open")).join(",");
-    return [lang, "activity", ui.query, ids].join("|");
+    return [lang, "activity", new Date().getFullYear(), ui.query, ids].join("|");
   }
   const list = sortedGames(visibleGames());
   const structural = list.map((game) => [
@@ -2810,7 +2852,7 @@ function viewKey(viewName) {
     game.exePath || "", game.installDir || "",
     game.steamPlaytimeSeconds == null ? "" : String(game.steamPlaytimeSeconds)
   ].join("~")).join("|");
-  return [lang, "library", ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
+  return [lang, "library", arr(ui.snap && ui.snap.closedProcessGameIds).join(","), [...closedProcessWarningIds()].join(","), ui.query, ui.status, ui.platform, ui.sort, ui.layout, ui.onlyFav ? 1 : 0, ui.onlyOff ? 1 : 0, ui.showHidden ? 1 : 0, structural].join("§");
 }
 
 function weekHtml() {
@@ -2913,7 +2955,7 @@ function libraryHtml() {
   const list = sortedGames(visibleGames());
   const platforms = [...new Set(games().map((game) => game.platform))].sort();
   const showContinue = !ui.query && ui.status === "all" && ui.platform === "all" && !ui.onlyFav && !ui.onlyOff;
-  const recent = sortedGames(games().filter((game) => !game.hidden && game.lastPlayed)).slice(0, 4);
+  const recent = sortedGames(games().filter((game) => !game.hidden && game.lastPlayed), "recent").slice(0, 4);
   const hiddenCount = games().filter((game) => game.hidden).length;
   return `
     <div class="stats-row">
@@ -2937,10 +2979,10 @@ function libraryHtml() {
           <option value="all">${esc(t("All platforms"))}</option>
           ${platforms.map((platform) => `<option value="${esc(platform)}" ${ui.platform === platform ? "selected" : ""}>${esc(platformText(platform))}</option>`).join("")}
         </select>
-        <select id="sort" aria-label="${esc(t("Sort"))}">
+        <label class="library-sort"><span>${esc(t("Sort"))}</span><select id="sort" aria-label="${esc(t("Sort"))}">
           ${[["recent", t("Last played")], ["playtime", t("Most played")], ["name", t("Name")], ["rating", t("Rating")], ["added", t("Recently added")]].map(([value, label]) =>
-            `<option value="${value}" ${ui.sort === value ? "selected" : ""}>${label}</option>`).join("")}
-        </select>
+            `<option value="${value}" ${ui.sort === value ? "selected" : ""}>${esc(label)}</option>`).join("")}
+        </select></label>
         <div class="seg">
           <button type="button" data-act="layout" data-layout="grid" class="${ui.layout === "grid" ? "on" : ""}">${esc(t("Grid"))}</button>
           <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">${esc(t("List"))}</button>
@@ -2950,6 +2992,7 @@ function libraryHtml() {
         <button type="button" class="ghost" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
       </div>
     </div>
+    ${closedProcessSummaryHtml()}
     ${showContinue && recent.length ? `<div class="section-label">${esc(t("Jump back in"))}</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
     ${(ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : ""}
     <div class="section-label">${esc(t("{n} shown · {hours} logged", { n: list.length, hours: formatHoursLong(totalSeconds()) }))}</div>
@@ -3011,6 +3054,8 @@ function cardHtml(game) {
       <div class="card-body">
         <h3>${esc(game.name)}</h3>
         <div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span>${game.pinned ? `<span>${esc(t("Pinned"))}</span>` : ""}${notInstalled(game) ? `<span>${esc(t("Not installed"))}</span>` : ""}</div>
+        ${ui.sort === "recent" ? `<div class="meta card-last-played">${esc(formatWhen(game.lastPlayed))}</div>` : ""}
+        ${closedProcessWarningHtml(game)}
         <div class="card-foot">
           <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</span>
           <span class="live-tag" data-live="${esc(game.id)}">${live ? esc(t("Live {clock}", { clock: formatClock((openSession(game.id) || {}).seconds || 0) })) : ""}</span>
@@ -3030,13 +3075,79 @@ function rowHtml(game) {
   const live = ui.snap && ui.snap.activeGameId === game.id;
   return `<button type="button" class="row-card${live ? " is-live" : ""}" data-act="open" data-id="${esc(game.id)}" data-game="${esc(game.id)}">
     ${coverHtml(game.name, game.cover, false, true)}
-    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div></div>
+    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div>${closedProcessWarningHtml(game)}</div>
     <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</strong>
     <span class="live-tag" data-live="${esc(game.id)}">${live ? t("Live") : ""}</span>
   </button>`;
 }
 
+function yearlyRecapData(now = new Date()) {
+  const year = now.getFullYear();
+  const start = new Date(year, 0, 1).getTime();
+  const end = new Date(year + 1, 0, 1).getTime();
+  const totals = new Map();
+  let total = 0;
+  let count = 0;
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.startedAt) return;
+    const began = new Date(session.startedAt).getTime();
+    const seconds = Math.max(0, Number(session.seconds) || 0);
+    if (!Number.isFinite(began) || seconds <= 0) return;
+    const overlap = Math.min(began + seconds * 1000, end) - Math.max(began, start);
+    if (overlap <= 0) return;
+    const id = String(session.gameId || "");
+    const played = overlap / 1000;
+    totals.set(id, (totals.get(id) || 0) + played);
+    total += played;
+    count += 1;
+  });
+  const ranked = [...totals].map(([id, seconds]) => {
+    const game = gameById(id);
+    return { id, game, name: game ? game.name : t("Removed game"), seconds };
+  }).sort((a, b) => b.seconds - a.seconds || String(a.name).localeCompare(String(b.name)));
+  return { year, total, count, ranked };
+}
+function yearlyHours(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value > 0 && value < 3600) return t("{n}m", { n: Math.max(1, Math.round(value / 60)) });
+  const hours = value / 3600;
+  return t(hours === 1 ? "{n} hour" : "{n} hours", { n: hours.toLocaleString(uiLocale(), { maximumFractionDigits: 1 }) });
+}
+function yearlyRecapHtml() {
+  const data = yearlyRecapData();
+  const top = data.ranked.slice(0, 5);
+  const max = top.length ? top[0].seconds : 0;
+  return `<section class="panel yearly-recap" data-yearly-recap aria-label="${esc(t("{year} yearly recap", { year: data.year }))}">
+    <div class="yearly-head">
+      <div><h2>${esc(t("{year} yearly recap", { year: data.year }))}</h2>
+      <p class="muted">${esc(t("Tracked and manually logged sessions. Imported launcher history is excluded because it has no yearly breakdown."))}</p></div>
+      <div class="yearly-total"><strong>${esc(yearlyHours(data.total))}</strong><span class="muted">${esc(t("Total hours in {year}", { year: data.year }))}</span></div>
+    </div>
+    ${top.length ? `<h3>${esc(t("Most played games"))}</h3><ol class="yearly-games">${top.map((item) => `
+      <li><div class="yearly-game">
+        ${item.game ? `<button type="button" class="texty" data-act="open" data-id="${esc(item.id)}">${esc(item.name)}</button>` : `<span>${esc(item.name)}</span>`}
+        <strong>${esc(yearlyHours(item.seconds))}</strong>
+      </div><div class="yearly-bar" aria-hidden="true"><i style="width:${max ? Math.max(1, item.seconds / max * 100).toFixed(1) : 0}%"></i></div></li>`).join("")}</ol>
+      <p class="muted yearly-count">${esc(t("Games played: {games} · Sessions: {sessions}", { games: data.ranked.length, sessions: data.count }))}</p>`
+      : `<p class="muted">${esc(t("No sessions recorded in {year}.", { year: data.year }))}</p>`}
+  </section>`;
+}
+function patchYearlyRecap() {
+  const host = document.querySelector("[data-yearly-recap]");
+  if (!host) return;
+  const data = yearlyRecapData();
+  const key = [currentLang(), data.year, Math.floor(data.total / 60), data.count, data.ranked.slice(0, 5).map((item) => item.id + ":" + item.name + ":" + Math.floor(item.seconds / 60)).join("|")].join("§");
+  if (host.dataset.recapKey === key) return;
+  if (host.dataset.recapKey) {
+    host.outerHTML = yearlyRecapHtml();
+  }
+  const next = document.querySelector("[data-yearly-recap]");
+  if (next) next.dataset.recapKey = key;
+}
 function activityHtml() {
+  return yearlyRecapHtml() + activitySessionsHtml();
+}
+function activitySessionsHtml() {
   const query = ui.query.trim().toLowerCase();
   const items = sessions()
     .filter((session) => session.source !== "import")
@@ -3805,6 +3916,7 @@ function drawerHtml(game) {
     <div class="seg">
       ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${esc(t(statusLabel[status]))}</button>`).join("")}
     </div>
+    ${closedProcessWarningHtml(game, true)}
     <div class="stars" role="group" aria-label="${esc(t("Rating"))}">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${esc(t("{n} star", { n: star }))}">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
     <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(displayPlaytimeSeconds(game)))}</p>
     <p class="meta">${esc(formatWhen(game.lastPlayed))}</p>
@@ -4370,6 +4482,7 @@ function patchLive() {
     if (!discord) return;
     el.textContent = discord.connected ? t("Connected") : (discord.error || t("Not connected yet"));
   });
+  patchYearlyRecap();
   syncNow();
 }
 
@@ -4415,7 +4528,7 @@ function syncDrawer(force) {
   const recent = sessions().filter((session) => session.gameId === game.id).map((session) => session.id + ":" + (session.endedAt || "open") + ":" + Math.floor((session.seconds || 0) / 30)).join(",");
   const picks = ui.coverHits && ui.coverHits.id === game.id ? ui.coverHits.matches.length + ":" + (ui.coverHits.token || "") : "";
   const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length].join(":") : "wait";
-  const token = [currentLang(), game.id, game.status, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
+  const token = [currentLang(), game.id, game.status, hasClosedProcessWarning(game) ? 1 : 0, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
   if (!editingText("#drawer") && token !== ui.drawerToken) {
     drawer.innerHTML = drawerHtml(game);
     ui.drawerToken = token;
@@ -5792,7 +5905,7 @@ async function checkUpdate(force, opts) {
   if (ui.updateChecking) return;
   ui.updateChecking = true;
   try {
-    // Force: server waits on GitHub (~5s cap). Quiet: one non-blocking probe.
+    // Force: server waits on the Playlog download site (~5s cap). Quiet: one non-blocking probe.
     const probe = { quiet };
     const path = force ? "/api/update?force=1" : "/api/update";
     let info = await api(path, probe);
@@ -5821,7 +5934,7 @@ async function checkUpdate(force, opts) {
     }
     const okFlag = info && (info.ok === true || info.ok === 1 || String(info.ok).toLowerCase() === "true");
     if (info && info.ok != null && !okFlag && !coerceUpdateAvailable(info)) {
-      if (force) toast(info.error || t("Could not reach GitHub releases"));
+      if (force) toast(info.error || t("Could not reach the Playlog download site"));
       return;
     }
     const available = applyUpdateInfo(info, force, quiet);

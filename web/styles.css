@@ -2373,3 +2373,35 @@ html[dir="rtl"] textarea { text-align: right; }
     margin-left: 0;
   }
 }
+
+.library-sort { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.card-last-played { margin-top: 6px; }
+.closed-process-warning {
+  display: block;
+  margin-top: 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  border-inline-start: 3px solid #e6a23c;
+  padding-inline-start: 8px;
+}
+.closed-process-warning.detailed { font-size: 13px; margin-bottom: 12px; }
+.closed-process-summary { margin: 16px 0; border-inline-start: 3px solid #e6a23c; }
+.closed-process-summary summary { cursor: pointer; font-weight: 600; }
+.closed-process-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.yearly-recap { margin-bottom: 18px; }
+.yearly-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+.yearly-head h2 { margin: 0 0 6px; font-size: 22px; }
+.yearly-head p { margin: 0; font-size: 13px; }
+.yearly-total { display: flex; flex-direction: column; }
+.yearly-total strong { font-size: 28px; line-height: 1.2; }
+.yearly-total span { font-size: 13px; }
+.yearly-recap h3 { margin: 20px 0 10px; font-size: 15px; }
+.yearly-games { margin: 0; padding-inline-start: 24px; }
+.yearly-games li { padding: 6px 0 6px 4px; }
+.yearly-game { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.yearly-game .texty { padding: 0; text-align: start; color: var(--text); overflow-wrap: anywhere; }
+.yearly-game strong { white-space: nowrap; font-weight: 560; }
+.yearly-bar { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.yearly-bar i { display: block; height: 100%; border-radius: inherit; background: var(--lime); }
+.yearly-count { margin: 10px 0 0; font-size: 13px; }

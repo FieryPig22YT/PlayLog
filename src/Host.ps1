@@ -181,10 +181,73 @@ function Start-PlaylogTray {
         Stop-PlaylogServerProcess
         $context.ExitThread()
     }.GetNewClosure())
+    $sessionItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $sessionItem.Enabled = $false
+    $sessionItem.Visible = $false
+    $sessionSeparator = New-Object System.Windows.Forms.ToolStripSeparator
+    $sessionSeparator.Visible = $false
+    $menu.Items.Insert(0, $sessionItem)
+    $menu.Items.Insert(1, $sessionSeparator)
+
+    $trayState = @{ Request = $null; Pending = $null; Started = [datetime]::MinValue }
+    $trayTimer = New-Object System.Windows.Forms.Timer
+    $trayTimer.Interval = 1000
+    $trayTimer.Add_Tick({
+        try {
+            if ($trayState.Request) {
+                $request = $trayState.Request
+                if (-not $trayState.Pending.IsCompleted) {
+                    if (((Get-Date) - $trayState.Started).TotalSeconds -lt 5) { return }
+                    $request.Abort()
+                }
+                $tooltip = 'Playlog'
+                $session = ''
+                try {
+                    if ($trayState.Pending.IsCompleted) {
+                        $response = $request.EndGetResponse($trayState.Pending)
+                        try {
+                            $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                            try { $data = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+                        } finally { $response.Close() }
+                        if ($data.playing) {
+                            $tooltip = [string]$data.tooltip
+                            $session = [string]$data.menu
+                        }
+                    }
+                } catch {}
+                $trayState.Request = $null
+                $trayState.Pending = $null
+                if (-not $tooltip) { $tooltip = 'Playlog' }
+                if ($tooltip.Length -gt 63) { $tooltip = $tooltip.Substring(0, 63) }
+                if ($notify.Text -ne $tooltip) { $notify.Text = $tooltip }
+                $sessionItem.Text = 'Session: ' + $session.Replace('&', '&&')
+                $sessionItem.Visible = [bool]$session
+                $sessionSeparator.Visible = [bool]$session
+                return
+            }
+            if (((Get-Date) - $trayState.Started).TotalSeconds -lt 5) { return }
+            $request = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:48123/api/tray')
+            $request.Proxy = $null
+            $request.Timeout = 3000
+            $request.ReadWriteTimeout = 3000
+            $trayState.Started = Get-Date
+            $trayState.Pending = $request.BeginGetResponse($null, $null)
+            $trayState.Request = $request
+        } catch {
+            try { if ($trayState.Request) { $trayState.Request.Abort() } } catch {}
+            $trayState.Request = $null
+            $trayState.Pending = $null
+        }
+    }.GetNewClosure())
+    $trayTimer.Start()
+
     $notify.ContextMenuStrip = $menu
     $notify.Add_DoubleClick({ Open-PlaylogWindow }.GetNewClosure())
 
     [System.Windows.Forms.Application]::Run($context)
+    $trayTimer.Stop()
+    $trayTimer.Dispose()
+    try { if ($trayState.Request) { $trayState.Request.Abort() } } catch {}
     $notify.Visible = $false
     $notify.Dispose()
     $mutex.ReleaseMutex() | Out-Null

@@ -115,6 +115,10 @@ namespace Playlog
         bool recoveryPending;
         readonly EventWaitHandle showRequest;
         readonly NotifyIcon tray;
+        System.Windows.Forms.Timer trayTimer;
+        ToolStripMenuItem traySessionItem;
+        ToolStripSeparator traySessionSeparator;
+        bool trayPolling;
         readonly Label status;
         WebView2 view;
         bool shown;
@@ -204,12 +208,24 @@ namespace Playlog
             restartItem.Click += delegate { RestartClient(); };
             ToolStripMenuItem quitItem = new ToolStripMenuItem("Quit");
             quitItem.Click += delegate { Quit(); };
+            traySessionItem = new ToolStripMenuItem();
+            traySessionItem.Enabled = false;
+            traySessionItem.Visible = false;
+            traySessionSeparator = new ToolStripSeparator();
+            traySessionSeparator.Visible = false;
+            menu.Items.Add(traySessionItem);
+            menu.Items.Add(traySessionSeparator);
             menu.Items.Add(openItem);
             menu.Items.Add(restartItem);
             menu.Items.Add(quitItem);
             tray.ContextMenuStrip = menu;
             ApplyTrayTheme(menu);
             tray.DoubleClick += delegate { ShowPlaylog(); };
+            trayTimer = new System.Windows.Forms.Timer();
+            trayTimer.Interval = 5000;
+            trayTimer.Tick += delegate { PollTraySession(); };
+            trayTimer.Start();
+            menu.Opening += delegate { PollTraySession(); };
             ApplyChromeTheme();
 
             backFilter = new BackMessageFilter(this);
@@ -294,8 +310,89 @@ namespace Playlog
             catch { }
         }
 
+        void PollTraySession()
+        {
+            if (trayPolling || quitting || IsDisposed || !IsHandleCreated) return;
+            trayPolling = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string tooltip = "Playlog";
+                string session = "";
+                try
+                {
+                    System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/tray");
+                    request.Proxy = null;
+                    request.Timeout = 3000;
+                    request.ReadWriteTimeout = 3000;
+                    using (System.Net.WebResponse response = request.GetResponse())
+                    using (StreamReader reader = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8))
+                    {
+                        string json = reader.ReadToEnd();
+                        if (Regex.IsMatch(json, "\"playing\"\\s*:\\s*true"))
+                        {
+                            tooltip = ReadTrayJsonString(json, "tooltip");
+                            session = ReadTrayJsonString(json, "menu");
+                        }
+                    }
+                }
+                catch { }
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        trayPolling = false;
+                        if (quitting || IsDisposed) return;
+                        try
+                        {
+                            if (String.IsNullOrEmpty(tooltip)) tooltip = "Playlog";
+                            if (tooltip.Length > 63)
+                            {
+                                int length = Char.IsHighSurrogate(tooltip[62]) ? 62 : 63;
+                                tooltip = tooltip.Substring(0, length);
+                            }
+                            if (tray.Text != tooltip) tray.Text = tooltip;
+                            bool playing = !String.IsNullOrEmpty(session);
+                            traySessionItem.Text = playing ? "Session: " + session.Replace("&", "&&") : "";
+                            traySessionItem.Visible = playing;
+                            traySessionSeparator.Visible = playing;
+                        }
+                        catch { }
+                    }));
+                }
+                catch { trayPolling = false; }
+            });
+        }
+
+        static string ReadTrayJsonString(string json, string key)
+        {
+            Match match = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+            if (!match.Success) return "";
+            return Regex.Replace(match.Groups[1].Value, @"\\(u[0-9a-fA-F]{4}|.)", delegate(Match escape)
+            {
+                string value = escape.Groups[1].Value;
+                if (value.Length == 5 && value[0] == 'u')
+                    return ((char)Convert.ToInt32(value.Substring(1), 16)).ToString();
+                switch (value)
+                {
+                    case "n":
+                    case "r":
+                    case "t":
+                    case "b":
+                    case "f":
+                        return " ";
+                    default:
+                        return value;
+                }
+            });
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (trayTimer != null)
+            {
+                trayTimer.Stop();
+                trayTimer.Dispose();
+            }
             tray.Visible = false;
             tray.Dispose();
             try { if (backFilter != null) Application.RemoveMessageFilter(backFilter); } catch { }

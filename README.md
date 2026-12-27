@@ -5,19 +5,19 @@ Playlog is a **local Windows desktop app** that tracks game playtime on the PC i
 ## Quick start (Windows)
 
 1. Open [https://playlog-online.vercel.app](https://playlog-online.vercel.app) and download **Playlog-Setup.exe**. Run it. The installer puts Playlog in `%LOCALAPPDATA%\Playlog`, adds a Start menu shortcut, and can add a desktop shortcut. Uninstall from the Start menu. The same installer is also on the [latest GitHub Release](https://github.com/FieryPig22YT/PlayLog/releases/latest) while the repository stays public.
-2. **Playlog-windows.zip** is the package in-app updates apply. The download page also offers that zip. **Playlog.exe** is only the desktop host, for an install that already has the rest of the files. The repository source zip is not the installer. In-app updates still read the GitHub Release.
+2. **Playlog-windows.zip** is the package in-app updates apply. The download page also offers that zip. **Playlog.exe** is only the desktop host, for an install that already has the rest of the files. The repository source zip is not the installer. In-app updates read the version and download the zip from the same download page.
 3. Playlog opens in its own window. The window loads the UI from the local tracker at `http://127.0.0.1:48123/`. If that window fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser.
-4. Closing the window leaves Playlog in the **system tray** so time keeps counting. The hidden or minimized window lets the page release memory. Quit from the tray to stop tracking.
+4. Closing the window leaves Playlog in the **system tray** so time keeps counting. While a game is running, hover over the tray icon or open its menu to see the current session time. The hidden or minimized window lets the page release memory. Quit from the tray to stop tracking.
 
 ## Using the app
 
 The sidebar opens Library, Board, Activity, Online, Add game, and Settings. A language menu in the sidebar, and again in Settings, sets the app language. Each choice shows its flag. The choice is saved on this PC. With no saved choice, Playlog stays in English. Arabic, Hebrew, Persian, and Urdu lay out right to left.
 
-- **Library** lists your games, hours, and covers. Filters cover status, favorites, and games that are not installed. The shelf keeps every game card visible while scrolling and loads or unloads covers near the current scroll position.
+- **Library** lists your games, hours, and covers. Sort by last played, most played (hours), name, rating, or recently added; pinned games stay at the top. Playlog shows a warning if an automatic tracking session remains open after the game's process closes. Games marked **Playing** whose sessions ended normally show no warning. The **Playing** status and the 30-day rule that moves inactive games to Backlog are unchanged. Filters cover status, favorites, and games that are not installed. The shelf keeps every game card visible while scrolling and loads or unloads covers near the current scroll position.
 - **Search for missing games** rescans Steam, Epic, GOG, Riot, Xbox, and the other launchers Playlog already knows, then adds installed games that are not in the library yet. The button says **Searching…** while that runs. Games you removed stay out. Owned games that are not installed are left for the normal scan and wishlist path. Every installed title, including tools such as Source SDK Base 2007, is added, scanned, and given playtime the same way as other games.
 - **Search for missing covers** looks up art for games that do not have a cover yet. Lookup uses Steam, Epic, GOG, and the web, including Riot, Xbox, and other launchers that have no store art of their own. A started lookup finishes instead of stopping after the first store. Missing covers are filled in small parallel batches. Games that already have a saved cover are skipped. Timeouts are retried. Titles with no art, including tools, stay blank after a bounded search. The button says **Searching…** while that runs. Open a game to search for a new cover or pick a file.
 - **Add game** can scan this PC, find a title by name or Steam App ID, or add an exe or shortcut yourself.
-- **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions.
+- **Board** holds records, achievements, goals, missions, and counters. **Activity** lists recent sessions and a recap for the current calendar year, with total hours and the five most played games. The recap uses tracked and manually logged sessions and excludes imported launcher history.
 - **Settings** can change the app language, turn Discord presence on or off, search for missing covers or missing games, fix duplicate library rows, and clear the local library. Legal notices are linked there too. The legal pages themselves stay in English.
 - The version row can check for updates, show the latest changes, refresh the page, or restart Playlog. The installed version sits beside the main heading. Latest changes lists the notes only.
 
@@ -90,11 +90,11 @@ API package: `apps/api/` (see that folder’s README).
 
 ## Updates
 
-In-app updates read the public GitHub Releases feed for this repo:
+In-app updates read the public download site:
 
 1. UI calls local `/api/update` (`src/Update.ps1`).
-2. Playlog compares local `version.json` to `releases/latest`.
-3. Applying an update downloads **Playlog-windows.zip** from the GitHub Release when that asset is present, otherwise the tag source zip. It copies files over the install (skips `data/` and `.git`), overlays the release `Playlog.exe`, stamps `version.json`, and restarts. The tag source zip is not the Windows package: older tags still contained a 1.4.20 host that left WebView on the opening screen. Apply-Update fetches the release host again if the copied binary is behind `version.json`.
+2. Playlog compares local `version.json` to [https://playlog-online.vercel.app/version.json](https://playlog-online.vercel.app/version.json).
+3. Applying an update downloads **Playlog-windows.zip** from [https://playlog-online.vercel.app/downloads/Playlog-windows.zip](https://playlog-online.vercel.app/downloads/Playlog-windows.zip). It checks the version inside the zip, copies files over the install (skips `data/` and `.git`), including `Playlog.exe`, stamps `version.json`, and restarts. If the installed host is behind `version.json`, Apply-Update downloads the same zip again to recover the host.
 
 ### Shipping a release
 
@@ -109,7 +109,7 @@ Keep these in sync every release:
 | `.github/workflows/release.yml` | Leave as-is — it reads `version.json` |
 | `Playlog.exe` | Rebuild on Windows with `src/PlaylogApp/Build-Playlog.ps1` (or the `Build Playlog.exe` workflow). That workflow also builds `Playlog-Setup.exe` with Inno Setup (`src/PlaylogApp/Build-Installer.ps1`) and attaches `Playlog-Setup.exe`, `Playlog.exe`, and `Playlog-windows.zip` to the GitHub Release. Commit the rebuilt host when you can so the tag zip is not stuck on an older binary. |
 
-The repo must stay **publicly readable** so unauthenticated clients can fetch Releases and tag zips.
+For each release, publish the matching `apps/api/release.json` and **Playlog-windows.zip** on the download site so installed apps receive the update. GitHub Releases remain available as an additional download.
 
 ## Discord Rich Presence
 

@@ -490,11 +490,14 @@ function Update-Tracking {
     }
 
     $procs = @()
+    $processErrors = @()
+    $processScanFailed = $false
     if ($trackable.Count -gt 0) {
         try {
-            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate, CommandLine | Select-Object ProcessId, Name, ExecutablePath, CreationDate, CommandLine)
+            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate, CommandLine -ErrorVariable +processErrors | Select-Object ProcessId, Name, ExecutablePath, CreationDate, CommandLine)
         } catch {
             $procs = @()
+            $processScanFailed = $true
         }
     }
     Step-PlaylogTrackingClients
@@ -561,7 +564,27 @@ function Update-Tracking {
         }
     }
 
-    $closed = Close-OpenSessions $runningIds $now
+    try {
+        $closed = Close-OpenSessions $runningIds $now
+    } finally {
+        # Warn only if an automatic tracking session remains open after its process closed.
+        $processScanOk = -not $processScanFailed -and @($processErrors | Where-Object { $_ }).Count -eq 0
+        if ($trackable.Count -gt 0 -and $procRows.Count -eq 0) { $processScanOk = $false }
+        $closedIds = New-Object System.Collections.Generic.List[string]
+        if ($processScanOk) {
+            $warned = @{}
+            foreach ($session in $script:Store.sessions) {
+                if (-not $session -or [string]$session.source -ne 'auto' -or $session.endedAt) { continue }
+                $id = [string]$session.gameId
+                if ($id -and -not $runningSet.ContainsKey($id) -and -not $warned.ContainsKey($id)) {
+                    $warned[$id] = $true
+                    $closedIds.Add($id)
+                }
+            }
+        }
+        $script:ClosedProcessGameIds = @($closedIds.ToArray())
+        $script:ClosedProcessKey = (@($closedIds.ToArray()) -join ',')
+    }
     if ($closed) {
         try { Sync-LauncherPlaytime | Out-Null } catch {}
         $script:NextPlaytimeSync = (Get-Date).AddMinutes(10)
@@ -633,5 +656,46 @@ function Close-DanglingSessions {
         $ids = @{}
         foreach ($game in @($script:Store.games)) { Update-GameTotals $game.id }
         Save-Store
+    }
+}
+
+function Get-PlaylogTrayStatus {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $tooltip = 'Playlog'
+    $active = [string]$script:ActiveGameId
+    if ($active) {
+        $ordered = New-Object System.Collections.Generic.List[object]
+        foreach ($session in @($script:Store.sessions)) {
+            if (-not $session -or [string]$session.source -ne 'auto' -or $session.endedAt) { continue }
+            if ([string]$session.gameId -eq $active) { $ordered.Insert(0, $session) }
+            else { $ordered.Add($session) }
+        }
+        foreach ($session in $ordered) {
+            $game = Find-Game ([string]$session.gameId)
+            if (-not $game) { continue }
+            $seconds = [Math]::Max(0, [int]$session.seconds)
+            $hours = [int][Math]::Floor($seconds / 3600)
+            $minutes = [int][Math]::Floor(($seconds % 3600) / 60)
+            $duration = "$hours" + 'h ' + "$minutes" + 'm'
+            $name = ([string]$game.name -replace '[\r\n]+', ' ').Trim()
+            $lines.Add("$name - $duration")
+            if ($lines.Count -eq 1) {
+                # .NET Framework limits notification icon tooltips to 63 characters.
+                $suffix = ' - ' + $duration
+                $limit = 63 - $suffix.Length
+                $short = $name
+                if ($short.Length -gt $limit) {
+                    $cut = $limit - 3
+                    if ($cut -gt 0 -and [char]::IsHighSurrogate($short[$cut - 1])) { $cut-- }
+                    $short = $short.Substring(0, $cut) + '...'
+                }
+                $tooltip = $short + $suffix
+            }
+        }
+    }
+    return [ordered]@{
+        playing = ($lines.Count -gt 0)
+        tooltip = $tooltip
+        menu = ($lines.ToArray() -join '; ')
     }
 }

@@ -1,17 +1,5 @@
-$script:PlaylogReleaseUrl = 'https://api.github.com/repos/FieryPig22YT/PlayLog/releases/latest'
-$script:PlaylogVersionUrl = 'https://raw.githubusercontent.com/FieryPig22YT/PlayLog/main/version.json'
-$script:PlaylogMainArchiveUrl = 'https://github.com/FieryPig22YT/PlayLog/archive/refs/heads/main.zip'
-
-function Get-PlaylogReleaseNotes {
-    param([string]$Body)
-    $notes = New-Object System.Collections.Generic.List[string]
-    foreach ($line in @(([string]$Body) -split "`r?`n")) {
-        $clean = $line.Trim().TrimStart('#').Trim()
-        if ($clean.StartsWith('- ')) { $clean = $clean.Substring(2).Trim() }
-        if ($clean) { $notes.Add($clean) }
-    }
-    return $notes
-}
+$script:PlaylogVersionUrl = 'https://playlog-online.vercel.app/version.json'
+$script:PlaylogUpdateZipUrl = 'https://playlog-online.vercel.app/downloads/Playlog-windows.zip'
 
 function Convert-PlaylogVersion {
     param([string]$Text)
@@ -53,20 +41,6 @@ function Test-PlaylogNewer {
         if ($left -lt $right) { return $false }
     }
     return $false
-}
-
-function Get-PlaylogReleaseArchive {
-    param([string]$Tag)
-    $Tag = Normalize-PlaylogVersionText $Tag
-    if (-not $Tag) { return $script:PlaylogMainArchiveUrl }
-    return 'https://github.com/FieryPig22YT/PlayLog/archive/refs/tags/' + [Uri]::EscapeDataString($Tag) + '.zip'
-}
-
-function Get-PlaylogReleaseAssetUrl {
-    param([string]$Tag, [string]$Name)
-    $Tag = Normalize-PlaylogVersionText $Tag
-    if (-not $Tag -or -not $Name) { return '' }
-    return 'https://github.com/FieryPig22YT/PlayLog/releases/download/' + [Uri]::EscapeDataString($Tag) + '/' + $Name
 }
 
 function Test-PlaylogPeFile {
@@ -158,18 +132,6 @@ function Find-PlaylogUpdateRoot {
     return $null
 }
 
-function Install-PlaylogReleaseHost {
-    param([string]$Root, [string]$Tag)
-    if (-not $Root -or -not $Tag) { return $false }
-    $assetUrl = Get-PlaylogReleaseAssetUrl -Tag $Tag -Name 'Playlog.exe'
-    if (-not $assetUrl) { return $false }
-    $tmp = Join-Path $env:TEMP 'playlog-release-Playlog.exe'
-    if (-not (Save-PlaylogHttpFile -Url $assetUrl -Path $tmp -TimeoutMs 30000)) { return $false }
-    if (-not (Test-PlaylogPeFile $tmp)) { return $false }
-    Copy-Item -LiteralPath $tmp -Destination (Join-Path $Root 'Playlog.exe') -Force
-    return $true
-}
-
 function Get-PlaylogLocalVersion {
     $path = Join-Path $script:Root 'version.json'
     if (-not (Test-Path -LiteralPath $path)) { return '0.0.0' }
@@ -201,28 +163,7 @@ function Read-PlaylogHttpText {
 }
 
 function Get-PlaylogRemoteManifest {
-    $releaseText = $null
-    try {
-        $releaseText = Read-PlaylogHttpText -Url $script:PlaylogReleaseUrl -TimeoutMs 5000 -Accept 'application/vnd.github+json'
-    } catch {}
-    if ($releaseText) {
-        $release = $releaseText | ConvertFrom-Json
-        $tag = ''
-        if ($release.tag_name) { $tag = Normalize-PlaylogVersionText ([string]$release.tag_name) }
-        $title = $tag
-        if (-not $title -and $release.name) { $title = Normalize-PlaylogVersionText ([string]$release.name) }
-        if (-not $tag) { $tag = $title }
-        if ($title) {
-            return [pscustomobject]@{
-                version = $title
-                tag = $tag
-                notes = (Get-PlaylogReleaseNotes ([string]$release.body))
-                source = 'release'
-            }
-        }
-    }
-
-    $rawText = Read-PlaylogHttpText -Url $script:PlaylogVersionUrl -TimeoutMs 5000
+    $rawText = Read-PlaylogHttpText -Url $script:PlaylogVersionUrl -TimeoutMs 5000 -Accept 'application/json'
     if (-not $rawText) { return $null }
     $manifest = $rawText | ConvertFrom-Json
     $version = ''
@@ -236,7 +177,7 @@ function Get-PlaylogRemoteManifest {
         version = $version
         tag = $version
         notes = $notes
-        source = 'raw'
+        source = 'site'
     }
 }
 
@@ -287,37 +228,33 @@ function Start-PlaylogSelfUpdate {
     $assetTag = [string]$info.tag
     if (-not $assetTag) { $assetTag = [string]$info.latest }
     $assetTag = Normalize-PlaylogVersionText $assetTag
-    $usedWindowsZip = $false
-    if ($assetTag) {
-        $windowsZipUrl = Get-PlaylogReleaseAssetUrl -Tag $assetTag -Name 'Playlog-windows.zip'
-        if (Save-PlaylogHttpFile -Url $windowsZipUrl -Path $zip -TimeoutMs 30000) {
-            try {
-                Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
-                $probe = Find-PlaylogUpdateRoot $unpack
-                if ($probe -and (Test-Path -LiteralPath (Join-Path $probe.FullName 'Playlog.exe'))) {
-                    $usedWindowsZip = $true
-                }
-            } catch {
-                $usedWindowsZip = $false
-            }
-        }
+    if (-not (Save-PlaylogHttpFile -Url $script:PlaylogUpdateZipUrl -Path $zip -TimeoutMs 30000)) {
+        throw 'Playlog could not download the update from the Playlog download site.'
     }
-    if (-not $usedWindowsZip) {
-        if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
-        if (-not (Save-PlaylogHttpFile -Url (Get-PlaylogReleaseArchive $info.tag) -Path $zip -TimeoutMs 30000)) {
-            throw 'Playlog could not download the update.'
-        }
+    try {
         Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+    } catch {
+        throw 'Playlog could not unpack the update from the Playlog download site.'
     }
     $source = Find-PlaylogUpdateRoot $unpack
     if (-not $source) { throw 'The update download was empty.' }
-    # Always overlay the Windows-built host from the GitHub Release when that asset exists.
-    $hostOk = $false
-    if ($assetTag) { $hostOk = Install-PlaylogReleaseHost -Root $source.FullName -Tag $assetTag }
+    $packageVersion = ''
+    $package = $null
+    try {
+        $package = Get-Content -LiteralPath (Join-Path $source.FullName 'version.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($package.version) { $packageVersion = Normalize-PlaylogVersionText ([string]$package.version) }
+    } catch {}
+    if (-not $packageVersion -or -not (Test-PlaylogNewer $packageVersion (Get-PlaylogLocalVersion)) -or (Test-PlaylogNewer $assetTag $packageVersion)) {
+        throw 'The update on the Playlog download site is not the expected version. Try again later.'
+    }
+    if (Test-PlaylogNewer $packageVersion ([string]$info.latest)) {
+        $info.latest = $packageVersion
+        $info.notes = @($package.notes)
+        $assetTag = $packageVersion
+    }
     $exePath = Join-Path $source.FullName 'Playlog.exe'
-    if (-not $hostOk) { $hostOk = Test-PlaylogHostLooksCurrent -Path $exePath -Wanted $assetTag }
-    if (-not $hostOk) {
-        throw 'This update is missing the Windows Playlog.exe host. Download Playlog.exe from the GitHub Release and try again.'
+    if (-not (Test-PlaylogHostLooksCurrent -Path $exePath -Wanted $assetTag)) {
+        throw 'This update is missing the Windows Playlog.exe host. Download Playlog-windows.zip from https://playlog-online.vercel.app and try again.'
     }
     $stampPath = Join-Path $env:TEMP 'playlog-update-release.json'
     @{
@@ -373,14 +310,13 @@ function Start-PlaylogUpdateLookup {
     if ($script:UpdateRunning) { return }
     if (-not $Current) { $Current = Get-PlaylogLocalVersion }
     $script:UpdateRunning = $true
-    $releaseUrl = $script:PlaylogReleaseUrl
     $rawUrl = $script:PlaylogVersionUrl
     $rs = [runspacefactory]::CreateRunspace()
     $rs.Open()
     $ps = [powershell]::Create()
     $ps.Runspace = $rs
     $scriptBlock = {
-        param($ReleaseUrl, $RawUrl, $Have)
+        param($RawUrl, $Have)
         $result = @{
             current = $Have
             latest = $Have
@@ -440,41 +376,20 @@ function Start-PlaylogUpdateLookup {
             $notes = @()
             $errors = New-Object System.Collections.Generic.List[string]
             try {
-                $text = Read-Text $ReleaseUrl 'application/vnd.github+json'
-                if ($text) {
-                    $release = $text | ConvertFrom-Json
-                    if ($release.tag_name) { $tag = Normalize ([string]$release.tag_name) }
-                    $title = $tag
-                    if (-not $title -and $release.name) { $title = Normalize ([string]$release.name) }
-                    if (-not $tag) { $tag = $title }
-                    foreach ($line in @(([string]$release.body) -split "`r?`n")) {
-                        $clean = $line.Trim().TrimStart('#').Trim()
-                        if ($clean.StartsWith('- ')) { $clean = $clean.Substring(2).Trim() }
-                        if ($clean) { $notes += $clean }
+                $raw = Read-Text $RawUrl 'application/json'
+                if ($raw) {
+                    $manifest = $raw | ConvertFrom-Json
+                    if ($manifest.version) { $title = Normalize ([string]$manifest.version) }
+                    $tag = $title
+                    $notes = @()
+                    foreach ($line in @($manifest.notes)) {
+                        if ($line) { $notes += ([string]$line).Trim() }
                     }
                 } else {
-                    $errors.Add('release-empty')
+                    $errors.Add('site-empty')
                 }
             } catch {
-                $errors.Add('release:' + $_.Exception.Message)
-            }
-            if (-not $title) {
-                try {
-                    $raw = Read-Text $RawUrl ''
-                    if ($raw) {
-                        $manifest = $raw | ConvertFrom-Json
-                        if ($manifest.version) { $title = Normalize ([string]$manifest.version) }
-                        $tag = $title
-                        $notes = @()
-                        foreach ($line in @($manifest.notes)) {
-                            if ($line) { $notes += ([string]$line).Trim() }
-                        }
-                    } else {
-                        $errors.Add('raw-empty')
-                    }
-                } catch {
-                    $errors.Add('raw:' + $_.Exception.Message)
-                }
+                $errors.Add('site:' + $_.Exception.Message)
             }
             if ($title) {
                 $result.latest = $title
@@ -495,7 +410,7 @@ function Start-PlaylogUpdateLookup {
         # hashtables into DictionaryEntry rows and the cache then looks like a failed probe.
         return [pscustomobject]$result
     }
-    [void]$ps.AddScript($scriptBlock).AddArgument($releaseUrl).AddArgument($rawUrl).AddArgument($Current)
+    [void]$ps.AddScript($scriptBlock).AddArgument($rawUrl).AddArgument($Current)
     $script:UpdatePowerShell = $ps
     $script:UpdateRunspace = $rs
     $script:UpdateHandle = $ps.BeginInvoke()
