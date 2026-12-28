@@ -330,6 +330,40 @@ function Update-GameTotals {
     else { Set-NoteProperty $game 'lastPlayed' $null }
 }
 
+function Get-SessionFoldedSeconds {
+    param($Session)
+    try {
+        if ($Session.PSObject.Properties['foldedSeconds'] -and $null -ne $Session.foldedSeconds) {
+            return [Math]::Max(0, [int]$Session.foldedSeconds)
+        }
+    } catch {}
+    return 0
+}
+
+function Get-SessionSpanSeconds {
+    # Wall-clock length of an ended auto session; 0 when it cannot be known.
+    param($Session)
+    if ([string]$Session.source -ne 'auto' -or -not $Session.endedAt -or -not $Session.startedAt) { return 0 }
+    try {
+        $span = ([datetime]::Parse([string]$Session.endedAt) - [datetime]::Parse([string]$Session.startedAt)).TotalSeconds
+        return [int][Math]::Max(0, [Math]::Floor($span))
+    } catch { return 0 }
+}
+
+function Get-SessionPlayedSeconds {
+    # Session.seconds is only the part the launcher total does not cover yet. Add back what was folded into it.
+    param($Session)
+    $sec = 0
+    try { $sec = [Math]::Max(0, [int]$Session.seconds) } catch { $sec = 0 }
+    $folded = Get-SessionFoldedSeconds $Session
+    if ($folded -le 0) { return $sec }
+    $whole = $sec + $folded
+    # A cloud copy can restore the unfolded seconds next to foldedSeconds; never exceed the real session length.
+    $span = Get-SessionSpanSeconds $Session
+    if ($span -gt 0 -and $whole -gt $span) { $whole = [Math]::Max($sec, $span) }
+    return [int]$whole
+}
+
 function Reduce-AutoPlaytime {
     param([string]$GameId, [int]$Seconds, [switch]$EndedOnly)
     if ($Seconds -le 0) { return $false }
@@ -359,13 +393,11 @@ function Reduce-AutoPlaytime {
         if ($seed -gt $sec) { $seed = $sec }
         $credit = $sec - $seed
         if ($credit -le 0) { continue }
-        if ($credit -le $left) {
-            $left -= $credit
-            $session.seconds = $seed
-        } else {
-            $session.seconds = $sec - $left
-            $left = 0
-        }
+        $fold = [Math]::Min($credit, $left)
+        $left -= $fold
+        $session.seconds = $sec - $fold
+        # Lifetime hours now come from the launcher, but streaks and weekly hours still need the real play length.
+        Set-NoteProperty $session 'foldedSeconds' ((Get-SessionFoldedSeconds $session) + $fold)
         $changed = $true
     }
     return $changed
@@ -657,6 +689,8 @@ function Format-Session {
         source = $(if ($Session.source) { [string]$Session.source } else { 'manual' })
     }
     if ($seed -gt 0) { $row.seedSeconds = $seed }
+    $folded = Get-SessionFoldedSeconds $Session
+    if ($folded -gt 0) { $row.foldedSeconds = $folded }
     return $row
 }
 
@@ -673,9 +707,7 @@ function Get-SessionOverlapSeconds {
     } catch {
         return 0
     }
-    $sec = 0
-    try { $sec = [Math]::Max(0, [int]$Session.seconds) } catch { $sec = 0 }
-    $finished = $began.AddSeconds($sec)
+    $finished = $began.AddSeconds((Get-SessionPlayedSeconds $Session))
     $overlapStart = $began
     if ($Start -gt $overlapStart) { $overlapStart = $Start }
     $overlapEnd = $finished
@@ -709,8 +741,9 @@ function Get-PlayStats {
     foreach ($session in @($script:Store.sessions)) {
         if (-not $session -or [string]$session.source -eq 'import' -or -not $session.startedAt) { continue }
         try { $began = [datetime]::Parse([string]$session.startedAt) } catch { continue }
-        $sec = 0
-        try { $sec = [Math]::Max(0, [int]$session.seconds) } catch { $sec = 0 }
+        $sec = Get-SessionPlayedSeconds $session
+        # Older libraries folded sessions without recording foldedSeconds; the clock times still prove that day was played.
+        if ($sec -ge 60 -or (Get-SessionSpanSeconds $session) -ge 60) { [void]$played.Add((Get-PlaylogDayKey $began.Date)) }
         if ($sec -le 0) { continue }
         $finished = $began.AddSeconds($sec)
         $cursor = $began.Date
@@ -724,6 +757,7 @@ function Get-PlayStats {
                 $prev = 0
                 if ($dayTotals.ContainsKey($key)) { $prev = [int]$dayTotals[$key] }
                 $dayTotals[$key] = $prev + $overlap
+                if ($overlap -ge 60) { [void]$played.Add($key) }
             }
             $cursor = $cursor.AddDays(1)
         }
@@ -737,16 +771,6 @@ function Get-PlayStats {
         if ($sum -gt 0) { $days[$key] = $sum }
         if ($i -eq 0) { $todaySeconds = $sum }
         if ($day -ge $weekStart) { $weekSeconds += $sum }
-    }
-    foreach ($session in @($script:Store.sessions)) {
-        if (-not $session -or [string]$session.source -eq 'import' -or -not $session.startedAt) { continue }
-        $sec = 0
-        try { $sec = [int]$session.seconds } catch { $sec = 0 }
-        if ($sec -lt 60) { continue }
-        try {
-            $when = [datetime]::Parse([string]$session.startedAt)
-            [void]$played.Add((Get-PlaylogDayKey $when.Date))
-        } catch {}
     }
     $streak = 0
     $cursor = $todayStart

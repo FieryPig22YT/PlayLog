@@ -139,7 +139,7 @@ function Step-PlaylogBackgroundWork {
         } catch {}
         return
     }
-    if ($script:NeedsCoverFill) {
+    if ($script:NeedsCoverFill -and (Test-PlaylogNetworkUp)) {
         try {
             $quick = -not [bool]$script:CoverFillFullPass
             # After the full pass, wait for the next retry instead of searching every loop.
@@ -188,6 +188,8 @@ function Step-PlaylogBackgroundWork {
             if (-not $script:CoverFillFullPass) { $script:CoverFillFullPass = $true }
             else { $script:NeedsCoverFill = $false }
         }
+    } elseif ($script:NeedsCoverFill) {
+        try { Set-MissingBundledCovers } catch {}
     }
 }
 

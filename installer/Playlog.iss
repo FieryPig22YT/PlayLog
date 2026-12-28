@@ -6,7 +6,7 @@
 #endif
 
 #define MyAppName "Playlog"
-#define MyAppPublisher "Playlog"
+#define MyAppPublisher "CrimsonFiery"
 #define MyAppExeName "Playlog.exe"
 
 [Setup]
@@ -28,6 +28,9 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern hidebevels
+; The native wizard is used in high-contrast and silent mode, where PlaylogUI.iss does not run.
+WizardImageFile=ui\playlog-wizard.png
+WizardSmallImageFile=ui\playlog-logo.png
 DisableWelcomePage=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

@@ -241,6 +241,7 @@ type SanitizedSession = {
   seconds: number;
   source: string;
   seedSeconds?: number;
+  foldedSeconds?: number;
 };
 
 function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>): SanitizedSession | null {
@@ -260,6 +261,8 @@ function sanitizeSession(raw: Record<string, unknown>, knownGames: Set<string>):
   };
   const seed = asInt(raw.seedSeconds, 0, seconds);
   if (seed > 0) row.seedSeconds = seed;
+  const folded = asInt(raw.foldedSeconds, 0, 1_000_000_000);
+  if (folded > 0) row.foldedSeconds = folded;
   return row;
 }
 

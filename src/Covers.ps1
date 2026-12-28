@@ -887,12 +887,15 @@ function Get-KnownCoverOverride {
             source = 'alias'
         }
     }
-    if ($key -in @('minecraft', 'minecraftforwindows', 'minecraftwindows', 'minecraftlauncher', 'minecraftpreviewforwindows', 'minecraftpreview') -or $name -match '(?i)^minecraft(\s+(for windows|preview for windows|launcher))?$') {
+    # Editions only. Dungeons, Legends, Story Mode, and Education are different games.
+    if ($key -match '^minecraft(for|windows|pc|launcher|preview|beta|java|bedrock|and|edition|\d+)*$') {
         return [ordered]@{
             name = 'Minecraft'
             appId = ''
-            image = 'https://commons.wikimedia.org/wiki/Special:FilePath/Minecraft_Key-art.png'
+            # Microsoft Store box art. The logo is centred, so it survives the wide card crop.
+            image = 'https://store-images.s-microsoft.com/image/apps.42664.13510798885735219.3576178f-5830-46af-9837-7194db7781e8.b3e584ef-cdd4-4e1c-ad75-beebd48b7018?w=920&h=920&q=90'
             source = 'alias'
+            bundled = 'cover-minecraft.png'
         }
     }
     if ($key -eq 'roblox' -or $name -match '(?i)^roblox\b') {
@@ -904,6 +907,47 @@ function Get-KnownCoverOverride {
         }
     }
     return $null
+}
+
+function Set-BundledCover {
+    param($Game, [string]$FileName)
+    if (-not $Game -or -not $FileName) { return $false }
+    $source = Join-Path (Join-Path $script:Root 'web') $FileName
+    if (-not (Test-Path -LiteralPath $source)) { return $false }
+    $dir = Join-Path $script:DataDir 'covers'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $destName = [string]$Game.id + '-bundled.png'
+    Copy-Item -LiteralPath $source -Destination (Join-Path $dir $destName) -Force
+    $Game.cover = '/covers/' + $destName
+    Mark-GameHasCover $Game
+    return $true
+}
+
+function Set-MissingBundledCovers {
+    # With no network the cover pass is skipped, but bundled art needs none. Lookups still run after reconnecting.
+    if ($script:BundledCoversAt -and ((Get-Date) - $script:BundledCoversAt).TotalSeconds -lt 30) { return }
+    $script:BundledCoversAt = Get-Date
+    $placed = $false
+    foreach ($game in @($script:Store.games)) {
+        if (Test-GameCoverReady $game) { continue }
+        $alias = Get-KnownCoverOverride ([string]$game.name) ([string]$game.appId) ([string]$game.platform)
+        if ($alias -and $alias.bundled -and (Set-BundledCover $game ([string]$alias.bundled))) { $placed = $true }
+    }
+    if (-not $placed) { return }
+    $script:CoverDirIndex = $null
+    $script:CoverImageOkCache = @{}
+    Save-Store -SkipStats
+}
+
+function Test-GameCoverStandIn {
+    # A stand-in shows like any cover, but the store art is still looked up.
+    param($Game)
+    if (-not $Game -or -not $Game.cover) { return $false }
+    $file = [System.IO.Path]::GetFileName((([string]$Game.cover) -split '\?', 2)[0])
+    if ($file.EndsWith('-bundled.png')) { return $true }
+    # Up to 1.4.64 Minecraft was given a 968x251 strip that the card crops to "INECRAF".
+    if ($file -ne ([string]$Game.id + '.png') -or (Get-GameNameKey ([string]$Game.name)) -ne 'minecraft') { return $false }
+    try { return (Get-Item -LiteralPath (Join-Path (Join-Path $script:DataDir 'covers') $file)).Length -eq 236563 } catch { return $false }
 }
 
 function Test-GameCoverPresent {
@@ -994,6 +1038,7 @@ function Test-GameNeedsCoverSearch {
     param($Game)
     if (-not $Game) { return $false }
     if (-not $script:CoverFlagsSynced) { [void](Sync-GameCoverFlags $Game) }
+    if (Test-GameCoverStandIn $Game) { return $true }
     if (Test-GameCoverReady $Game) { return $false }
     # hasCover with only a remote URL still needs a local cache or a fresh lookup.
     if (Get-GameCoverFlag $Game 'hasCover') { return $true }
@@ -1440,6 +1485,18 @@ function Fill-MissingCovers {
                     $filled++
                     $dirty = $true
                 } catch { $applied = $false }
+            }
+            if (-not $applied -and $alias -and $alias.bundled) {
+                $covered = $false
+                try { $covered = [bool](Test-GameCoverReady $game) } catch { $covered = $false }
+                if (-not $covered) {
+                    try { $covered = [bool](Set-BundledCover $game ([string]$alias.bundled)) } catch { $covered = $false }
+                    if ($covered) { $filled++; $dirty = $true }
+                }
+                if ($covered) {
+                    $applied = $true
+                    if (-not $Quick) { Register-CoverRetry $missKey }
+                }
             }
         }
         if (-not $applied) { [void]$needSearch.Add($game) }

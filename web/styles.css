@@ -920,6 +920,60 @@ body.exiting #changes {
   background: rgba(255, 139, 132, 0.12);
   color: var(--rose);
 }
+.net-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 28px 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--amber) 12%, var(--bg-2));
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.net-strip[hidden], .net-strip [hidden] { display: none; }
+.net-strip p { flex: 1; min-width: 0; margin: 0; }
+.net-strip span { color: var(--muted); }
+.net-strip svg {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--amber);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.net-strip.is-back {
+  border-color: color-mix(in srgb, var(--lime) 45%, transparent);
+  background: color-mix(in srgb, var(--lime) 10%, var(--bg-2));
+}
+.net-strip.is-back svg { stroke: var(--lime); }
+.net-strip.is-back .net-slash { display: none; }
+@media (max-width: 720px) {
+  .net-strip { flex-wrap: wrap; }
+  .net-strip p { flex-basis: calc(100% - 34px); }
+  .net-strip button { margin-inline-start: 34px; }
+}
+.net-offline .nav-links [data-view="online"]::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 14px;
+  top: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--amber);
+}
+.net-offline .online button[data-act^="online-"]:not([data-act="online-tab"], [data-act="online-board"], [data-act="online-auth-mode"], [data-act="online-refresh"], [data-act="online-signout"], [data-act="online-autosignin"], [data-act="online-friend-status"], [data-act="online-friend-compare"]),
+.net-offline [data-act="fill-covers"],
+.net-offline [data-act="check-update"],
+.net-offline .drawer .ghost[data-act="find-cover"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .top {
   position: relative;
   display: flex;
@@ -1628,6 +1682,11 @@ body.exiting #busy-bar { opacity: 0; }
 .settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .settings .panel h2 { font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: -0.02em; }
 .settings .check { margin: 8px 0 12px; }
+.feedback textarea { min-height: 180px; resize: vertical; line-height: 1.5; }
+.feedback .panel h2 { font-family: var(--display); }
+.feedback .panel .feedback-long { border-inline-start: 3px solid #e6a23c; padding-inline-start: 8px; }
+.feedback-address { color: var(--lime); font-size: 16px; overflow-wrap: anywhere; user-select: all; }
+.feedback-details { margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .link { display: inline-flex; align-items: center; text-decoration: none; }
 .cover-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 .cover-pick {
@@ -1643,7 +1702,10 @@ body.exiting #busy-bar { opacity: 0; }
 .cover-pick img { width: 100%; aspect-ratio: 92 / 43; object-fit: cover; border-radius: 8px; background: var(--bg); }
 .cover-pick span { font-size: 12px; color: var(--muted); }
 .ach { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
-.ach img, .ach-mark { width: 42px; height: 42px; border-radius: 10px; object-fit: cover; background: var(--card-2); flex: 0 0 auto; }
+.ach-mark { position: relative; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 10px; overflow: hidden; background: var(--card-2); flex: 0 0 auto; }
+.ach-mark svg { width: 22px; height: 22px; fill: none; stroke: var(--faint); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ach-mark img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ach-mark img.net-failed { display: none; }
 .ach strong { display: block; font-size: 14px; }
 .ach p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .ach.on strong { color: var(--text); }
@@ -1877,6 +1939,7 @@ body.exiting #busy-bar { opacity: 0; }
   .nav-links { flex-direction: row; flex-wrap: wrap; }
   .nav-links button { padding: 9px 12px; }
   .nav-links button::before { display: none; }
+  .net-offline .nav-links [data-view="online"]::after { top: 3px; inset-inline-end: 3px; }
   .nav-stats { margin-top: 12px; }
   .nav-foot { margin-top: 8px; flex-direction: row; flex-wrap: wrap; gap: 12px; align-items: center; }
   .nav-foot .switch { width: auto; }

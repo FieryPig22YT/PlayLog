@@ -8,7 +8,7 @@
 <link rel="icon" href="/favicon.svg" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@360;480;560;650;700&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@360;480;560;650;700&display=swap" rel="stylesheet" id="web-font" media="print" onload="this.media='all'" />
 <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -49,6 +49,7 @@
       <button type="button" data-view="online" data-i18n="Online">Online</button>
       <button type="button" data-view="add" data-i18n="Add game">Add game</button>
       <button type="button" data-view="settings" data-i18n="Settings">Settings</button>
+      <button type="button" data-view="feedback" data-i18n="Feedback">Feedback</button>
     </nav>
     <div id="lang-side" class="lang-side"></div>
     <div class="nav-stats" id="nav-stats"></div>
@@ -84,7 +85,7 @@
       <button type="button" id="btn-restore" class="texty" data-i18n="Restore backup">Restore backup</button>
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.64</span>
+        <span id="app-version" class="app-version">1.4.65</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates" data-i18n-aria="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -103,12 +104,17 @@
   </aside>
   <section class="workspace">
     <div id="banner" class="banner" hidden></div>
+    <div id="net-strip" class="net-strip" role="status" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.6a9 9 0 0 1 12.4 0M9 16.1a4.4 4.4 0 0 1 6 0"/><path d="M12 19.6h.01"/><path class="net-slash" d="M4 3l16 18"/></svg>
+      <p><strong id="net-title"></strong> <span id="net-text"></span></p>
+      <button type="button" id="net-retry" class="ghost" data-act="net-retry" data-i18n="Try again">Try again</button>
+    </div>
     <header class="top">
       <div>
         <p class="kicker" id="kicker">Library</p>
         <div class="title-row">
           <h1 id="title">Your games</h1>
-          <span id="heading-version" class="heading-version">1.4.64</span>
+          <span id="heading-version" class="heading-version">1.4.65</span>
         </div>
       </div>
       <label class="search" id="search-wrap">
@@ -151,7 +157,13 @@
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker" data-i18n="Latest changes">Latest changes</p>
   <ul id="changes-notes">
-    <li>Playlog has a new purple library stack logo in the app, installer, tray, and download site</li>
+    <li>Playlog shows when there is no internet, keeps tracking, and refreshes covers, achievement pictures, and Online when you reconnect</li>
+    <li>Achievements for daily streaks, the weekly hour goal, three games in a week, long sessions, and weekends now unlock when you earn them</li>
+    <li>Activity and the yearly recap show the full length of each session. Sessions that were already shortened before this version keep their wrong length</li>
+    <li>Roblox opens from the Launch button again, through Bloxstrap when it is installed</li>
+    <li>A new Feedback tab lets you report a bug, suggest an idea, or get in touch by email</li>
+    <li>Minecraft now has a cover in the library, including Java &amp; Bedrock Edition titles</li>
+    <li>The installer shows CrimsonFiery as the publisher and the Playlog logo in high-contrast mode</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes" data-i18n="Close">Close</button>
 </div>

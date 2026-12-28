@@ -200,16 +200,21 @@ function Get-PlaylogUpdateInfo {
     $notes = New-Object System.Collections.Generic.List[string]
     $available = $false
     $tag = ''
+    $ok = $false
+    $errorText = ''
     try {
         $remote = Get-PlaylogRemoteManifest
         if ($remote -and $remote.version) {
+            $ok = $true
             $latest = [string]$remote.version
             $notes = $remote.notes
             if ($remote.tag) { $tag = [string]$remote.tag }
             $available = Test-PlaylogNewer $latest $current
         }
-    } catch {}
+    } catch { $errorText = $_.Exception.Message }
     return [pscustomobject]@{
+        ok = $ok
+        error = $errorText
         current = $current
         latest = $latest
         available = $available
@@ -254,7 +259,7 @@ function Start-PlaylogSelfUpdate {
     }
     $exePath = Join-Path $source.FullName 'Playlog.exe'
     if (-not (Test-PlaylogHostLooksCurrent -Path $exePath -Wanted $assetTag)) {
-        throw 'This update is missing the Windows Playlog.exe host. Download Playlog-windows.zip from https://playlog-online.vercel.app and try again.'
+        throw 'This update is missing the Windows Playlog.exe host. Download Playlog-Setup.exe from https://playlog-online.vercel.app and run it.'
     }
     $stampPath = Join-Path $env:TEMP 'playlog-update-release.json'
     @{
@@ -507,11 +512,11 @@ function Request-PlaylogUpdate {
                     available = [bool]$sync.available
                     notes = @($sync.notes)
                     tag = [string]$sync.tag
-                    ok = $true
-                    error = ''
+                    ok = [bool]$sync.ok
+                    error = [string]$sync.error
                 }
                 $script:UpdateCacheAt = Get-Date
-                $script:UpdateCacheOk = $true
+                $script:UpdateCacheOk = [bool]$sync.ok
                 $info = Convert-PlaylogUpdateCache $script:UpdateCache
                 $info.checking = $false
             } catch {

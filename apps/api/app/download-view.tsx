@@ -1,6 +1,6 @@
 import release from "@/release.json";
 import { SiteShell } from "./site-shell";
-import { SETUP_NAME, UPDATE_ZIP_NAME } from "@/lib/release";
+import { SETUP_NAME } from "@/lib/release";
 
 export function DownloadView() {
   return (
@@ -14,9 +14,6 @@ export function DownloadView() {
         <a className="primary" href={`/downloads/${SETUP_NAME}`}>
           Download {SETUP_NAME}
         </a>
-        <a className="ghost" href={`/downloads/${UPDATE_ZIP_NAME}`}>
-          Download {UPDATE_ZIP_NAME}
-        </a>
       </div>
       <div className="grid">
         <article className="card">
@@ -29,8 +26,9 @@ export function DownloadView() {
         <article className="card">
           <strong>Updates</strong>
           <p>
-            Playlog-windows.zip is the package in-app updates apply. Use it when
-            Playlog is already installed.
+            Playlog checks for updates and installs them from inside the app. If
+            an update does not finish, download Playlog-Setup.exe and run it
+            again. Your library stays on this PC.
           </p>
         </article>
       </div>

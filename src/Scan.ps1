@@ -119,6 +119,14 @@ function Get-SteamAppIdFromCoverUrl {
     return ''
 }
 
+function Test-PlaylogNetworkUp {
+    # False only when Windows has no usable adapter. A LAN without internet still reports true.
+    if ($script:NetworkUpAt -and ((Get-Date) - $script:NetworkUpAt).TotalSeconds -lt 2) { return [bool]$script:NetworkUp }
+    try { $script:NetworkUp = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable() } catch { $script:NetworkUp = $true }
+    $script:NetworkUpAt = Get-Date
+    return [bool]$script:NetworkUp
+}
+
 function Test-CoverUrlReachable {
     param([string]$Url)
     if (-not $Url -or $Url -notmatch '^https://') { return $false }
@@ -408,6 +416,10 @@ function Get-ExeScore {
 
 function Resolve-CandidateExe {
     param($Candidate)
+    if ((Get-HostedGameKind $Candidate) -eq 'roblox') {
+        Repair-RobloxTarget $Candidate | Out-Null
+        return $Candidate
+    }
     if ($Candidate.exePath -and (Test-Path -LiteralPath $Candidate.exePath)) {
         $fileName = [System.IO.Path]::GetFileName($Candidate.exePath)
         if ((Get-HostedGameKind $Candidate) -and ((Test-HostedLauncherExe $fileName) -or (Test-MinecraftHostedHelperExe $fileName) -or (Test-MinecraftLauncherInstall $Candidate.exePath))) {
@@ -803,6 +815,11 @@ function Get-EpicApiPlaytimeMinutes {
     }
     # During boot index, skip network and keep whatever we already cached (often empty).
     if ($script:EpicPlaytimeNetworkAllowed -eq $false) {
+        if ($script:EpicPlaytimeCache) { return $script:EpicPlaytimeCache }
+        return @{}
+    }
+    # Offline, keep the last hours and do not hold the tracker thread on a lookup that cannot finish.
+    if (-not (Test-PlaylogNetworkUp)) {
         if ($script:EpicPlaytimeCache) { return $script:EpicPlaytimeCache }
         return @{}
     }
@@ -1353,6 +1370,7 @@ function Test-HostedLauncherExe {
         'robloxstudio.exe',
         'robloxstudiolauncherbeta.exe',
         'bloxstrap.exe',
+        'corestrap.exe',
         'fishstrap.exe',
         'prismlauncher.exe',
         'multimc.exe'
@@ -1466,12 +1484,13 @@ function Find-AppxPackageDir {
 }
 
 function Find-NewestRobloxPlayer {
+    param([string]$VersionsDir = '')
     $roots = New-Object System.Collections.Generic.List[string]
-    foreach ($root in @(
+    foreach ($root in $(if ($VersionsDir) { $VersionsDir } else { @(
         $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Roblox\Versions' } else { '' }),
         $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Roblox\Versions' } else { '' }),
         $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Roblox\Versions' } else { '' })
-    )) {
+    ) })) {
         if ($root -and (Test-PlaylogPath $root)) { [void]$roots.Add($root) }
     }
     $best = $null
@@ -1490,6 +1509,116 @@ function Find-NewestRobloxPlayer {
         }
     }
     return $best
+}
+
+function Get-RobloxPlayerPath {
+    # Bloxstrap keeps its own player and comes first while it is installed.
+    $strap = Get-BloxstrapLauncher
+    if ($strap) {
+        $exe = [string](Find-NewestRobloxPlayer (Join-Path (Split-Path -Parent $strap.Path) 'Versions'))
+        if ($exe) { return $exe }
+    }
+    return [string](Find-NewestRobloxPlayer)
+}
+
+function Test-RobloxPlayerExe {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    return (($Path -split '[\\/]')[-1]) -in @('RobloxPlayerBeta.exe', 'Windows10Universal.exe')
+}
+
+function Test-BloxstrapPath {
+    param([string]$Path)
+    if ($Path -match '(?i)[\\/]\w*strap[\\/]') { return $true }
+    $strap = Get-BloxstrapLauncher
+    if (-not $strap) { return $false }
+    $folder = (Split-Path -Parent $strap.Path) + [System.IO.Path]::DirectorySeparatorChar
+    return $Path.StartsWith($folder, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Repair-RobloxTarget {
+    # Roblox Studio shares the Roblox folder, so only the player may stand for the game.
+    param($Game)
+    $changed = $false
+    $names = @(@(Convert-StringArray $Game.exeNames) | Where-Object { Test-RobloxPlayerExe $_ })
+    if ($names -notcontains 'RobloxPlayerBeta.exe') { $names = @('RobloxPlayerBeta.exe') + $names }
+    if (($names -join '|') -ne (@(Convert-StringArray $Game.exeNames) -join '|')) {
+        $Game.exeNames = $names
+        $changed = $true
+    }
+    $exe = [string]$Game.exePath
+    $current = Get-RobloxPlayerPath
+    if (-not (Test-RobloxPlayerExe $exe) -or -not (Test-PlaylogPath $exe) -or (Test-BloxstrapPath $exe) -or (Test-BloxstrapPath $current)) {
+        $exe = $current
+        if (-not $exe -and $Game.installDir) {
+            $file = @(Get-ExesUnder ([string]$Game.installDir) 3) | Where-Object { $_.Name -ieq 'RobloxPlayerBeta.exe' -and -not (Test-BloxstrapPath $_.FullName) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($file) { $exe = $file.FullName }
+        }
+        if ($exe -ne [string]$Game.exePath) {
+            $Game.exePath = $exe
+            $changed = $true
+        }
+    }
+    return $changed
+}
+
+function Get-RobloxProtocolCommand {
+    # Roblox and Bloxstrap rewrite this key when they install or update. A command whose program is gone is a leftover.
+    foreach ($hive in @('HKCU:', 'HKLM:')) {
+        $command = ''
+        try { $command = [string](Get-ItemProperty -LiteralPath "$hive\Software\Classes\roblox-player\shell\open\command" -ErrorAction Stop).'(default)' } catch {}
+        if ($command -notmatch '^\s*(?:"([^"]+)"|(.+?\.exe))\s*(.*)$') { continue }
+        $exe = [Environment]::ExpandEnvironmentVariables([string]$Matches[1] + [string]$Matches[2])
+        $rest = [string]$Matches[3]
+        if (($exe -split '[\\/]')[-1] -match 'studio' -or -not (Test-PlaylogPath $exe)) { continue }
+        return [pscustomobject]@{ Path = $exe; Arguments = $rest }
+    }
+}
+
+function Get-BloxstrapLauncher {
+    # Present means its program exists and either the protocol or its uninstall entry points at it. Leftover files alone do not count.
+    $command = Get-RobloxProtocolCommand
+    $exe = ''
+    if ($command -and $command.Arguments -match '(^|\s)-player(\s|$)') { $exe = $command.Path }
+    else {
+        # Corestrap is the new name of Bloxstrap and keeps the old uninstall key and folder.
+        $dir = ''
+        try { $dir = [string](Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bloxstrap' -ErrorAction Stop).InstallLocation } catch {}
+        if ($dir) { $exe = [string](Get-FirstExistingPath @((Join-Path $dir 'Corestrap.exe'), (Join-Path $dir 'Bloxstrap.exe'))) }
+    }
+    # Without a link, -player opens Roblox itself.
+    if ($exe) { return [pscustomobject]@{ Path = $exe; Arguments = '-player' } }
+}
+
+function Get-RobloxStoreTarget {
+    try {
+        $pkg = Get-AppxPackage -Name 'ROBLOXCORPORATION.ROBLOX' -ErrorAction Stop | Select-Object -First 1
+        if (-not $pkg) { return '' }
+        $id = 'App'
+        try { $id = [string]@((Get-AppxPackageManifest $pkg -ErrorAction Stop).Package.Applications.Application)[0].Id } catch {}
+        return 'shell:AppsFolder\' + $pkg.PackageFamilyName + '!' + $id
+    } catch { return '' }
+}
+
+function Get-RobloxLaunchTargets {
+    param($Game)
+    # Bloxstrap when it is present, then the normal player, then the Store version, then any other registered launcher.
+    $strap = Get-BloxstrapLauncher
+    if ($strap) {
+        $strap
+        $exe = Get-RobloxPlayerPath
+        if (Test-BloxstrapPath $exe) { [pscustomobject]@{ Path = $exe; Arguments = '--app' } }
+    }
+    $registered = Get-RobloxProtocolCommand
+    foreach ($exe in @($(if ($registered) { $registered.Path }), [string](Find-NewestRobloxPlayer), [string]$Game.exePath)) {
+        if (-not $exe -or (Test-BloxstrapPath $exe) -or $exe -notmatch '(?i)RobloxPlayerBeta\.exe$' -or -not (Test-PlaylogPath $exe)) { continue }
+        [pscustomobject]@{ Path = $exe; Arguments = '--app' }
+    }
+    $store = Get-RobloxStoreTarget
+    if ($store) { [pscustomobject]@{ Path = $store; Arguments = '' } }
+    if ($registered -and -not $strap -and -not (Test-RobloxPlayerExe $registered.Path)) {
+        [pscustomobject]@{ Path = $registered.Path; Arguments = $registered.Arguments.Replace('%1', 'roblox-player:1+launchmode:app') }
+    }
 }
 
 function Add-Minecraft {
@@ -1545,31 +1674,13 @@ function Add-Minecraft {
 }
 
 function Add-Roblox {
-    $exe = Find-NewestRobloxPlayer
+    # A Roblox folder alone is not enough: Roblox Studio and old logs live there too.
+    $exe = Get-RobloxPlayerPath
     $installDir = ''
-    $found = [bool]$exe
     if ($exe) { $installDir = Split-Path -Parent (Split-Path -Parent $exe) }
-    foreach ($root in @(
-        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Roblox' } else { '' }),
-        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Roblox' } else { '' }),
-        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Roblox' } else { '' })
-    )) {
-        if ($root -and (Test-PlaylogPath $root)) {
-            $found = $true
-            if (-not $installDir) { $installDir = $root }
-        }
-    }
-    $store = Find-AppxPackageDir 'ROBLOXCORPORATION.ROBLOX'
-    if ($store) {
-        $found = $true
-        if (-not $installDir) { $installDir = $store }
-    }
-    try {
-        $pkg = Get-AppxPackage -Name 'ROBLOXCORPORATION.ROBLOX' -ErrorAction SilentlyContinue
-        if ($pkg) { $found = $true }
-    } catch {}
-    if (-not $found) { return }
-    Add-IndexGame (New-Candidate -Name 'Roblox' -Platform 'manual' -InstallDir $installDir -ExePath $(if ($exe) { $exe } else { '' }) -ExeNames @('RobloxPlayerBeta.exe', 'Windows10Universal.exe') -Tags @('sandbox') -Installed $true)
+    else { $installDir = [string](Find-AppxPackageDir 'ROBLOXCORPORATION.ROBLOX') }
+    if (-not $installDir -and @(Get-RobloxLaunchTargets $null).Count -eq 0) { return }
+    Add-IndexGame (New-Candidate -Name 'Roblox' -Platform 'manual' -InstallDir $installDir -ExePath $exe -ExeNames @('RobloxPlayerBeta.exe', 'Windows10Universal.exe') -Tags @('sandbox') -Installed $true)
 }
 
 function Build-Index {
@@ -1811,6 +1922,7 @@ function Identify-Executable {
         }
     }
     $owner = Find-IndexOwner $resolved
+    if ($owner -and (Get-HostedGameKind $owner) -eq 'roblox' -and -not (Test-RobloxPlayerExe $resolved)) { $owner = $null }
     if (-not $owner) {
         $steam = Find-SteamContext $resolved
         if ($steam) {
@@ -2270,6 +2382,10 @@ function Repair-Library {
             $game.exePath = ''
             $changed = $true
         }
+        if ((Get-HostedGameKind $game) -eq 'roblox') {
+            if (Repair-RobloxTarget $game) { $changed = $true }
+            continue
+        }
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {
             $candidate = New-Candidate -Name ([string]$game.name) -Platform ([string]$game.platform) -AppId ([string]$game.appId) -InstallDir ([string]$game.installDir) -ExeNames $game.exeNames -Tags $game.tags -Installed $true
@@ -2408,6 +2524,10 @@ function Link-InstalledGames {
         if ($game.exePath -and (Get-HostedGameKind $game) -and (Test-HostedLauncherExe ([System.IO.Path]::GetFileName([string]$game.exePath)))) {
             $game.exePath = ''
             $changed = $true
+        }
+        if ((Get-HostedGameKind $game) -eq 'roblox') {
+            if (Repair-RobloxTarget $game) { $changed = $true }
+            continue
         }
         $needsExe = -not $game.exePath -or -not (Test-Path -LiteralPath ([string]$game.exePath))
         if ($needsExe -and $game.installDir -and (Test-Path -LiteralPath ([string]$game.installDir))) {

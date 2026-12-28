@@ -265,6 +265,25 @@ function Write-PlaylogOnlineSession {
     return @{ token = $token; autoSignIn = $autoSignIn }
 }
 
+function Reset-PlaylogNetworkMisses {
+    # Lookups that failed offline were stored as misses or used up their retries. Let them run again.
+    $script:NetworkUpAt = $null
+    $script:CoverRetry = @{}
+    $script:CoverQuickTried = @{}
+    $script:CoverReachCache = @{}
+    $script:CoverFillFullPass = $false
+    $script:NeedsCoverFill = $true
+    foreach ($key in @($script:SteamApiCache.Keys)) {
+        if ($null -eq $script:SteamApiCache[$key]) { $script:SteamApiCache.Remove($key) }
+    }
+    $script:EpicPlaytimeCacheAt = [datetime]::MinValue
+    $script:NeedsEpicSync = $true
+    if (-not $script:UpdateCacheOk) {
+        $script:UpdateCache = $null
+        $script:UpdateCacheAt = $null
+    }
+}
+
 function Send-Json {
     param($Stream, [int]$Status, $Object)
     $json = $Object | ConvertTo-Json -Depth 12 -Compress
@@ -783,6 +802,11 @@ function Invoke-Route {
         Send-Snapshot $Stream
         return
     }
+    if ($method -eq 'POST' -and $path -eq '/api/network/restored') {
+        Reset-PlaylogNetworkMisses
+        Send-Json $Stream 200 @{ ok = $true }
+        return
+    }
     if ($method -eq 'POST' -and $path -eq '/api/restart') {
         $runner = Join-Path $env:TEMP 'playlog-restart.ps1'
         Copy-Item -LiteralPath (Join-Path $script:Root 'src\Restart-Playlog.ps1') -Destination $runner -Force
@@ -1045,12 +1069,32 @@ function Launch-Game {
         Start-Process ([string]$game.launchUrl)
         return
     }
+    if ((Get-HostedGameKind $game) -eq 'roblox' -or [string]$game.exePath -match '(?i)\\RobloxPlayerBeta\.exe$') {
+        Start-RobloxGame $game
+        return
+    }
     if ($game.exePath -and (Test-Path -LiteralPath $game.exePath)) {
         $work = Split-Path -Parent ([string]$game.exePath)
         Start-Process -FilePath ([string]$game.exePath) -WorkingDirectory $work
         return
     }
     throw 'No launch target yet. Link an executable or a Steam App ID.'
+}
+
+function Start-RobloxGame {
+    param($Game)
+    $targets = @(Get-RobloxLaunchTargets $Game)
+    if ($targets.Count -eq 0) { throw 'Roblox was not found on this PC. Install Roblox, then try again.' }
+    foreach ($target in $targets) {
+        $start = @{ FilePath = $target.Path; ErrorAction = 'Stop' }
+        if ($target.Arguments) { $start.ArgumentList = $target.Arguments }
+        if ($target.Path -notlike 'shell:*') { $start.WorkingDirectory = Split-Path -Parent $target.Path }
+        try {
+            Start-Process @start
+            return
+        } catch {}
+    }
+    throw 'Windows could not start Roblox. Try opening it from the Start menu.'
 }
 
 function Merge-CloudGameFields {
@@ -1215,7 +1259,7 @@ function Restore-Backup {
             if ([string]$session.gameId -ne $gid) { Set-NoteProperty $session 'gameId' $gid }
             if ($cloud -and $knownSessions.ContainsKey($sid)) {
                 $local = $sessionById[$sid]
-                foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'seedSeconds', 'source')) {
+                foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'seedSeconds', 'foldedSeconds', 'source')) {
                     if ($session.PSObject.Properties[$name]) {
                         Set-NoteProperty $local $name $session.$name
                     }

@@ -512,6 +512,196 @@ async function api(path, opts = {}) {
   }
 }
 
+// Connection state. Only a failed reachability probe marks the app offline; loopback tracking is never gated on it.
+const NET_PROBE_URLS = [ONLINE_API + "/favicon.svg", "https://store.steampowered.com/favicon.ico"];
+const NET_PROBE_TIMEOUT_MS = 4000;
+const NET_RETRY_MS = 3000;
+const NET_RECHECK_MS = 25000;
+const NET_RECOVERY_DELAYS_MS = [0, 2500, 7000];
+const NET_ACTIONS = new Set([
+  "online-scope", "online-signin", "online-signup", "online-export", "online-delete-account",
+  "online-save-profile", "online-avatar-pick", "online-avatar-reset", "online-privacy",
+  "online-sync-enabled", "online-sync", "online-library-push", "online-library-pull",
+  "online-friend-request", "online-friend-accept", "online-friend-remove",
+  "online-lookup", "online-lookup-user",
+  "find-cover", "use-cover", "fill-covers", "check-update", "update-now"
+]);
+const net = { phase: "online", probe: null, okAt: 0, timer: 0, run: 0 };
+
+function isOffline() { return net.phase === "offline"; }
+
+async function reachInternet() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), NET_PROBE_TIMEOUT_MS);
+  try {
+    // Two hosts, so an outage on one of them is not reported as "no internet".
+    await Promise.any(NET_PROBE_URLS.map((url) => fetch(url, {
+      mode: "no-cors", cache: "no-store", credentials: "omit", signal: ctrl.signal
+    })));
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    ctrl.abort();
+  }
+}
+
+function checkConnection() {
+  if (ui.exiting) return Promise.resolve(!isOffline());
+  if (net.probe) return net.probe;
+  clearTimeout(net.timer);
+  net.timer = 0;
+  net.probe = (async () => {
+    let up = await reachInternet();
+    if (!up && !isOffline() && navigator.onLine !== false) {
+      // One lost packet should not flash the offline notice.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      up = await reachInternet();
+    }
+    return up;
+  })().then((up) => {
+    net.probe = null;
+    if (up) {
+      net.okAt = Date.now();
+      if (isOffline()) goOnline();
+    } else {
+      if (!isOffline()) goOffline();
+      net.timer = setTimeout(checkConnection, NET_RETRY_MS);
+    }
+    return up;
+  });
+  return net.probe;
+}
+
+function noteNetTrouble() {
+  if (isOffline() || net.probe || Date.now() - net.okAt < NET_RETRY_MS) return;
+  checkConnection();
+}
+
+function goOffline() {
+  net.phase = "offline";
+  net.run += 1;
+  ui.onlineError = "";
+  // These requests have no timeout of their own and would hold the refresh lock after reconnecting.
+  if (onlineFetchAbort) { try { onlineFetchAbort.abort(); } catch (_) {} }
+  onlineRefreshQueued = null;
+  repaintForNet();
+}
+
+async function goOnline() {
+  net.phase = "back";
+  const run = (net.run += 1);
+  const current = () => run === net.run && !isOffline();
+  ui.onlineError = "";
+  coverWarm.forEach((img, url) => {
+    if (!(img.complete && img.naturalWidth > 0)) coverWarm.delete(url);
+  });
+  clearViewPanes();
+  repaintForNet();
+  retryFailedImages();
+  loadWebFont();
+  if (ui.selectedId) loadGameInfo(ui.selectedId);
+  const settle = new Promise((resolve) => setTimeout(resolve, 2500));
+  // The tracker drops lookups that failed offline, so covers, Epic hours and the update check run again now.
+  const local = api("/api/network/restored", { method: "POST", body: {}, quiet: true, timeoutMs: 5000 })
+    .catch(() => {})
+    .then(() => { refresh(); checkUpdate(false, { quiet: true }); });
+  let refreshed = !ui.online.token;
+  for (const delay of NET_RECOVERY_DELAYS_MS) {
+    if (delay) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!current()) return;
+      retryFailedImages();
+    }
+    if (!refreshed) {
+      refreshed = await refreshOnline(true, {
+        tab: ui.view === "online" ? ui.onlineTab || "account" : "account", soft: true, background: true
+      });
+      if (!current()) return;
+    }
+    if (refreshed && net.phase === "back") {
+      Promise.all([settle, local]).then(() => {
+        if (!current()) return;
+        net.phase = "online";
+        paintNet();
+      });
+    }
+  }
+  if (current() && net.phase === "back" && !refreshed) {
+    net.phase = "online";
+    paintNet();
+  }
+}
+
+function repaintForNet() {
+  paintNet();
+  if (!ui.snap) return;
+  render(false);
+}
+
+function paintNet() {
+  const offline = isOffline();
+  document.body.classList.toggle("net-offline", offline);
+  const strip = document.getElementById("net-strip");
+  if (!strip) return;
+  strip.hidden = net.phase === "online";
+  strip.classList.toggle("is-back", net.phase === "back");
+  document.getElementById("net-retry").hidden = !offline;
+  if (net.phase === "online") return;
+  let title = t("No internet connection");
+  let text = t("Playlog keeps tracking your games on this PC. Covers, achievement pictures, and Online update when you reconnect.");
+  if (net.phase === "back") {
+    title = t("Back online");
+    text = t("Refreshing what could not load…");
+  } else if (ui.view === "online") {
+    text = onlineSignedIn() && ui.online.loadedAt
+      ? t("Showing Online as it was: {when}. It refreshes when you reconnect. Tracking still runs on this PC.", { when: formatWhen(new Date(ui.online.loadedAt).toISOString()) })
+      : t("Online needs a connection. Tracking still runs on this PC.");
+  }
+  document.getElementById("net-title").textContent = title;
+  document.getElementById("net-text").textContent = text;
+}
+
+function isRemoteImage(url) {
+  return /^https?:/i.test(url || "") && url.indexOf(location.origin + "/") !== 0;
+}
+
+function retryFailedImages() {
+  document.querySelectorAll("img.net-failed").forEach((img) => {
+    const url = img.getAttribute("src");
+    img.classList.remove("net-failed");
+    if (!url) return;
+    img.removeAttribute("src");
+    img.setAttribute("src", url);
+  });
+}
+
+document.addEventListener("error", (event) => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !isRemoteImage(img.getAttribute("src"))) return;
+  noteNetTrouble();
+  // Online rows swap in their own fallback and are rebuilt after a refresh.
+  if (!img.closest(".online")) img.classList.add("net-failed");
+}, true);
+
+function loadWebFont() {
+  const link = document.getElementById("web-font");
+  if (!link || link.media === "all") return;
+  const next = link.cloneNode();
+  next.onload = () => { next.media = "all"; };
+  link.replaceWith(next);
+}
+
+window.playlogCoverFailed = function playlogCoverFailed(img) {
+  if (!img.getAttribute("src")) return;
+  if (isRemoteImage(img.getAttribute("src"))) img.classList.remove("ready");
+  else img.remove();
+};
+
+window.addEventListener("offline", checkConnection);
+window.addEventListener("online", checkConnection);
+
 async function onlineApi(path, opts = {}) {
   const quiet = !!opts.quiet;
   if (!quiet) showBusy();
@@ -536,6 +726,7 @@ async function onlineApi(path, opts = {}) {
             ? opts.body
             : JSON.stringify(opts.body)
       });
+      net.okAt = Date.now();
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch (_) { data = { error: text }; }
@@ -551,7 +742,14 @@ async function onlineApi(path, opts = {}) {
       return data;
     } catch (error) {
       if (ctrl && error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
+        noteNetTrouble();
         throw new Error(t("Online took too long to respond"));
+      }
+      if (error instanceof TypeError) {
+        noteNetTrouble();
+        const failed = new Error(t("Could not reach Playlog Online"));
+        failed.network = true;
+        throw failed;
       }
       throw error;
     } finally {
@@ -895,7 +1093,8 @@ function scheduleRanksPrefetch() {
       mergeOnlineLeaderboard(kind, extra.leaderboard);
       cacheOnlineState();
       scheduleRanksPrefetch();
-    }).catch(() => {
+    }).catch((error) => {
+      if (error && error.network) return;
       // Mark empty so we do not hammer a failing board.
       mergeOnlineLeaderboard(next, []);
       scheduleRanksPrefetch();
@@ -972,11 +1171,12 @@ function liveElapsedLabel(live) {
 }
 
 function isIdleLive(live) {
-  return !!(live && (live.status === "idle" || live.gameKey === IDLE_LIVE_KEY));
+  return !!(live && !isOffline() && (live.status === "idle" || live.gameKey === IDLE_LIVE_KEY));
 }
 
 function isPlayingLive(live) {
-  return !!(live && !isIdleLive(live));
+  // A saved "playing" row is out of date once the connection drops.
+  return !!(live && !isOffline() && !isIdleLive(live));
 }
 
 function currentLivePayload() {
@@ -1014,7 +1214,7 @@ function currentLivePayload() {
 }
 
 async function syncLiveActivity(force) {
-  if (!ui.online.token || !ui.online.user) return;
+  if (!ui.online.token || !ui.online.user || isOffline()) return;
   const payload = currentLivePayload();
   const key = payload ? [payload.gameKey, payload.status || "", payload.detail || ""].join("|") : "";
   const now = Date.now();
@@ -1123,10 +1323,12 @@ async function loadSteamKnownPeople() {
 async function refreshOnline(force, opts) {
   if (!ui.online.token) return false;
   if (!ui.online.user) hydrateOnlineFromCache();
+  if (isOffline()) return false;
   const tab = (opts && opts.tab) || ui.onlineTab || "account";
   const soft = !!(opts && opts.soft);
   const background = !!(opts && opts.background);
   const revalidate = !!(opts && opts.revalidate);
+  const savedAt = ui.online.loadedAt;
   if (force) {
     ui.online.tabLoadedAt = Object.create(null);
     ui.online.loadedAt = 0;
@@ -1234,6 +1436,7 @@ async function refreshOnline(force, opts) {
     }
     return true;
   } catch (error) {
+    if (!ui.online.loadedAt) ui.online.loadedAt = savedAt;
     if (error && (error.name === "AbortError" || /abort/i.test(String(error.message || "")))) {
       return false;
     }
@@ -1556,6 +1759,8 @@ async function buildLibraryCloudPayload() {
     };
     const seed = Math.max(0, Math.floor(Number(session.seedSeconds) || 0));
     if (seed > 0) row.seedSeconds = Math.min(seed, row.seconds);
+    const folded = Math.max(0, Math.floor(Number(session.foldedSeconds) || 0));
+    if (folded > 0) row.foldedSeconds = folded;
     cloudSessions.push(row);
   });
   return {
@@ -1670,6 +1875,7 @@ function libraryAutosyncStatusLabel() {
   if (!onlineSignedIn()) return "";
   if (ui.online.preferences && ui.online.preferences.syncEnabled === false) return t("Autosync off");
   if (ui.online.libraryAutosyncConflict) return t("Conflict — pull or force push");
+  if (isOffline()) return t("Waiting for internet");
   if (ui.online.libraryAutosyncInFlight || ui.online.libraryAutosyncStatus === "syncing") return t("Autosyncing…");
   if (ui.online.libraryAutosyncStatus === "error") {
     return ui.online.libraryAutosyncError || t("Autosync failed");
@@ -1704,6 +1910,8 @@ function scheduleLibraryAutosync(reason) {
 
 async function runLibraryAutosync(reason) {
   if (!libraryAutosyncEnabled()) return null;
+  // libraryDirty stays set; reconnecting refreshes Online, which schedules the push again.
+  if (isOffline()) return null;
   if (ui.online.libraryAutosyncPaused) return null;
   if (ui.online.libraryAutosyncConflict) return null;
   if (ui.online.libraryRestorePending) return null;
@@ -2040,35 +2248,31 @@ async function pullLibraryOnline() {
 }
 
 function themeStats() {
-  const start = weekStart(0);
-  const next = weekStart(1);
-  const last = weekStart(-1);
-  const thisWeek = secondsBetween(start, next) / 3600;
-  const lastWeek = secondsBetween(last, start) / 3600;
-  const target = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek)) : 5);
+  const weeks = weeklyUnlocks();
   return {
     hours: totalSeconds() / 3600,
     completed: games().filter((game) => !game.hidden && game.status === "completed").length,
-    streak: Math.max(streak(), bestStreak()),
-    weekGoal: thisWeek >= target,
-    spread: playedThisWeek(start, next).size
+    streak: bestStreak(),
+    weekGoal: weeks.goal,
+    spread: weeks.spread
   };
 }
-function themeOpen(theme) {
+function themeOpen(theme, stats) {
   if (!theme) return false;
   if (!theme.test) return true;
   if (!ui.snap) return false;
-  return !!theme.test(themeStats());
+  return !!theme.test(stats || themeStats());
 }
 function paintThemes() {
   const box = document.getElementById("themes");
   if (!box) return;
-  const locked = THEMES.filter((theme) => !themeOpen(theme)).length;
+  const stats = themeStats();
+  const locked = THEMES.filter((theme) => !themeOpen(theme, stats)).length;
   const existing = box.querySelectorAll("[data-theme]");
   if (existing.length === THEMES.length) {
     THEMES.forEach((theme, index) => {
       const button = existing[index];
-      const open = themeOpen(theme);
+      const open = themeOpen(theme, stats);
       const title = open ? t(theme.name) : t("{name} — {need}", { name: t(theme.name), need: t(theme.need) });
       button.classList.toggle("on", ui.theme === theme.id);
       button.classList.toggle("locked", !open);
@@ -2080,7 +2284,7 @@ function paintThemes() {
     });
   } else {
     box.innerHTML = THEMES.map((theme) => {
-      const open = themeOpen(theme);
+      const open = themeOpen(theme, stats);
       const title = open ? t(theme.name) : t("{name} — {need}", { name: t(theme.name), need: t(theme.need) });
       return `<button type="button" data-act="theme" data-theme="${esc(theme.id)}" class="${ui.theme === theme.id ? "on" : ""}${open ? "" : " locked"}${theme.fade ? " fade" : ""}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
     }).join("");
@@ -2090,7 +2294,8 @@ function paintThemes() {
 let seenUnlocks = null;
 function noteUnlocks() {
   if (!ui.snap) return;
-  const open = THEMES.filter(themeOpen).map((theme) => theme.id);
+  const stats = themeStats();
+  const open = THEMES.filter((theme) => themeOpen(theme, stats)).map((theme) => theme.id);
   if (seenUnlocks) {
     open.filter((id) => seenUnlocks.indexOf(id) < 0).forEach((id) => {
       const theme = THEMES.find((item) => item.id === id);
@@ -2454,7 +2659,7 @@ function formatLastSeen(iso, live) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const ageMs = Date.now() - date.getTime();
-  if (ageMs >= 0 && ageMs < 2 * 60 * 1000) return t("Last seen just now");
+  if (!isOffline() && ageMs >= 0 && ageMs < 2 * 60 * 1000) return t("Last seen just now");
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const that = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -2488,6 +2693,42 @@ function statsSessionsIncomplete() {
   const saved = Math.max(0, Math.floor(Number(stats.sessionCount) || 0));
   return saved > 0 && sessions().length < saved;
 }
+/** Wall-clock length of an ended auto session; 0 when it cannot be known. */
+function sessionSpanSeconds(session) {
+  if (session.source !== "auto" || !session.endedAt || !session.startedAt) return 0;
+  const span = Math.floor((new Date(session.endedAt) - new Date(session.startedAt)) / 1000);
+  return span > 0 ? span : 0;
+}
+/** `seconds` drops once a launcher total covers the session. Add back what was folded into that total. */
+function playedSeconds(session) {
+  const seconds = Math.max(0, Number(session.seconds) || 0);
+  const folded = Math.max(0, Number(session.foldedSeconds) || 0);
+  if (!folded) return seconds;
+  const span = sessionSpanSeconds(session);
+  return span ? Math.max(seconds, Math.min(seconds + folded, span)) : seconds + folded;
+}
+/** Older libraries folded sessions without recording it; their clock times still prove the game was played. */
+function playedAtLeast(session, minimum) {
+  return playedSeconds(session) >= minimum || sessionSpanSeconds(session) >= minimum;
+}
+/** Local midnights of every day with at least a minute of play, including the far side of midnight. */
+function playedDays() {
+  const days = new Set();
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.startedAt || !playedAtLeast(session, 60)) return;
+    const began = new Date(session.startedAt);
+    if (Number.isNaN(began.getTime())) return;
+    const finished = began.getTime() + playedSeconds(session) * 1000;
+    const day = new Date(began.getFullYear(), began.getMonth(), began.getDate());
+    days.add(day.getTime());
+    day.setDate(day.getDate() + 1);
+    while (finished - day.getTime() >= 60000) {
+      days.add(day.getTime());
+      day.setDate(day.getDate() + 1);
+    }
+  });
+  return days;
+}
 function liveSecondsOnDay(day) {
   const start = day.getTime();
   const end = start + 86400000;
@@ -2495,7 +2736,7 @@ function liveSecondsOnDay(day) {
   sessions().forEach((session) => {
     if (session.source === "import" || !session.startedAt) return;
     const began = new Date(session.startedAt).getTime();
-    const finished = began + (Number(session.seconds) || 0) * 1000;
+    const finished = began + playedSeconds(session) * 1000;
     const overlap = Math.min(finished, end) - Math.max(began, start);
     if (overlap > 0) total += overlap / 1000;
   });
@@ -2531,30 +2772,21 @@ function weekSeconds() {
 }
 function streak() {
   const stats = savedStats();
-  const today = dayKey(new Date());
-  if (stats && (stats.dayKey === today) && !statsSessionsIncomplete()) {
-    return Math.max(0, Math.floor(Number(stats.streak) || 0));
-  }
-  const played = new Set();
-  sessions().forEach((session) => {
-    if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
-    played.add(dayKey(new Date(session.startedAt)));
-  });
+  const played = playedDays();
   let count = 0;
   const cursor = new Date();
   cursor.setHours(0, 0, 0, 0);
-  if (!played.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1);
-  while (played.has(dayKey(cursor))) {
+  const today = dayKey(cursor);
+  const yesterdayDate = new Date(cursor);
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  if (!played.has(cursor.getTime())) cursor.setDate(cursor.getDate() - 1);
+  while (played.has(cursor.getTime())) {
     count += 1;
     cursor.setDate(cursor.getDate() - 1);
   }
-  if (statsSessionsIncomplete() && stats) {
-    const yesterdayDate = new Date();
-    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-    const yesterday = dayKey(yesterdayDate);
-    if (stats.dayKey === today || stats.dayKey === yesterday) {
-      count = Math.max(count, Math.max(0, Math.floor(Number(stats.streak) || 0)));
-    }
+  // Saved stats lag while a game is open, so they can only raise the count.
+  if (stats && (stats.dayKey === today || (statsSessionsIncomplete() && stats.dayKey === dayKey(yesterdayDate)))) {
+    count = Math.max(count, Math.max(0, Math.floor(Number(stats.streak) || 0)));
   }
   return count;
 }
@@ -2614,7 +2846,7 @@ function coverHtml(name, cover, tiny, defer) {
   if (cover) {
     const ready = !defer && coverReady(cover);
     const src = defer ? ` data-cover="${esc(cover)}"` : ` src="${esc(cover)}"`;
-    image = `<img alt=""${src} loading="lazy" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="if(this.getAttribute('src'))this.remove()" />`;
+    image = `<img alt=""${src} loading="lazy" decoding="async"${ready ? ' class="ready"' : ""} onload="this.classList.add('ready')" onerror="playlogCoverFailed(this)" />`;
   }
   return `<div class="cover${tiny ? " tiny" : ""}${cover ? " has-cover" : ""}" style="--hue:${hue(name)}"><span>${letter}</span>${image}</div>`;
 }
@@ -2694,29 +2926,15 @@ function closedProcessSummaryHtml() {
 
 function bestStreak() {
   const stats = savedStats();
-  if (stats && !statsSessionsIncomplete()) {
-    return Math.max(0, Math.floor(Number(stats.bestStreak) || 0), streak());
-  }
-  const days = [];
-  sessions().forEach((session) => {
-    if (session.source === "import" || (session.seconds || 0) < 60 || !session.startedAt) return;
-    const date = new Date(session.startedAt);
-    days.push(new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime());
-  });
-  days.sort((a, b) => a - b);
-  let best = 0;
+  let best = streak();
   let run = 0;
   let prev = null;
-  days.forEach((time) => {
-    if (time === prev) return;
+  [...playedDays()].sort((a, b) => a - b).forEach((time) => {
     run = prev != null && Math.round((time - prev) / 86400000) === 1 ? run + 1 : 1;
     if (run > best) best = run;
     prev = time;
   });
-  if (statsSessionsIncomplete() && stats) {
-    best = Math.max(best, Math.max(0, Math.floor(Number(stats.bestStreak) || 0)));
-  }
-  return best;
+  return Math.max(best, Math.max(0, Math.floor(Number(stats && stats.bestStreak) || 0)));
 }
 function trackers() {
   const empty = { goals: [], missions: [], achievements: [], records: [], counters: [] };
@@ -2752,6 +2970,7 @@ function viewKey(viewName) {
   const view = viewName || ui.view;
   const lang = currentLang();
   if (view === "add") return lang + "|add";
+  if (view === "feedback") return lang + "|feedback";
   if (view === "settings") return lang + "|settings|" + games().filter((game) => !game.cover).length;
   if (view === "online") {
     const o = ui.online;
@@ -2778,6 +2997,7 @@ function viewKey(viewName) {
     return [
       lang,
       "online",
+      isOffline() ? 1 : 0,
       ui.onlineTab,
       ui.onlineScope,
       ui.onlineBoard || "hours",
@@ -2838,8 +3058,9 @@ function viewKey(viewName) {
     const blob = ["goals", "missions", "achievements", "records", "counters"].map((key) => (
       pack[key].map((item) => [item.id, item.done ? 1 : 0, item.progress, item.count, item.value, item.target, item.title].join("~")).join(",")
     )).join("|");
+    const unlocks = weeklyUnlocks();
     const linked = games().filter((game) => game.goalHours).map((game) => game.id + ":" + game.goalHours + ":" + Math.floor((game.playtimeSeconds || 0) / 60)).join(",");
-    return [lang, "board", ui.board, ui.query, blob, linked, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
+    return [lang, "board", ui.board, ui.query, blob, linked, weekStart(0).getTime(), unlocks.goal ? 1 : 0, unlocks.spread, bestStreak(), Math.floor(weekSeconds() / 60), games().map((game) => game.id + ":" + Math.floor((game.playtimeSeconds || 0) / 60) + ":" + game.status).join(",")].join("§");
   }
   if (view === "activity") {
     const ids = sessions().map((session) => session.id + ":" + (session.endedAt || "open")).join(",");
@@ -2883,8 +3104,15 @@ function heatmapHtml() {
   } else {
     sessions().forEach((session) => {
       if (!session || session.source === "import" || !session.startedAt) return;
-      const key = dayKey(new Date(session.startedAt));
-      totals[key] = (totals[key] || 0) + (session.seconds || 0);
+      const began = new Date(session.startedAt);
+      const finished = began.getTime() + playedSeconds(session) * 1000;
+      const day = new Date(began.getFullYear(), began.getMonth(), began.getDate());
+      while (day.getTime() < finished) {
+        const key = dayKey(day);
+        const from = Math.max(began.getTime(), day.getTime());
+        day.setDate(day.getDate() + 1);
+        totals[key] = (totals[key] || 0) + (Math.min(finished, day.getTime()) - from) / 1000;
+      }
     });
   }
   const cells = [];
@@ -3016,6 +3244,7 @@ function setLibraryCover(img, on) {
   if (!img) return;
   const url = img.getAttribute("data-cover") || "";
   if (!url) return;
+  if (img.classList.contains("net-failed")) return;
   if (on) {
     if (img.getAttribute("src") !== url) img.setAttribute("src", url);
     if (img.complete && img.naturalWidth > 0) img.classList.add("ready");
@@ -3091,7 +3320,7 @@ function yearlyRecapData(now = new Date()) {
   sessions().forEach((session) => {
     if (!session || session.source === "import" || !session.startedAt) return;
     const began = new Date(session.startedAt).getTime();
-    const seconds = Math.max(0, Number(session.seconds) || 0);
+    const seconds = playedSeconds(session);
     if (!Number.isFinite(began) || seconds <= 0) return;
     const overlap = Math.min(began + seconds * 1000, end) - Math.max(began, start);
     if (overlap <= 0) return;
@@ -3180,12 +3409,13 @@ function sessionHtml(session) {
   const game = gameById(session.gameId);
   const name = game ? game.name : t("Removed game");
   const start = new Date(session.startedAt);
-  const end = new Date(start.getTime() + (session.seconds || 0) * 1000);
+  const played = playedSeconds(session);
+  const end = new Date(start.getTime() + played * 1000);
   const a = start.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
   const b = session.endedAt ? end.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" }) : t("now");
   return `<article class="session">
     <div class="who">${game ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(name)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? t("Tracked") : t("Logged")}</p></div></div>
-    <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(session.seconds))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">${esc(t("Remove"))}</button></div>
+    <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(played))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">${esc(t("Remove"))}</button></div>
   </article>`;
 }
 
@@ -3353,11 +3583,135 @@ function settingsHtml() {
   </div>`;
 }
 
+const FEEDBACK_EMAIL = "gaspermavretic@gmail.com";
+// Chromium on Windows silently drops external links longer than 2048 characters.
+const FEEDBACK_LINK_MAX = 2000;
+// Subjects stay in English so the inbox can be filtered whatever language the app uses.
+const FEEDBACK_KINDS = [
+  { id: "bug", label: "Bug report", hint: "What happened, and what did you expect?" },
+  { id: "suggestion", label: "Suggestion", hint: "What should Playlog add or change?" },
+  { id: "contact", label: "Contact", hint: "What would you like to say?" }
+];
+const feedback = { kind: "bug", text: "", system: feedbackSystem(null) };
+
+function feedbackSystem(facts) {
+  const agent = navigator.userAgent || "";
+  const major = facts ? parseInt(facts.platformVersion, 10) : NaN;
+  let system = facts && facts.platform || "";
+  if (/Windows/.test(agent)) {
+    system = major >= 13 ? "Windows 11" : major >= 1 ? "Windows 10" : /Windows NT 10/.test(agent) ? "Windows 10/11" : "Windows";
+  }
+  const wide = facts && facts.bitness === "64";
+  const chip = !facts || !facts.architecture ? "" : facts.architecture === "arm" ? (wide ? "ARM64" : "ARM") : (wide ? "x64" : facts.architecture);
+  const brands = arr(facts && facts.fullVersionList);
+  const engine = brands.find((item) => /WebView2/.test(item.brand)) || brands.find((item) => /Edge|Chrome/.test(item.brand));
+  return [(system || navigator.platform || "Unknown system") + (chip ? " (" + chip + ")" : ""), engine ? engine.brand + " " + engine.version : ""].filter(Boolean);
+}
+if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+  navigator.userAgentData.getHighEntropyValues(["platformVersion", "architecture", "bitness", "fullVersionList"]).then((facts) => {
+    feedback.system = feedbackSystem(facts);
+    paintFeedback();
+  }).catch(() => {});
+}
+function feedbackKind() {
+  return FEEDBACK_KINDS.find((item) => item.id === feedback.kind) || FEEDBACK_KINDS[0];
+}
+function feedbackDetails() {
+  const version = document.getElementById("app-version");
+  return ["Playlog " + (version ? version.textContent.trim() : "")].concat(feedback.system, "Language: " + currentLang());
+}
+function feedbackMail() {
+  const subject = "Playlog: " + feedbackKind().label;
+  const compose = (message) => [message, "", "---"].concat(feedbackDetails()).join("\n");
+  const link = (body) => "mailto:" + FEEDBACK_EMAIL + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body.replace(/\r?\n/g, "\r\n"));
+  const body = compose(feedback.text.trim());
+  const full = link(body);
+  const tooLong = full.length > FEEDBACK_LINK_MAX;
+  return {
+    href: tooLong ? link(compose("[" + t("Paste your message here") + "]")) : full,
+    tooLong,
+    text: "To: " + FEEDBACK_EMAIL + "\nSubject: " + subject + "\n\n" + body
+  };
+}
+function feedbackHtml() {
+  const mail = feedbackMail();
+  return `<div class="add-grid feedback">
+    <section class="panel">
+      <p>${esc(t("Pick a topic and write your message. Playlog opens your email app with it filled in. Nothing is sent until you send that email."))}</p>
+      <div class="seg" role="group" aria-label="${esc(t("Feedback"))}">${FEEDBACK_KINDS.map((item) => `<button type="button" data-act="feedback-kind" data-kind-id="${item.id}" class="${item.id === feedback.kind ? "on" : ""}" aria-pressed="${item.id === feedback.kind}">${esc(t(item.label))}</button>`).join("")}</div>
+      <label class="field"><span>${esc(t("Message"))}</span><textarea id="feedback-text" rows="9" dir="auto" placeholder="${esc(t(feedbackKind().hint))}">${esc(feedback.text)}</textarea></label>
+      <p id="feedback-long" class="feedback-long" role="status" ${mail.tooLong ? "" : "hidden"}>${esc(t("This message is too long to fill in automatically. It is copied when the email opens, so you can paste it there."))}</p>
+      <div class="actions">
+        <a id="feedback-send" class="primary link" data-act="feedback-send" target="feedback-mail" href="${esc(mail.href)}">${esc(t("Open email"))}</a>
+        <button type="button" class="ghost" data-act="feedback-copy">${esc(t("Copy message"))}</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>${esc(t("Email"))}</h2>
+      <p><strong class="feedback-address" dir="ltr">${esc(FEEDBACK_EMAIL)}</strong></p>
+      <p>${esc(t("Messages go to this address. If no email app opens, copy the message and send it yourself."))}</p>
+      <h2>${esc(t("Added to the email"))}</h2>
+      <ul id="feedback-details" class="feedback-details" dir="ltr">${feedbackDetails().map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
+    </section>
+  </div>`;
+}
+function paintFeedback() {
+  const send = document.getElementById("feedback-send");
+  if (!send) return;
+  const mail = feedbackMail();
+  send.href = mail.href;
+  document.getElementById("feedback-long").hidden = !mail.tooLong;
+  document.getElementById("feedback-text").placeholder = t(feedbackKind().hint);
+  document.getElementById("feedback-details").innerHTML = feedbackDetails().map((line) => `<li>${esc(line)}</li>`).join("");
+  document.querySelectorAll('[data-act="feedback-kind"]').forEach((button) => {
+    const on = button.dataset.kindId === feedback.kind;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
+  });
+}
+function feedbackReady() {
+  if (feedback.text.trim()) return true;
+  toast(t("Write a message first"));
+  document.getElementById("feedback-text").focus();
+  return false;
+}
+function copyFeedback(text) {
+  Promise.resolve().then(() => navigator.clipboard.writeText(text))
+    .then(() => toast(t("Message copied")), () => toast(t("Could not copy the message")));
+}
+function sendFeedback(event) {
+  if (!feedbackReady()) {
+    event.preventDefault();
+    return;
+  }
+  paintFeedback();
+  const mail = feedbackMail();
+  if (mail.tooLong) copyFeedback(feedback.text.trim());
+  // Playlog.exe cancels any top-level navigation away from the app, mailto included,
+  // and reloads. A link opened inside a frame reaches the email app without that.
+  if (!document.querySelector('iframe[name="feedback-mail"]')) {
+    const frame = document.createElement("iframe");
+    frame.name = "feedback-mail";
+    frame.hidden = true;
+    document.body.appendChild(frame);
+  }
+}
+
 function privacyToggle(key, label, on) {
   return `<button type="button" class="switch${on ? " on" : ""}" data-act="online-privacy" data-key="${esc(key)}" aria-pressed="${on ? "true" : "false"}"><span>${esc(label)}</span></button>`;
 }
 
+function savedTabEmptyHtml() {
+  return `<p class="muted">${esc(t("Nothing is saved for this yet. It loads when you reconnect."))}</p>`;
+}
+
 function onlineAuthHtml() {
+  if (isOffline() && ui.online.token) {
+    return `<div class="online-auth panel">
+      <h2>${esc(t("Your account loads when you reconnect"))}</h2>
+      <p>${esc(t("You are still signed in on this PC. There is no saved copy of your Online data to show right now."))}</p>
+    </div>`;
+  }
   const mode = ui.onlineAuthMode === "sign-up" ? "sign-up" : "sign-in";
   const err = ui.onlineError ? `<p class="online-error">${esc(ui.onlineError)}</p>` : "";
   if (mode === "sign-up") {
@@ -3513,7 +3867,7 @@ function onlineClockAttrs(live) {
 function onlineFriendStatusHtml(live) {
   if (isPlayingLive(live)) return `<span class="online-status is-playing">${esc(t("In a game"))}</span>`;
   if (isIdleLive(live)) return `<span class="online-status is-idle">${esc(t("Idle"))}</span>`;
-  return `<span class="online-status">${esc(t("Offline"))}</span>`;
+  return `<span class="online-status">${esc(isOffline() ? t("Status not updated") : t("Offline"))}</span>`;
 }
 
 function onlineLiveGameHtml(live, compact) {
@@ -3633,6 +3987,7 @@ function onlineLiveStripHtml() {
 function onlineFriendSearchResultsHtml() {
   const query = String(ui.online.friendSearchQuery || "").trim();
   if (!query) return `<p class="muted">${esc(t("Type a name to find people."))}</p>`;
+  if (isOffline()) return `<p class="muted">${esc(t("Search needs an internet connection."))}</p>`;
   if (ui.online.friendSearchStatus === "loading") return `<p class="muted">${esc(t("Searching…"))}</p>`;
   if (ui.online.friendSearchStatus === "error") return `<p class="muted">${esc(t("Could not search right now."))}</p>`;
   const results = arr(ui.online.friendSearchResults);
@@ -3712,7 +4067,7 @@ function onlineFriendsHtml() {
       ? (allFriends.length
         ? `<p class="muted">${esc(t("No friends match this filter."))}</p>`
         : `<p class="muted">${esc(t("No friends yet. Search for a name to add someone."))}</p>`)
-      : `<p class="muted">${esc(t("Loading friends…"))}</p>`);
+      : (isOffline() ? savedTabEmptyHtml() : `<p class="muted">${esc(t("Loading friends…"))}</p>`));
   const statusFilter = ui.onlineFriendStatus || "all";
   const compare = ui.onlineFriendCompare || "hours";
   const filterBar = `<div class="filters online-friend-filters">
@@ -3815,7 +4170,7 @@ function onlineRanksHtml() {
         <em>${esc(onlineRankValue(row, kind))}</em>
         <button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(row.username)}">${esc(t("Open"))}</button>
       </article>`).join("")
-    : `<p class="muted">${esc(t("No ranks for this board yet. Sync your library from Account, keep playtime privacy on, and appear on leaderboards."))}</p>`;
+    : isOffline() ? savedTabEmptyHtml() : `<p class="muted">${esc(t("No ranks for this board yet. Sync your library from Account, keep playtime privacy on, and appear on leaderboards."))}</p>`;
   return `<div class="online-board">
     <div class="board-nav">
       <button type="button" data-act="online-scope" data-scope="global" class="${ui.onlineScope === "global" ? "on" : ""}">${esc(t("Global"))}</button>
@@ -3850,7 +4205,7 @@ function onlineFeedHtml() {
         <div class="grow"><strong>${esc(onlineFeedLabel(item))}</strong><p class="meta">${esc(formatWhen(item.createdAt))}</p></div>
         ${item.user && item.user.username ? `<button type="button" class="ghost" data-act="online-lookup-user" data-username="${esc(item.user.username)}">${esc(t("Profile"))}</button>` : ""}
       </article>`).join("")
-    : `<p class="muted">${esc(t("No online activity yet. Play a game while signed in, sync playtime, or add friends to fill the feed."))}</p>`;
+    : isOffline() ? savedTabEmptyHtml() : `<p class="muted">${esc(t("No online activity yet. Play a game while signed in, sync playtime, or add friends to fill the feed."))}</p>`;
   return `<div class="online-feed">${onlineLiveStripHtml()}<section class="panel"><div class="stack">${rows}</div></section></div>`;
 }
 
@@ -3873,6 +4228,8 @@ function onlineHtml() {
   </div>`;
 }
 
+const ACH_MARK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 5.5H4.2c0 3 1.2 4.7 3.2 5M17 5.5h2.8c0 3-1.2 4.7-3.2 5M12 14v3.5M8.5 20h7"/></svg>';
+
 function infoHtml(game) {
   const steam = game.platform === "steam" || game.appId;
   if (!steam) {
@@ -3887,17 +4244,17 @@ function infoHtml(game) {
   const shown = ui.achAll ? ordered : ordered.slice(0, 6);
   const rows = shown.map((item) => {
     const mark = item.unlocked === true ? t("Unlocked") : item.unlocked === false ? t("Locked") : t("Not cached");
-    return `<article class="ach${item.unlocked === true ? " on" : ""}">${item.icon ? `<img alt="" src="${esc(item.icon)}" />` : `<span class="ach-mark"></span>`}<div><strong>${esc(item.name || t("Achievement"))}</strong><p>${esc(item.description || "")}</p><span class="meta">${mark}${item.percent ? esc(t(" · {n}% of players", { n: item.percent })) : ""}</span></div></article>`;
+    return `<article class="ach${item.unlocked === true ? " on" : ""}"><span class="ach-mark">${ACH_MARK_SVG}${item.icon ? `<img alt="" src="${esc(item.icon)}" />` : ""}</span><div><strong>${esc(item.name || t("Achievement"))}</strong><p>${esc(item.description || "")}</p><span class="meta">${mark}${item.percent ? esc(t(" · {n}% of players", { n: item.percent })) : ""}</span></div></article>`;
   }).join("");
   const more = ordered.length > 6 ? `<button type="button" class="ghost" data-act="ach-all">${ui.achAll ? t("Show fewer") : t("Show all {n}", { n: ordered.length })}</button>` : "";
   const count = info.total ? t("{unlocked} of {total} unlocked", { unlocked: info.unlocked || 0, total: info.total }) : t("No achievement list");
-  return `<div class="section-label">${esc(t("From Steam"))}</div>${maker ? `<p class="meta">${esc(maker)}</p>` : ""}${about}<div class="section-label">${esc(t("Achievements"))}</div><p class="meta">${esc(count)}</p>${rows || `<p class="muted">${esc(info.note || t("Nothing cached yet."))}</p>`}${more}`;
+  return `<div class="section-label">${esc(t("From Steam"))}</div>${maker ? `<p class="meta">${esc(maker)}</p>` : ""}${about}<div class="section-label">${esc(t("Achievements"))}</div><p class="meta">${esc(count)}</p>${isOffline() && list.some((item) => item.icon) ? `<p class="meta">${esc(t("Pictures that are not saved on this PC load when you reconnect."))}</p>` : ""}${rows || `<p class="muted">${esc(info.note || t("Nothing cached yet."))}</p>`}${more}`;
 }
 
 function drawerHtml(game) {
   const recent = sessions().filter((session) => session.gameId === game.id && session.source !== "import").sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)).slice(0, 8);
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
-  const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath;
+  const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath || /^roblox$/i.test(String(game.name || "").trim());
   return `
     <div class="drawer-head">
       <div class="meta"><span>${esc(platformText(game.platform))}</span>${game.appId ? `<span>${esc(t("App {id}", { id: game.appId }))}</span>` : ""}</div>
@@ -3957,17 +4314,15 @@ function builtinAchievements() {
   const played = trackedSessions();
   const completed = list.filter((game) => game.status === "completed").length;
   const hours = totalSeconds() / 3600;
+  const weeks = weeklyUnlocks();
   const night = played.some((session) => new Date(session.startedAt).getHours() < 5);
-  const weekendKeys = new Set();
-  played.forEach((session) => {
-    if ((session.seconds || 0) < 60 || !session.startedAt) return;
-    const date = new Date(session.startedAt);
-    const day = date.getDay();
-    if (day !== 0 && day !== 6) return;
-    const saturday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - (day === 0 ? 1 : 0));
-    weekendKeys.add(dayKey(saturday) + ":" + day);
+  const days = playedDays();
+  const weekend = [...days].some((time) => {
+    const day = new Date(time);
+    if (day.getDay() !== 6) return false;
+    day.setDate(day.getDate() + 1);
+    return days.has(day.getTime());
   });
-  const weekend = [...weekendKeys].some((key) => key.endsWith(":6") && weekendKeys.has(key.replace(":6", ":0")));
   return [
     { id: "boot", title: t("First boot"), detail: t("Log a play session"), on: played.length > 0 },
     { id: "regular", title: t("Regular"), detail: t("Log 10 sessions"), on: played.length >= 10 },
@@ -3980,13 +4335,13 @@ function builtinAchievements() {
     { id: "finisher", title: t("Finisher"), detail: t("Complete 5 games"), on: completed >= 5 },
     { id: "roll", title: t("On a roll"), detail: t("Play 3 days in a row"), on: bestStreak() >= 3 },
     { id: "week", title: t("Week locked"), detail: t("Play 7 days in a row"), on: bestStreak() >= 7 },
-    { id: "marathon", title: t("Marathon"), detail: t("One session of 3 hours"), on: played.some((session) => session.seconds >= 10800) },
+    { id: "marathon", title: t("Marathon"), detail: t("One session of 3 hours"), on: played.some((session) => playedSeconds(session) >= 10800) },
     { id: "owl", title: t("Night owl"), detail: t("Start a session before 5am"), on: night },
     { id: "weekend", title: t("Weekend set"), detail: t("Play on Saturday and Sunday"), on: weekend },
     { id: "star", title: t("Starred"), detail: t("Favorite a game"), on: list.some((game) => game.favorite) },
     { id: "critic", title: t("Critic"), detail: t("Rate a game"), on: list.some((game) => game.rating > 0) },
-    { id: "weekgoal", title: t("Week cleared"), detail: t("Hit this week's hour goal"), on: themeStats().weekGoal },
-    { id: "spread", title: t("Spread out"), detail: t("Play 3 different games this week"), on: playedThisWeek().size >= 3 }
+    { id: "weekgoal", title: t("Week cleared"), detail: t("Hit this week's hour goal"), on: weeks.goal },
+    { id: "spread", title: t("Spread out"), detail: t("Play 3 different games this week"), on: weeks.spread >= 3 }
   ];
 }
 
@@ -4008,7 +4363,7 @@ function recordsHtml() {
   const played = trackedSessions();
   let longest = null;
   played.forEach((session) => {
-    if (!longest || (session.seconds || 0) > (longest.seconds || 0)) longest = session;
+    if (!longest || playedSeconds(session) > playedSeconds(longest)) longest = session;
   });
   const days = [];
   const cursor = new Date();
@@ -4027,7 +4382,7 @@ function recordsHtml() {
   const ranked = games().filter((game) => !game.hidden).slice().sort((a, b) => displayPlaytimeSeconds(b) - displayPlaytimeSeconds(a));
   const top = ranked[0];
   const cards = [
-    [t("Longest session"), longest ? formatHoursLong(longest.seconds) : "—", longest ? gameName(longest.gameId) : t("No live sessions yet")],
+    [t("Longest session"), longest ? formatHoursLong(playedSeconds(longest)) : "—", longest ? gameName(longest.gameId) : t("No live sessions yet")],
     [t("Biggest day"), biggest > 0 ? formatHoursLong(biggest) : "—", t("Last 120 days")],
     [t("Best streak"), bestStreak() ? t(bestStreak() === 1 ? "{n} day" : "{n} days", { n: bestStreak() }) : "—", t(streak() === 1 ? "Current {n} day" : "Current {n} days", { n: streak() })],
     [t("Most played"), top && displayPlaytimeSeconds(top) ? formatHours(displayPlaytimeSeconds(top)) : "—", top ? top.name : t("Empty library")],
@@ -4099,12 +4454,11 @@ function playedThisWeek(start, next) {
   const ids = new Set();
   sessions().forEach((session) => {
     if (!session || session.source === "import" || !session.gameId || !visible.has(session.gameId)) return;
-    const seconds = Number(session.seconds) || 0;
-    if (session.endedAt && seconds < 30) return;
+    if (session.endedAt && !playedAtLeast(session, 30)) return;
     if (!session.startedAt) return;
     const when = new Date(session.startedAt);
-    const end = new Date(when.getTime() + seconds * 1000);
-    if (end > from && when < until) ids.add(session.gameId);
+    const end = new Date(when.getTime() + playedSeconds(session) * 1000);
+    if ((when >= from || end > from) && when < until) ids.add(session.gameId);
   });
   games().forEach((game) => {
     if (!game || !visible.has(game.id) || !game.lastPlayed) return;
@@ -4115,8 +4469,8 @@ function playedThisWeek(start, next) {
   if (active && visible.has(active)) ids.add(active);
   return ids;
 }
-function weekStart(offset) {
-  const now = new Date();
+function weekStart(offset, from) {
+  const now = from || new Date();
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + (offset || 0) * 7);
   monday.setHours(0, 0, 0, 0);
   return monday;
@@ -4125,10 +4479,45 @@ function secondsBetween(start, end, gameId) {
   return sessions().reduce((sum, session) => {
     if (!session || session.source === "import" || !session.startedAt) return sum;
     if (gameId && session.gameId !== gameId) return sum;
-    const when = new Date(session.startedAt);
-    if (when < start || (end && when >= end)) return sum;
-    return sum + (session.seconds || 0);
+    const began = new Date(session.startedAt).getTime();
+    const finished = began + playedSeconds(session) * 1000;
+    const overlap = Math.min(finished, end ? end.getTime() : finished) - Math.max(began, start.getTime());
+    return overlap > 0 ? sum + overlap / 1000 : sum;
   }, 0);
+}
+function weekGoalHours(lastWeekSeconds) {
+  return Math.max(2, lastWeekSeconds > 0 ? Math.round(lastWeekSeconds / 3600) : 5);
+}
+/** Weekly unlocks are earned for good: any week that met the condition counts, not only the current one. */
+function weeklyUnlocks() {
+  const visible = new Set(games().filter((game) => game && !game.hidden).map((game) => game.id));
+  const current = weekStart(0).getTime();
+  const weeks = new Map();
+  sessions().forEach((session) => {
+    if (!session || session.source === "import" || !session.startedAt) return;
+    const began = new Date(session.startedAt).getTime();
+    if (Number.isNaN(began)) return;
+    const finished = began + playedSeconds(session) * 1000;
+    const counts = visible.has(session.gameId) && (!session.endedAt || playedAtLeast(session, 30));
+    let monday = weekStart(0, new Date(began));
+    while (monday.getTime() <= current) {
+      const next = weekStart(1, monday);
+      const week = weeks.get(monday.getTime()) || { seconds: 0, games: new Set() };
+      week.seconds += Math.max(0, Math.min(finished, next.getTime()) - Math.max(began, monday.getTime())) / 1000;
+      if (counts) week.games.add(session.gameId);
+      weeks.set(monday.getTime(), week);
+      if (finished <= next.getTime()) break;
+      monday = next;
+    }
+  });
+  let goal = false;
+  let spread = playedThisWeek().size;
+  weeks.forEach((week, time) => {
+    const last = weeks.get(weekStart(-1, new Date(time)).getTime());
+    if (week.seconds / 3600 >= weekGoalHours(last ? last.seconds : 0)) goal = true;
+    spread = Math.max(spread, week.games.size);
+  });
+  return { goal, spread };
 }
 function nextMilestone(hours) {
   const steps = [1, 5, 10, 20, 50, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
@@ -4150,7 +4539,7 @@ function goalsHtml() {
   const last = weekStart(-1);
   const thisWeek = secondsBetween(start, next);
   const lastWeek = secondsBetween(last, start);
-  const targetHours = Math.max(2, lastWeek > 0 ? Math.max(1, Math.round(lastWeek / 3600)) : 5);
+  const targetHours = weekGoalHours(lastWeek);
   const cards = [];
   cards.push(goalCard(
     t("Play {n}h this week", { n: targetHours }),
@@ -4293,15 +4682,17 @@ function updateChrome() {
     activity: [t("Activity"), t("Recent sessions")],
     online: [t("Online"), onlineSignedIn() ? ("@" + ((ui.online.profile && ui.online.profile.username) || "account")) : t("Accounts & friends")],
     add: [t("Add"), t("Grow the library")],
-    settings: [t("Settings"), t("Presence & covers")]
+    settings: [t("Settings"), t("Presence & covers")],
+    feedback: [t("Feedback"), t("Bugs, ideas, and contact")]
   };
   const title = titles[ui.view] || titles.library;
   document.getElementById("kicker").textContent = title[0];
   document.getElementById("title").textContent = title[1];
-  document.getElementById("search-wrap").hidden = ui.view === "add" || ui.view === "settings" || ui.view === "online";
+  document.getElementById("search-wrap").hidden = ui.view === "add" || ui.view === "settings" || ui.view === "online" || ui.view === "feedback";
   document.querySelectorAll(".nav-links button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === ui.view);
   });
+  paintNet();
   paintThemes();
   const week = weekSeconds();
   const run = streak();
@@ -4346,8 +4737,10 @@ function render(force) {
   const key = viewKey(name);
   const switched = ui.builtView !== name;
   const keyChanged = key !== ui.builtKey;
-  const editing = editingText("#view");
-  const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, online: onlineHtml, add: addHtml, settings: settingsHtml };
+  // Unsaved profile text also counts, so a connection change does not rebuild the form over it.
+  const editing = editingText("#view") ||
+    (name === "online" && !switched && ui.onlineTab === "account" && ui.online.accountEdited);
+  const pages = { library: libraryHtml, board: boardHtml, activity: activityHtml, online: onlineHtml, add: addHtml, settings: settingsHtml, feedback: feedbackHtml };
 
   if (switched && !force) {
     stashViewPane(host);
@@ -4451,7 +4844,7 @@ function patchLive() {
   });
   document.querySelectorAll("[data-sec]").forEach((el) => {
     const session = sessions().find((item) => item.id === el.dataset.sec);
-    if (session) el.textContent = formatHoursLong(session.seconds);
+    if (session) el.textContent = formatHoursLong(playedSeconds(session));
   });
   const days = last7();
   const values = days.map(secondsOnDay);
@@ -4527,7 +4920,7 @@ function syncDrawer(force) {
   if (force && !editingText("#drawer")) ui.drawerToken = "";
   const recent = sessions().filter((session) => session.gameId === game.id).map((session) => session.id + ":" + (session.endedAt || "open") + ":" + Math.floor((session.seconds || 0) / 30)).join(",");
   const picks = ui.coverHits && ui.coverHits.id === game.id ? ui.coverHits.matches.length + ":" + (ui.coverHits.token || "") : "";
-  const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length].join(":") : "wait";
+  const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length, arr(ui.info.achievements).filter((item) => item.icon).length, isOffline() ? 1 : 0].join(":") : "wait";
   const token = [currentLang(), game.id, game.status, hasClosedProcessWarning(game) ? 1 : 0, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
   if (!editingText("#drawer") && token !== ui.drawerToken) {
     drawer.innerHTML = drawerHtml(game);
@@ -4757,6 +5150,15 @@ async function onClick(event) {
   if (target.dataset.view) { setView(target.dataset.view); return; }
   const act = target.dataset.act;
   const id = target.dataset.id;
+  if (act === "net-retry" || (act === "online-refresh" && isOffline())) {
+    const up = await checkConnection();
+    if (!up) toast(t("Still no internet connection"));
+    return;
+  }
+  if (isOffline() && NET_ACTIONS.has(act)) {
+    toast(t("That needs an internet connection"));
+    return;
+  }
   if (act === "ach-all") {
     ui.achAll = !ui.achAll;
     syncDrawer();
@@ -4788,11 +5190,25 @@ async function onClick(event) {
     render(true);
     return;
   }
+  if (act === "feedback-kind") {
+    feedback.kind = target.dataset.kindId;
+    paintFeedback();
+    return;
+  }
+  if (act === "feedback-send") {
+    sendFeedback(event);
+    return;
+  }
+  if (act === "feedback-copy") {
+    if (feedbackReady()) copyFeedback(feedbackMail().text);
+    return;
+  }
   if (act === "goto-online") {
     setView("online");
     return;
   }
   if (act === "online-tab") {
+    ui.online.accountEdited = false;
     ui.onlineTab = target.dataset.tab || "account";
     saveUi();
     render(false);
@@ -5012,7 +5428,7 @@ async function onClick(event) {
     target.setAttribute("aria-pressed", next ? "true" : "false");
     const extra = Object.assign({}, (ui.online.preferences && ui.online.preferences.extra) || {}, { autoSignIn: next });
     ui.online.preferences = Object.assign({}, ui.online.preferences || {}, { extra });
-    onlineApi("/api/me/preferences", { method: "PATCH", body: { extra: { autoSignIn: next } }, quiet: true }).then((data) => {
+    if (!isOffline()) onlineApi("/api/me/preferences", { method: "PATCH", body: { extra: { autoSignIn: next } }, quiet: true }).then((data) => {
       if (data && data.preferences) ui.online.preferences = data.preferences;
     }).catch((error) => {
       toast((error && error.message) || t("Could not save auto sign-in"));
@@ -5535,7 +5951,7 @@ async function onClick(event) {
   }
   if (act === "launch") {
     try { await api("/api/launch/" + id, { method: "POST" }); toast(t("Launching…")); }
-    catch (error) { toast(error.message); }
+    catch (error) { toast(t(error.message)); }
     return;
   }
   if (act === "quick-time") {
@@ -5742,6 +6158,10 @@ document.body.addEventListener("change", (event) => {
 document.body.addEventListener("input", (event) => {
   const target = event.target;
   if (target.id === "find-q") scheduleFind(target.value);
+  if (target.id === "feedback-text") {
+    feedback.text = target.value;
+    paintFeedback();
+  }
   if (target.id === "m-exe") {
     clearTimeout(fieldTimers.exe);
     fieldTimers.exe = setTimeout(() => { if (target.value.trim().length > 3) identifyManual(target.value.trim()); }, 500);
@@ -5830,6 +6250,7 @@ function paintVersion(info) {
   if (el) el.textContent = version;
   const heading = document.getElementById("heading-version");
   if (heading) heading.textContent = version;
+  paintFeedback();
 }
 function paintUpdateBadge(available) {
   const badge = document.getElementById("update-badge");
@@ -5934,6 +6355,7 @@ async function checkUpdate(force, opts) {
     }
     const okFlag = info && (info.ok === true || info.ok === 1 || String(info.ok).toLowerCase() === "true");
     if (info && info.ok != null && !okFlag && !coerceUpdateAvailable(info)) {
+      noteNetTrouble();
       if (force) toast(info.error || t("Could not reach the Playlog download site"));
       return;
     }
@@ -5982,6 +6404,7 @@ document.addEventListener("visibilitychange", () => {
   document.body.classList.toggle("page-hidden", !!document.hidden);
   if (!document.hidden) {
     refresh();
+    if (isOffline()) checkConnection();
     refreshOnlineOnFocus();
     queueLibraryWindow();
   }
@@ -6011,10 +6434,14 @@ if (ui.online.token && ui.online.user && ui.view === "online") {
 }
 // Essential local paint first; Online + update check wait until after the splash.
 refresh();
+checkConnection();
 setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(tickLiveClocks, 1000);
 setInterval(function () { checkUpdate(false, { quiet: true }); }, 15000);
+setInterval(() => {
+  if (!document.hidden && !isOffline() && Date.now() - net.okAt > NET_RECHECK_MS) checkConnection();
+}, 5000);
 const seenFriendRequestIds = Object.create(null);
 let friendRequestPromptOpen = false;
 
@@ -6081,7 +6508,7 @@ async function noteIncomingFriendRequests() {
 }
 
 async function pollOnlineSocial() {
-  if (!ui.online.token || document.hidden || ui.exiting) return;
+  if (!ui.online.token || document.hidden || ui.exiting || isOffline()) return;
   if (onlineFetchInFlight || ui.onlineBusy) return;
   try {
     const data = await onlineApi("/api/online/bundle?parts=friends,live&fast=1", { quiet: true });
