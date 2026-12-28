@@ -2158,6 +2158,18 @@ body.exiting #busy-bar { opacity: 0; }
   flex-wrap: wrap;
   margin-bottom: 2px;
 }
+.online-friend-version {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+  background: color-mix(in srgb, var(--card) 48%, transparent);
+  color: color-mix(in srgb, var(--text) 78%, var(--muted));
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
 .online-status {
   display: inline-flex;
   align-items: center;

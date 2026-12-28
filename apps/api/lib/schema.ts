@@ -104,6 +104,8 @@ export const profiles = pgTable(
     /** ISO 3166-1 alpha-2 country from Vercel geo — not GPS. */
     lastSeenCountry: text("last_seen_country"),
     lastSeenAt: timestamp("last_seen_at"),
+    /** PlayLog version from the latest desktop heartbeat. Null until a version that sends it signs in. */
+    appVersion: text("app_version"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

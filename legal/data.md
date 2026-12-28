@@ -1,6 +1,6 @@
 # How Playlog handles data
 
-Effective 18 December 2026.
+Effective 28 December 2026.
 
 This is a plain description of data handling. It matches the privacy policy.
 
@@ -14,7 +14,7 @@ Launcher playtime is read from local launcher files or, for Epic, from the Epic 
 
 Signing in sends account and, if sync is on, library data to https://playlog-online.vercel.app. The desktop app stores the session token on this PC.
 
-Online records last-seen time, IP, and coarse city and country. Friends can see last-seen time when activity is on. IP and location stay private to the account.
+Online records last-seen time, Playlog version, IP, and coarse city and country. Friends can see last-seen time and Playlog version when activity is on. IP and location stay private to the account.
 
 ## Copies and deletion
 

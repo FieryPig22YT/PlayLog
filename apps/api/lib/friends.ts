@@ -87,6 +87,7 @@ export type PublicProfileRow = {
   avatarUrl: string | null;
   bio: string;
   lastSeenAt: Date | null;
+  appVersion: string | null;
 };
 
 export async function profilesByUserIds(userIds: string[]) {
@@ -100,6 +101,7 @@ export async function profilesByUserIds(userIds: string[]) {
       avatarUrl: profiles.avatarUrl,
       bio: profiles.bio,
       lastSeenAt: profiles.lastSeenAt,
+      appVersion: profiles.appVersion,
     })
     .from(profiles)
     .where(inArray(profiles.userId, unique));
@@ -115,6 +117,17 @@ export function friendLastSeenAt(
   if (!accepted || !profile) return null;
   if (privacy && privacy.showActivity === false) return null;
   return profile.lastSeenAt ?? null;
+}
+
+/** Last PlayLog version an accepted friend reported. Follows the same rule as last seen. */
+export function friendAppVersion(
+  profile: PublicProfileRow | undefined,
+  privacy: { showActivity?: boolean | null } | undefined,
+  accepted: boolean,
+) {
+  if (!accepted || !profile) return null;
+  if (privacy && privacy.showActivity === false) return null;
+  return profile.appVersion ?? null;
 }
 
 export async function privacyByUserIds(userIds: string[]) {

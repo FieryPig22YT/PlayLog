@@ -6,6 +6,7 @@ let ready: Promise<void> | null = null;
 const statements = [
   `ALTER TABLE "profiles" ADD COLUMN IF NOT EXISTS "discord_url" text`,
   `ALTER TABLE "profiles" ADD COLUMN IF NOT EXISTS "steam_url" text`,
+  `ALTER TABLE "profiles" ADD COLUMN IF NOT EXISTS "app_version" text`,
   `ALTER TABLE "privacy_settings" ADD COLUMN IF NOT EXISTS "show_links" boolean DEFAULT true NOT NULL`,
   `ALTER TABLE "live_activity" ADD COLUMN IF NOT EXISTS "status" text DEFAULT 'playing' NOT NULL`,
   `ALTER TABLE "live_activity" ADD COLUMN IF NOT EXISTS "detail" text`,

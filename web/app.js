@@ -1213,9 +1213,14 @@ function currentLivePayload() {
   };
 }
 
+function installedVersion() {
+  const el = document.getElementById("app-version");
+  return el ? el.textContent.trim() : "";
+}
+
 async function syncLiveActivity(force) {
   if (!ui.online.token || !ui.online.user || isOffline()) return;
-  const payload = currentLivePayload();
+  const payload = Object.assign(currentLivePayload(), { appVersion: installedVersion() });
   const key = payload ? [payload.gameKey, payload.status || "", payload.detail || ""].join("|") : "";
   const now = Date.now();
   if (!force && key === ui.online.liveSyncedKey && now - ui.online.liveSyncAt < LIVE_SYNC_MS) return;
@@ -2991,6 +2996,7 @@ function viewKey(viewName) {
       item.live && item.live.status || "",
       item.live && item.live.detail || "",
       item.lastSeenAt || "",
+      item.appVersion || "",
       item.playtime && item.playtime.totalSeconds || 0,
       item.playtime && item.playtime.gameCount || 0
     ].join("~")).join(",");
@@ -3617,8 +3623,7 @@ function feedbackKind() {
   return FEEDBACK_KINDS.find((item) => item.id === feedback.kind) || FEEDBACK_KINDS[0];
 }
 function feedbackDetails() {
-  const version = document.getElementById("app-version");
-  return ["Playlog " + (version ? version.textContent.trim() : "")].concat(feedback.system, "Language: " + currentLang());
+  return ["Playlog " + installedVersion()].concat(feedback.system, "Language: " + currentLang());
 }
 function feedbackMail() {
   const subject = "Playlog: " + feedbackKind().label;
@@ -3870,6 +3875,11 @@ function onlineFriendStatusHtml(live) {
   return `<span class="online-status">${esc(isOffline() ? t("Status not updated") : t("Offline"))}</span>`;
 }
 
+function onlineFriendVersionHtml(item) {
+  const version = String(item && item.appVersion || "").trim();
+  return version ? `<span class="online-friend-version" title="Playlog ${esc(version)}">${esc(version)}</span>` : "";
+}
+
 function onlineLiveGameHtml(live, compact) {
   if (!isPlayingLive(live)) return "";
   const cover = live.coverUrl
@@ -3952,6 +3962,7 @@ function onlineFriendCard(item) {
     <div class="grow">
       <div class="online-friend-head">
         <strong>${esc(user.displayName || user.username || t("Player"))}</strong>
+        ${onlineFriendVersionHtml(item)}
         ${onlineFriendStatusHtml(live)}
       </div>
       <p class="meta">@${esc(user.username || "")}</p>

@@ -1,4 +1,4 @@
-$script:ActiveGameDetail = $null
+﻿$script:ActiveGameDetail = $null
 $script:ActiveGameDetailAt = [datetime]::MinValue
 $script:ActiveGameDetailId = ''
 $script:WarThunderWasInBattle = $false

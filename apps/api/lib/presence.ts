@@ -10,6 +10,7 @@ const LAST_SEEN_AT_INTERVAL_MS = 2 * 60 * 1000;
 const recentTouchCheck = new Map<string, number>();
 const recentLastSeenAtCheck = new Map<string, number>();
 const recentPresenceWrite = new Map<string, number>();
+const recentAppVersion = new Map<string, string>();
 const TOUCH_CHECK_CACHE_MS = 2 * 60 * 1000;
 
 function firstForwardedIp(value: string | null) {
@@ -92,10 +93,14 @@ export async function touchLastSeen(
   if (shouldWritePresence) recentPresenceWrite.set(userId, Date.now());
 }
 
-/** Heartbeat path: refresh last-seen time without writing IP / geo. */
-export async function touchLastSeenAt(userId: string) {
+/**
+ * Heartbeat path: refresh last-seen time and app version without writing IP / geo.
+ * A new version skips the throttle, because other requests keep last-seen fresh.
+ */
+export async function touchLastSeenAt(userId: string, appVersion?: string) {
   const cachedAt = recentLastSeenAtCheck.get(userId) || 0;
-  if (Date.now() - cachedAt < LAST_SEEN_AT_INTERVAL_MS) {
+  const versionKnown = !appVersion || recentAppVersion.get(userId) === appVersion;
+  if (versionKnown && Date.now() - cachedAt < LAST_SEEN_AT_INTERVAL_MS) {
     return;
   }
 
@@ -105,16 +110,23 @@ export async function touchLastSeenAt(userId: string) {
   if (!profile) return;
 
   const lastAt = profile.lastSeenAt?.getTime() ?? 0;
-  if (profile.lastSeenAt && Date.now() - lastAt < LAST_SEEN_AT_INTERVAL_MS) {
+  const versionChanged = !!appVersion && appVersion !== profile.appVersion;
+  if (
+    !versionChanged &&
+    profile.lastSeenAt &&
+    Date.now() - lastAt < LAST_SEEN_AT_INTERVAL_MS
+  ) {
     recentLastSeenAtCheck.set(userId, Date.now());
+    if (appVersion) recentAppVersion.set(userId, appVersion);
     return;
   }
 
   await db
     .update(profiles)
-    .set({ lastSeenAt: new Date() })
+    .set({ lastSeenAt: new Date(), ...(versionChanged ? { appVersion } : {}) })
     .where(eq(profiles.userId, userId));
   recentLastSeenAtCheck.set(userId, Date.now());
+  if (appVersion) recentAppVersion.set(userId, appVersion);
 }
 
 /** Public-facing profile fields — never include IP or exact network data. */

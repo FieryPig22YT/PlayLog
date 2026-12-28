@@ -1,6 +1,11 @@
 import { eq, or } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { friendLastSeenAt, privacyByUserIds, profilesByUserIds } from "@/lib/friends";
+import {
+  friendAppVersion,
+  friendLastSeenAt,
+  privacyByUserIds,
+  profilesByUserIds,
+} from "@/lib/friends";
 import { error, json, options } from "@/lib/http";
 import { liveByUserIds } from "@/lib/live";
 import { playtimeTotalsByUserIds } from "@/lib/playtime-stats";
@@ -54,6 +59,7 @@ export async function GET(request: Request) {
       playtime:
         row.status === "accepted" ? playtimeMap.get(otherId) || null : null,
       lastSeenAt: friendLastSeenAt(profile, privacy, row.status === "accepted"),
+      appVersion: friendAppVersion(profile, privacy, row.status === "accepted"),
       user: profile
         ? {
             userId: profile.userId,

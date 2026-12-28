@@ -24,6 +24,13 @@ const liveSchema = z.object({
   sessionSeconds: z.number().int().min(0).max(60 * 60 * 24 * 7).optional(),
   status: z.enum(["idle", "playing"]).optional(),
   detail: z.string().max(200).nullable().optional(),
+  // An unreadable version is ignored so it never costs a heartbeat.
+  appVersion: z
+    .string()
+    .max(24)
+    .regex(/^\d+(\.\d+)+$/)
+    .optional()
+    .catch(undefined),
 });
 
 function sanitizeCover(url?: string | null) {
@@ -75,7 +82,7 @@ export async function PUT(request: Request) {
   });
 
   try {
-    await touchLastSeenAt(session.user.id);
+    await touchLastSeenAt(session.user.id, parsed.data.appVersion);
   } catch {
     // Last-seen time is best-effort; never block a heartbeat.
   }
