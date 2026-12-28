@@ -1,12 +1,7 @@
 {
-  "version": "1.4.65",
+  "version": "1.4.66",
   "notes": [
-    "Playlog shows when there is no internet, keeps tracking, and refreshes covers, achievement pictures, and Online when you reconnect",
-    "Achievements for daily streaks, the weekly hour goal, three games in a week, long sessions, and weekends now unlock when you earn them",
-    "Activity and the yearly recap show the full length of each session. Sessions that were already shortened before this version keep their wrong length",
-    "Roblox opens from the Launch button again, through Bloxstrap when it is installed",
-    "A new Feedback tab lets you report a bug, suggest an idea, or get in touch by email",
-    "Minecraft now has a cover in the library, including Java & Bedrock Edition titles",
-    "The installer shows CrimsonFiery as the publisher and the Playlog logo in high-contrast mode"
+    "The Friends list shows which Playlog version each friend last used, once they sign in with this version or newer",
+    "War Thunder no longer shows some generic foreign labels instead of vehicle names"
   ]
 }
