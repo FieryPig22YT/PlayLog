@@ -26,7 +26,7 @@ The sidebar opens Library, Board, Activity, Online, Add game, Settings, and Feed
 PowerShell path (STA): `Start-Playlog.ps1`. Useful flags:
 
 - `-server` — start the loopback tracker only (no full tray window flow)
-- `-quick` — skip some library repair/index work on boot (warmup still runs after first paint)
+- `-quick` — skip some library repair/index work on boot (warmup still runs after the first tracking pass)
 
 Personal data lives in `data/` (gitignored): library, cover cache, window profile, Discord settings, install paths. Do not commit that folder.
 
@@ -53,7 +53,7 @@ Static UI (web/index.html, app.js, i18n.js, styles.css)
 | **Launch** | `Playlog.exe` is the desktop window. If the UI fails to start, Playlog restarts itself once, then asks whether to restart again. It does not open Edge or a browser. |
 | **Loopback server** | `src/Server.ps1` listens only on `127.0.0.1:48123` (TcpListener). Serves the static UI and JSON APIs for library, snapshots, updates, Discord config, etc. Nothing binds to the LAN. Required for Windows process/library tracking — Online (`playlog-online.vercel.app`) does not replace it. Quiet `/api/snapshot` polls use ETag/304. |
 | **Store & scan** | `src/Store.ps1` persists JSON under `data/`. `src/Scan.ps1` discovers Steam, Epic, GOG, Riot, Xbox, Minecraft, Roblox, FiveM, and related titles; Epic hours come from the launcher playtime API when signed in. Covers try Steam, then Epic/GOG, then web thumbnails (`src/Covers.ps1`). Minecraft has no Steam page, so it uses its Microsoft Store art and falls back to the bundled `web/cover-minecraft.png` when that cannot be downloaded. Roblox uses its logo and falls back to the bundled `web/cover-roblox.png`. Friends and Discord presence publish those public logo URLs, because a local `/covers/` file cannot be shown on another PC. A started lookup finishes the later sources instead of stopping on a short budget. Missing covers are filled a few at a time. Games that already have a cached cover are left alone. A timeout is retried; a finished search with no art is skipped until you search again. |
-| **Tracker** | `src/Tracker.ps1` watches matching game processes and credits time while they are alive — including when unfocused/tabbed out. Sessions under ~20 seconds are dropped. Launcher totals seed the baseline; local auto sessions accumulate on top. Mid-session attach seeds the live clock from the Windows process start time. |
+| **Tracker** | `src/Tracker.ps1` watches matching game processes and credits time while they are alive — including when unfocused/tabbed out. The scan lists process names, caches path and start time, and reads a command line only for Java. Sessions under ~20 seconds are dropped. Launcher totals seed the baseline; local auto sessions accumulate on top. Mid-session attach seeds the live clock from the Windows process start time. Launcher walks, cover lookups, and Epic sync wait until tracking has looked once, and they pause while a game is open. |
 | **UI** | Static files in `web/`, painted by the host. Library, Activity, Board, Online, Settings. `web/i18n.js` holds the language packs. |
 
 ## Playtime tracking
@@ -61,7 +61,7 @@ Static UI (web/index.html, app.js, i18n.js, styles.css)
 While Playlog is running it:
 
 1. Detects installed and owned games from local launcher caches and auto-adds them. Dismissed games stay out. **Search for missing games** runs that installed-game add again on demand.
-2. Matches running processes to library entries. Each process is checked once, then compared with the library, and the local page is answered between those checks. Minecraft Java (`javaw.exe`) counts only when the process is actually Minecraft. A Minecraft Launcher shortcut or process is saved as Minecraft, and the launcher window does not count as play. Minecraft Dungeons stays a separate library game with its own hours. Roblox counts the player client. Its **Launch** button works out the target each time: Bloxstrap when it is installed, then the normal player, then the Microsoft Store version. Other launcher windows do not count as play.
+2. Matches running processes to library entries. The scan lists process names without asking every process for its command line. Each process is checked once, then compared with the library, and the local page is answered between those checks. Minecraft Java (`javaw.exe`) counts only when the process is actually Minecraft. A Minecraft Launcher shortcut or process is saved as Minecraft, and the launcher window does not count as play. Minecraft Dungeons stays a separate library game with its own hours. Roblox counts the player client. Its **Launch** button works out the target each time: Bloxstrap when it is installed, then the normal player, then the Microsoft Store version. Other launcher windows do not count as play.
 3. Keeps an **open auto session** while the process lives (focus is not required).
 4. Shows a 1-second live clock in the UI for the active game.
 5. On stop, ends the session (short ones are discarded) and folds time into the game total. When a launcher total later covers that session, the lifetime hours are not counted twice, and Activity, streaks, weekly hours, achievements, and the yearly recap still use the full session length. Play past midnight counts for both days.

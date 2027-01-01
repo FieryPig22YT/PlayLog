@@ -1232,6 +1232,11 @@ function Invoke-CoverJobs {
     $results = @{}
     $rows = @($Jobs | Where-Object { $_ })
     if ($rows.Count -eq 0) { return $results }
+    # One cover job does not need a runspace pool that reloads Scan.ps1 and Covers.ps1.
+    if ($rows.Count -eq 1) {
+        $results[[string]$rows[0].key] = Invoke-CoverJob $rows[0]
+        return $results
+    }
     $root = Get-CoverWorkerRoot
     $dataDir = ''
     try { $dataDir = [string]$script:DataDir } catch { $dataDir = '' }

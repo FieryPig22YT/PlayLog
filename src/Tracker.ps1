@@ -2,6 +2,9 @@ $script:ActiveGameId = $null
 $script:LastPoll = Get-Date
 $script:NextPoll = (Get-Date).AddSeconds(2)
 $script:TimeRemainder = 0.0
+$script:TrackingPrimed = $false
+$script:TrackableCacheRev = -1
+$script:TrackableCache = $null
 
 function Step-PlaylogTrackingClients {
     # The accept loop is one thread. Answer queued page requests between scan chunks.
@@ -227,11 +230,100 @@ function Test-ProcessMatch {
     return [bool](Test-PreparedProcessMatch (New-PlaylogTrackGame $Game) (New-PlaylogTrackProcess $Proc))
 }
 
+function Convert-PlaylogMatchGames {
+    param($Games)
+    $rev = 0
+    try { $rev = [int]$script:StoreRevision } catch { $rev = 0 }
+    if (-not $script:TrackGameInfoCache -or [int]$script:TrackGameInfoCacheRev -ne $rev) {
+        $script:TrackGameInfoCache = @{}
+        $script:TrackGameInfoCacheRev = $rev
+    }
+    $rows = New-Object Playlog.MatchGame[] @($Games).Count
+    $i = 0
+    foreach ($game in @($Games)) {
+        $info = $game
+        if (-not ($game -and $game.PSObject -and $game.PSObject.Properties['GameKey'] -and $game.PSObject.Properties['Hosted'])) {
+            $id = ''
+            try { $id = [string]$game.id } catch { $id = '' }
+            if ($id -and $script:TrackGameInfoCache.ContainsKey($id)) {
+                $info = $script:TrackGameInfoCache[$id]
+            } else {
+                $info = New-PlaylogTrackGame $game
+                if ($id) { $script:TrackGameInfoCache[$id] = $info }
+            }
+        }
+        $under = ''
+        if ($info.SafeDir -and $info.Root) { $under = [string]$info.Root + '\' }
+        $names = @()
+        if ($info.ExeNames) { $names = @($info.ExeNames.Keys) }
+        $row = New-Object Playlog.MatchGame
+        $row.Hosted = [string]$info.Hosted
+        $row.InstallDir = [string]$info.InstallDir
+        $row.UnderPrefix = $under
+        $row.ExePath = [string]$info.ExePath
+        $row.ExeFull = [string]$info.ExeFull
+        $row.ExeFullOk = [bool]$info.ExeFullOk
+        $row.ExeLeaf = [string]$info.ExeLeaf
+        $row.ExeNames = [string[]]$names
+        $row.GameKey = [string]$info.GameKey
+        $rows[$i] = $row
+        $i++
+    }
+    return $rows
+}
+
+function Convert-PlaylogMatchProcs {
+    param($ProcRows)
+    $rows = New-Object Playlog.MatchProc[] @($ProcRows).Count
+    $i = 0
+    foreach ($proc in @($ProcRows)) {
+        $row = New-Object Playlog.MatchProc
+        $row.Name = [string]$proc.Name
+        $row.Lower = [string]$proc.Lower
+        $row.Path = [string]$proc.Path
+        $row.FullPath = [string]$proc.FullPath
+        $row.FullOk = [bool]$proc.FullOk
+        $row.PathNorm = [string]$proc.PathNorm
+        $row.HostedLauncher = [bool]$proc.HostedLauncher
+        $row.LauncherInstall = [bool]$proc.LauncherInstall
+        $row.JavaEvidence = [bool]$proc.JavaEvidence
+        $row.Generic = [bool]$proc.Generic
+        $row.Noise = [bool]$proc.Noise
+        $row.ProcessId = [int]$proc.ProcessId
+        $row.Stem = [string]$proc.Stem
+        $started = $null
+        try { if ($proc.Started) { $started = [datetime]$proc.Started } } catch { $started = $null }
+        $row.Started = $started
+        $rows[$i] = $row
+        $i++
+    }
+    return $rows
+}
+
 function Find-PlaylogTrackingMatches {
     param($Games, $ProcRows, [int]$Foreground)
     # Keep this loop aligned with Test-PreparedProcessMatch. The pair helpers stay
-    # the readable rule set; this scan inlines them so one library pass does not
-    # spend many seconds in PowerShell calls. Queued HTTP is served every 32 checks.
+    # the readable rule set. The native matcher runs the same checks without the
+    # PowerShell game-by-process loop.
+    $gameList = @($Games)
+    $procList = @($ProcRows)
+    if ($script:NativeReady -and $gameList.Count -gt 0) {
+        try {
+            $nativeHits = @([Playlog.TrackMatch]::Find((Convert-PlaylogMatchGames $gameList), (Convert-PlaylogMatchProcs $procList), $Foreground))
+            $hits = New-Object System.Collections.Generic.List[object]
+            foreach ($hit in $nativeHits) {
+                if (-not $hit) { continue }
+                $index = [int]$hit.GameIndex
+                if ($index -lt 0 -or $index -ge $gameList.Count) { continue }
+                $hits.Add([pscustomobject]@{
+                    Game = $gameList[$index]
+                    HasForeground = [bool]$hit.HasForeground
+                    Started = $hit.Started
+                })
+            }
+            return $hits.ToArray()
+        } catch {}
+    }
     $hits = New-Object System.Collections.Generic.List[object]
     foreach ($game in $Games) {
         $gameInfo = New-PlaylogTrackGame $game
@@ -348,6 +440,7 @@ function Close-OpenSessions {
     foreach ($session in $remove) {
         [void]$script:Store.sessions.Remove($session)
     }
+    if ($remove.Count -gt 0) { Invalidate-SessionIndex }
     return $changed
 }
 
@@ -436,6 +529,7 @@ function Add-RunningTime {
             source = 'auto'
         }
         [void]$script:Store.sessions.Add($open)
+        Invalidate-SessionIndex
         if ($Seconds -gt 0 -and $seed -eq 0) {
             $open.seconds = [int]$open.seconds + $Seconds
         }
@@ -480,13 +574,20 @@ function Update-Tracking {
     $whole = [int][Math]::Floor($script:TimeRemainder)
     if ($whole -gt 0) { $script:TimeRemainder -= $whole }
 
-    $trackable = New-Object System.Collections.Generic.List[object]
-    foreach ($game in @($script:Store.games)) {
-        if ($game.hidden) { continue }
-        $hasDir = $game.installDir -and (Test-SafeDir ([string]$game.installDir))
-        $hasExe = [string]$game.exePath
-        $hasNames = @(Convert-StringArray $game.exeNames).Count -gt 0
-        if ($hasDir -or $hasExe -or $hasNames) { $trackable.Add($game) }
+    $rev = 0
+    try { $rev = [int]$script:StoreRevision } catch { $rev = 0 }
+    $trackable = $script:TrackableCache
+    if (-not $trackable -or [int]$script:TrackableCacheRev -ne $rev) {
+        $trackable = New-Object System.Collections.Generic.List[object]
+        foreach ($game in @($script:Store.games)) {
+            if ($game.hidden) { continue }
+            $hasDir = $game.installDir -and (Test-SafeDir ([string]$game.installDir))
+            $hasExe = [string]$game.exePath
+            $hasNames = @(Convert-StringArray $game.exeNames).Count -gt 0
+            if ($hasDir -or $hasExe -or $hasNames) { $trackable.Add($game) }
+        }
+        $script:TrackableCache = $trackable
+        $script:TrackableCacheRev = $rev
     }
 
     $procs = @()
@@ -494,7 +595,11 @@ function Update-Tracking {
     $processScanFailed = $false
     if ($trackable.Count -gt 0) {
         try {
-            $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate, CommandLine -ErrorVariable +processErrors | Select-Object ProcessId, Name, ExecutablePath, CreationDate, CommandLine)
+            $procs = @(Get-PlaylogProcessTable)
+            if ($script:PlaylogProcessScanError) {
+                $processErrors = @($script:PlaylogProcessScanError)
+                if ($procs.Count -eq 0) { $processScanFailed = $true }
+            }
         } catch {
             $procs = @()
             $processScanFailed = $true
@@ -502,12 +607,49 @@ function Update-Tracking {
     }
     Step-PlaylogTrackingClients
 
+    if (-not $script:TrackProcCache) { $script:TrackProcCache = @{} }
+    $seenPids = @{}
     $procRows = New-Object System.Collections.Generic.List[object]
     $procIndex = 0
     foreach ($proc in $procs) {
-        $procRows.Add((New-PlaylogTrackProcess $proc))
+        $name = ''
+        try { $name = [string]$proc.Name } catch { $name = '' }
+        $processId = 0
+        try { $processId = [int]$proc.ProcessId } catch { $processId = 0 }
+        if ($processId -gt 0) { $seenPids[$processId] = $true }
+        $skip = $false
+        if ($name) {
+            try { if (Test-DeniedExe $name) { $skip = $true } } catch { $skip = $true }
+            if (-not $skip) {
+                $lower = $name.ToLowerInvariant()
+                if ($script:UtilityExes.ContainsKey($lower)) { $skip = $true }
+                try { if (Test-MinecraftLauncherExe $name) { $skip = $true } } catch {}
+            }
+        } else {
+            $skip = $true
+        }
+        if (-not $skip) {
+            $row = $null
+            $java = $false
+            try { $java = $name.ToLowerInvariant() -in @('java.exe', 'javaw.exe') } catch { $java = $false }
+            # Java command lines can fill in after the process starts, so do not reuse a stale miss.
+            if (-not $java -and $processId -gt 0 -and $script:TrackProcCache.ContainsKey($processId)) {
+                $cached = $script:TrackProcCache[$processId]
+                if ($cached -and [string]$cached.Name -eq $name) { $row = $cached }
+            }
+            if (-not $row) {
+                $row = New-PlaylogTrackProcess $proc
+                if (-not $java -and $processId -gt 0) { $script:TrackProcCache[$processId] = $row }
+            }
+            if ($row -and $row.Name -and -not $row.Denied -and -not $row.Utility -and -not $row.LauncherExe) {
+                $procRows.Add($row)
+            }
+        }
         $procIndex++
         if (($procIndex % 32) -eq 0) { Step-PlaylogTrackingClients }
+    }
+    foreach ($cachedId in @($script:TrackProcCache.Keys)) {
+        if (-not $seenPids.ContainsKey($cachedId)) { $script:TrackProcCache.Remove($cachedId) }
     }
 
     $foreground = 0
@@ -569,7 +711,7 @@ function Update-Tracking {
     } finally {
         # Warn only if an automatic tracking session remains open after its process closed.
         $processScanOk = -not $processScanFailed -and @($processErrors | Where-Object { $_ }).Count -eq 0
-        if ($trackable.Count -gt 0 -and $procRows.Count -eq 0) { $processScanOk = $false }
+        if ($trackable.Count -gt 0 -and @($procs).Count -eq 0) { $processScanOk = $false }
         $closedIds = New-Object System.Collections.Generic.List[string]
         if ($processScanOk) {
             $warned = @{}
@@ -632,6 +774,7 @@ function Update-TrackingIfDue {
     try { Update-Tracking } catch {
         Write-Host ("Tracking error: " + $_.Exception.Message)
     }
+    $script:TrackingPrimed = $true
     try { Update-ActiveGameDetail } catch {
         $script:ActiveGameDetail = $null
     }

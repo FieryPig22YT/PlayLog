@@ -121,6 +121,11 @@ function Test-PlaylogBootQuiet {
 function Step-PlaylogBackgroundWork {
     # One small slice per call so /api/snapshot polls are never starved.
     if (-not (Test-PlaylogBootQuiet)) { return }
+    # Hold launcher walks, cover lookups, and Epic sync until tracking has looked
+    # once, and while a game is open. Those slices share the tracker thread and
+    # can hitch a running game.
+    if (-not $script:TrackingPrimed) { return }
+    if ($script:ActiveGameId) { return }
     if ($script:NeedsWarmup) {
         try { Step-PlaylogWarmup } catch {
             $script:WarmupDone = $true

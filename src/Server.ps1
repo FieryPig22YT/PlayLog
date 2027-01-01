@@ -78,9 +78,9 @@ function Start-PlaylogServer {
         # Drain pending clients before any background work so polls never queue behind covers/Epic.
         $handled = Drain-PlaylogClients -Limit 32
         if ($handled -eq 0) {
-            # Heavy launcher work after first snapshot — one slice at a time so polls stay snappy.
-            try { Step-PlaylogBackgroundWork } catch {}
+            # Detect a running game before launcher walks, cover HTTP, or warmup disk scans.
             Update-TrackingIfDue
+            try { Step-PlaylogBackgroundWork } catch {}
             if (-not $listener.Pending()) { Start-Sleep -Milliseconds 25 }
         }
     }
@@ -467,9 +467,9 @@ function Send-File {
     $stamp = 0L
     $modified = ''
     try {
-        $item = Get-Item -LiteralPath $Path
-        $stamp = [int64]$item.LastWriteTimeUtc.Ticks
-        $modified = $item.LastWriteTimeUtc.ToString('r')
+        $written = [System.IO.File]::GetLastWriteTimeUtc($Path)
+        $stamp = [int64]$written.Ticks
+        $modified = $written.ToString('r')
     } catch {
         $stamp = 0L
         $modified = ''
@@ -1256,7 +1256,10 @@ function Restore-Backup {
             $gid = [string]$session.gameId
             if ($idMap.ContainsKey($gid)) { $gid = [string]$idMap[$gid] }
             if (-not $gid -or -not (Find-Game $gid)) { continue }
-            if ([string]$session.gameId -ne $gid) { Set-NoteProperty $session 'gameId' $gid }
+            if ([string]$session.gameId -ne $gid) {
+                Set-NoteProperty $session 'gameId' $gid
+                Invalidate-SessionIndex
+            }
             if ($cloud -and $knownSessions.ContainsKey($sid)) {
                 $local = $sessionById[$sid]
                 foreach ($name in @('gameId', 'startedAt', 'endedAt', 'seconds', 'seedSeconds', 'foldedSeconds', 'source')) {
@@ -1264,11 +1267,13 @@ function Restore-Backup {
                         Set-NoteProperty $local $name $session.$name
                     }
                 }
+                Invalidate-SessionIndex
                 $updatedSessions++
                 continue
             }
             if ($knownSessions.ContainsKey($sid)) { continue }
             [void]$script:Store.sessions.Add($session)
+            Invalidate-SessionIndex
             $knownSessions[$sid] = $true
             $sessionById[$sid] = $session
             $addedSessions++

@@ -240,6 +240,385 @@ namespace Playlog
             return PeekNamedPipe(handle, IntPtr.Zero, 0, IntPtr.Zero, out available, IntPtr.Zero);
         }
     }
+
+    public sealed class TrackProc
+    {
+        public int ProcessId;
+        public string Name;
+        public string ExecutablePath;
+        public DateTime? CreationDate;
+        public string CommandLine;
+    }
+
+    public static class ProcessScan
+    {
+        const uint Th32csSnapProcess = 0x00000002;
+        const uint ProcessQueryLimitedInformation = 0x1000;
+        const int ProcessCommandLineInformation = 60;
+
+        static readonly Dictionary<int, TrackProc> Cache = new Dictionary<int, TrackProc>();
+        static readonly HashSet<int> LastSeen = new HashSet<int>();
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct ProcessEntry32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileTime
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct UnicodeString
+        {
+            public ushort Length;
+            public ushort MaximumLength;
+            public IntPtr Buffer;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool Process32First(IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
+
+        [DllImport("ntdll.dll")]
+        static extern int NtQueryInformationProcess(IntPtr process, int infoClass, IntPtr info, int length, out int returned);
+
+        public static TrackProc[] Snapshot()
+        {
+            IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+            if (snap == IntPtr.Zero || snap.ToInt64() == -1)
+            {
+                throw new InvalidOperationException("CreateToolhelp32Snapshot failed.");
+            }
+            var found = new List<TrackProc>();
+            var seen = new HashSet<int>();
+            try
+            {
+                ProcessEntry32 entry = new ProcessEntry32();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(ProcessEntry32));
+                if (!Process32First(snap, ref entry))
+                {
+                    throw new InvalidOperationException("Process32First failed.");
+                }
+                do
+                {
+                    int pid = (int)entry.th32ProcessID;
+                    string name = entry.szExeFile ?? "";
+                    if (pid <= 0) continue;
+                    seen.Add(pid);
+                    TrackProc cached;
+                    if (LastSeen.Contains(pid) && Cache.TryGetValue(pid, out cached) && cached != null && string.Equals(cached.Name, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found.Add(cached);
+                        continue;
+                    }
+                    TrackProc row = ReadProcess(pid, name);
+                    Cache[pid] = row;
+                    found.Add(row);
+                } while (Process32Next(snap, ref entry));
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+            List<int> stale = new List<int>();
+            foreach (int pid in Cache.Keys)
+            {
+                if (!seen.Contains(pid)) stale.Add(pid);
+            }
+            for (int i = 0; i < stale.Count; i++) Cache.Remove(stale[i]);
+            LastSeen.Clear();
+            foreach (int pid in seen) LastSeen.Add(pid);
+            return found.ToArray();
+        }
+
+        static TrackProc ReadProcess(int pid, string name)
+        {
+            TrackProc row = new TrackProc();
+            row.ProcessId = pid;
+            row.Name = name ?? "";
+            row.ExecutablePath = "";
+            row.CreationDate = null;
+            row.CommandLine = "";
+            if (SkipHandle(row.Name)) return row;
+            IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+            if (handle == IntPtr.Zero) return row;
+            try
+            {
+                StringBuilder path = new StringBuilder(1024);
+                int size = path.Capacity;
+                if (QueryFullProcessImageName(handle, 0, path, ref size) && size > 0)
+                {
+                    row.ExecutablePath = path.ToString();
+                }
+                FileTime created, exited, kernel, user;
+                if (GetProcessTimes(handle, out created, out exited, out kernel, out user))
+                {
+                    long stamp = ((long)created.dwHighDateTime << 32) | created.dwLowDateTime;
+                    if (stamp > 0)
+                    {
+                        try { row.CreationDate = DateTime.FromFileTime(stamp); } catch { }
+                    }
+                }
+                if (NeedsCommandLine(row.Name))
+                {
+                    row.CommandLine = ReadCommandLine(handle);
+                }
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+            return row;
+        }
+
+        static bool NeedsCommandLine(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return string.Equals(name, "java.exe", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "javaw.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool SkipHandle(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            string lower = name.ToLowerInvariant();
+            if (lower == "installer.exe" || lower == "uninstall.exe" || lower == "setup.exe" || lower == "unins000.exe") return true;
+            string[] parts = new string[] {
+                "uninstall", "unins000", "crashpad", "crashhandler", "crashreporter",
+                "unitycrash", "vcredist", "dxsetup", "easyanti", "eac_", "beservice",
+                "battleye", "qcexternal", "touchup", "modorganizer", "creationkit",
+                "redist", "dotnetfx", "physx"
+            };
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (lower.IndexOf(parts[i], StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
+        static string ReadCommandLine(IntPtr handle)
+        {
+            int returned;
+            NtQueryInformationProcess(handle, ProcessCommandLineInformation, IntPtr.Zero, 0, out returned);
+            if (returned <= 0 || returned > 1024 * 1024) return "";
+            IntPtr buffer = Marshal.AllocHGlobal(returned);
+            try
+            {
+                int status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, returned, out returned);
+                if (status != 0) return "";
+                UnicodeString text = (UnicodeString)Marshal.PtrToStructure(buffer, typeof(UnicodeString));
+                if (text.Buffer == IntPtr.Zero || text.Length == 0) return "";
+                return Marshal.PtrToStringUni(text.Buffer, text.Length / 2) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    public sealed class MatchGame
+    {
+        public string Hosted;
+        public string InstallDir;
+        public string UnderPrefix;
+        public string ExePath;
+        public string ExeFull;
+        public bool ExeFullOk;
+        public string ExeLeaf;
+        public string[] ExeNames;
+        public string GameKey;
+    }
+
+    public sealed class MatchProc
+    {
+        public string Name;
+        public string Lower;
+        public string Path;
+        public string FullPath;
+        public bool FullOk;
+        public string PathNorm;
+        public bool HostedLauncher;
+        public bool LauncherInstall;
+        public bool JavaEvidence;
+        public bool Generic;
+        public bool Noise;
+        public string Stem;
+        public int ProcessId;
+        public DateTime? Started;
+    }
+
+    public sealed class MatchHit
+    {
+        public int GameIndex;
+        public bool HasForeground;
+        public DateTime? Started;
+    }
+
+    public static class TrackMatch
+    {
+        public static MatchHit[] Find(MatchGame[] games, MatchProc[] procs, int foreground)
+        {
+            var hits = new List<MatchHit>();
+            if (games == null || procs == null) return hits.ToArray();
+            for (int g = 0; g < games.Length; g++)
+            {
+                MatchGame game = games[g];
+                if (game == null) continue;
+                bool matched = false;
+                bool hasForeground = false;
+                DateTime? earliest = null;
+                for (int p = 0; p < procs.Length; p++)
+                {
+                    MatchProc proc = procs[p];
+                    if (!IsMatch(game, proc)) continue;
+                    matched = true;
+                    if (proc.ProcessId == foreground) hasForeground = true;
+                    if (proc.Started.HasValue && (!earliest.HasValue || proc.Started.Value < earliest.Value))
+                    {
+                        earliest = proc.Started;
+                    }
+                }
+                if (!matched) continue;
+                MatchHit hit = new MatchHit();
+                hit.GameIndex = g;
+                hit.HasForeground = hasForeground;
+                hit.Started = earliest;
+                hits.Add(hit);
+            }
+            return hits.ToArray();
+        }
+
+        static bool IsMatch(MatchGame game, MatchProc proc)
+        {
+            if (game == null || proc == null || string.IsNullOrEmpty(proc.Name)) return false;
+            string hosted = game.Hosted ?? "";
+            if (hosted.Length > 0) return HostedMatch(game, proc, hosted);
+            if (!string.IsNullOrEmpty(proc.Path))
+            {
+                if (!string.IsNullOrEmpty(game.UnderPrefix) && proc.FullOk && !string.IsNullOrEmpty(proc.FullPath) && proc.FullPath.StartsWith(game.UnderPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(game.ExePath))
+                {
+                    if (proc.FullOk && game.ExeFullOk)
+                    {
+                        if (!string.IsNullOrEmpty(proc.FullPath) && proc.FullPath.Equals(game.ExeFull ?? "", StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    else if (string.Equals(proc.Path, game.ExePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            if (proc.Generic || proc.Noise) return false;
+            if (!string.IsNullOrEmpty(game.ExeLeaf) && string.Equals(proc.Name, game.ExeLeaf, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(proc.Lower) && game.ExeNames != null)
+            {
+                for (int i = 0; i < game.ExeNames.Length; i++)
+                {
+                    if (string.Equals(proc.Lower, game.ExeNames[i], StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            if (!string.IsNullOrEmpty(proc.Stem) && proc.Stem.Length >= 4 && proc.Stem == (game.GameKey ?? "")) return true;
+            if ((game.GameKey ?? "") == "fivem" && proc.Name.StartsWith("FiveM", StringComparison.OrdinalIgnoreCase) && FiveMName(proc.Name)) return true;
+            if ((game.GameKey ?? "") == "counterstrike2" && (string.Equals(proc.Name, "cs2.exe", StringComparison.OrdinalIgnoreCase) || string.Equals(proc.Name, "csgo.exe", StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        static bool HostedMatch(MatchGame game, MatchProc proc, string hosted)
+        {
+            if (proc.HostedLauncher) return false;
+            string lowerName = proc.Lower ?? "";
+            string path = proc.Path ?? "";
+            if (hosted == "minecraft")
+            {
+                if (lowerName == "gamelaunchhelper.exe") return false;
+                if (path.Length > 0 && proc.LauncherInstall && lowerName != "java.exe" && lowerName != "javaw.exe" && lowerName != "minecraft.windows.exe" && lowerName != "lunar client.exe" && lowerName != "badlion client.exe" && lowerName != "feather client.exe")
+                {
+                    return false;
+                }
+                if (lowerName == "minecraft.windows.exe" || lowerName == "lunar client.exe" || lowerName == "badlion client.exe" || lowerName == "feather client.exe") return true;
+                if (lowerName == "java.exe" || lowerName == "javaw.exe") return proc.JavaEvidence;
+                if (path.Length > 0)
+                {
+                    string norm = proc.PathNorm ?? "";
+                    bool minecraftXbox = System.Text.RegularExpressions.Regex.IsMatch(norm, @"\\xboxgames\\minecraft( for windows| preview for windows| launcher)?(\\|$)");
+                    bool minecraftStore = System.Text.RegularExpressions.Regex.IsMatch(norm, @"\\windowsapps\\microsoft\.minecraft(uwp|windowsbeta)");
+                    if (minecraftXbox && lowerName == "minecraft.windows.exe") return true;
+                    if ((minecraftStore || minecraftXbox) && lowerName.StartsWith("minecraft") && lowerName.EndsWith(".exe")) return true;
+                }
+                if (!string.IsNullOrEmpty(game.InstallDir) && path.Length > 0 && !string.IsNullOrEmpty(game.UnderPrefix) && proc.FullOk && !string.IsNullOrEmpty(proc.FullPath) && proc.FullPath.StartsWith(game.UnderPrefix, StringComparison.OrdinalIgnoreCase) && lowerName == "minecraft.windows.exe")
+                {
+                    return true;
+                }
+                return false;
+            }
+            if (hosted == "roblox")
+            {
+                if (lowerName == "robloxplayerbeta.exe") return true;
+                if (lowerName == "windows10universal.exe")
+                {
+                    if (path.Length == 0) return true;
+                    string norm = proc.PathNorm ?? "";
+                    return norm.IndexOf("\\roblox", StringComparison.Ordinal) >= 0 || norm.IndexOf("robloxcorporation.roblox", StringComparison.Ordinal) >= 0;
+                }
+            }
+            return false;
+        }
+
+        static bool FiveMName(string name)
+        {
+            // FiveM_GTAProcess.exe or FiveM_b1234_GTAProcess.exe
+            if (string.IsNullOrEmpty(name)) return false;
+            string lower = name.ToLowerInvariant();
+            if (!lower.StartsWith("fivem")) return false;
+            if (lower.StartsWith("fivem_b"))
+            {
+                int i = 7;
+                if (i >= lower.Length || !char.IsDigit(lower[i])) return false;
+                while (i < lower.Length && char.IsDigit(lower[i])) i++;
+                return i < lower.Length && lower[i] == '_';
+            }
+            return lower.Length > 6 && lower[5] == '_';
+        }
+    }
 }
 '@
     Add-Type -TypeDefinition $code -Language CSharp

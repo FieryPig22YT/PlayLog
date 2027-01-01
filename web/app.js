@@ -2363,10 +2363,14 @@ function applyTheme(name) {
 }
 applyTheme(localStorage.getItem("playlog-theme") || "ink");
 
+let lastSnapCacheFp = "";
 function cacheSnapshot(snap) {
   if (!snap || !snap.games) return;
+  const fp = structureFingerprint(snap) + "|" + (snap.activeGameId || "") + "|" + arr(snap.closedProcessGameIds).join(",");
+  if (fp && fp === lastSnapCacheFp) return;
   try {
     localStorage.setItem(SNAP_CACHE_KEY, JSON.stringify({ at: Date.now(), snap }));
+    lastSnapCacheFp = fp;
   } catch (_) {
     try { localStorage.removeItem(SNAP_CACHE_KEY); } catch (__) {}
   }
@@ -4887,7 +4891,7 @@ function tickLiveClocks() {
     if (game) game.playtimeSeconds = Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0) + gained);
     any = true;
   });
-  if (any) patchLive();
+  if (any && !document.hidden) patchLive();
 }
 
 function patchOnlineLive() {
@@ -6537,7 +6541,7 @@ checkConnection();
 setTimeout(finishBoot, BOOT_MAX_MS);
 setInterval(refresh, 4000);
 setInterval(tickLiveClocks, 1000);
-setInterval(function () { checkUpdate(false, { quiet: true }); }, 15000);
+setInterval(function () { if (!document.hidden) checkUpdate(false, { quiet: true }); }, 15000);
 setInterval(() => {
   if (!document.hidden && !isOffline() && Date.now() - net.okAt > NET_RECHECK_MS) checkConnection();
 }, 5000);

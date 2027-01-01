@@ -1969,9 +1969,50 @@ function Resolve-Shortcut {
     return $Path
 }
 
+function Get-PlaylogProcessTable {
+    # Tracking used to ask WMI for every process command line every few seconds.
+    # That opens protected game processes such as Rust and Easy Anti-Cheat.
+    # The native snapshot lists names first, then caches path/start, and reads a
+    # command line only for java/javaw.
+    $script:PlaylogProcessScanError = $null
+    try {
+        if (-not $script:NativeReady) { Initialize-Native }
+        return @([Playlog.ProcessScan]::Snapshot())
+    } catch {
+        $script:PlaylogProcessScanError = $_
+    }
+    try {
+        $rows = New-Object System.Collections.Generic.List[object]
+        $basic = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate -ErrorAction Stop)
+        foreach ($proc in $basic) {
+            $cmd = ''
+            $name = ''
+            try { $name = [string]$proc.Name } catch { $name = '' }
+            if ($name -and ($name -ieq 'java.exe' -or $name -ieq 'javaw.exe')) {
+                try {
+                    $java = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + [int]$proc.ProcessId) -Property CommandLine -ErrorAction SilentlyContinue
+                    if ($java -and $java.CommandLine) { $cmd = [string]$java.CommandLine }
+                } catch { $cmd = '' }
+            }
+            $rows.Add([pscustomobject]@{
+                ProcessId = $proc.ProcessId
+                Name = $proc.Name
+                ExecutablePath = $proc.ExecutablePath
+                CreationDate = $proc.CreationDate
+                CommandLine = $cmd
+            })
+        }
+        $script:PlaylogProcessScanError = $null
+        return $rows.ToArray()
+    } catch {
+        $script:PlaylogProcessScanError = $_
+        return @()
+    }
+}
+
 function Get-RunningProcesses {
     try {
-        @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CommandLine | Select-Object ProcessId, Name, ExecutablePath, CommandLine)
+        @(Get-PlaylogProcessTable)
     } catch {
         @()
     }

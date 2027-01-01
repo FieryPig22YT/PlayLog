@@ -210,9 +210,15 @@ function Invalidate-StoreCache {
     $script:SnapshotBytes = $null
     $script:SnapshotKey = $null
     $script:GameIndex = $null
+    $script:SessionIndex = $null
+}
+
+function Invalidate-SessionIndex {
+    $script:SessionIndex = $null
 }
 
 function Write-StoreDisk {
+    param([switch]$SkipGoodCopy)
     $dir = Split-Path -Parent $script:StorePath
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -230,9 +236,11 @@ function Write-StoreDisk {
     } else {
         [System.IO.File]::Move($tmp, $script:StorePath)
     }
-    try {
-        Copy-Item -LiteralPath $script:StorePath -Destination ($script:StorePath + '.good') -Force
-    } catch {}
+    if (-not $SkipGoodCopy) {
+        try {
+            Copy-Item -LiteralPath $script:StorePath -Destination ($script:StorePath + '.good') -Force
+        } catch {}
+    }
     $script:StoreDirty = $false
     $script:StoreSaveDue = $null
 }
@@ -261,7 +269,7 @@ function Flush-StoreIfDue {
     if (-not $Force) {
         if ($script:StoreSaveDue -and (Get-Date) -lt $script:StoreSaveDue) { return }
     }
-    Write-StoreDisk
+    Write-StoreDisk -SkipGoodCopy:(-not $Force)
 }
 
 function Ensure-GameIndex {
@@ -281,10 +289,27 @@ function Find-Game {
     return $null
 }
 
+function Ensure-SessionIndex {
+    if ($script:SessionIndex) { return }
+    $map = @{}
+    foreach ($session in @($script:Store.sessions)) {
+        if (-not $session) { continue }
+        $id = [string]$session.gameId
+        if (-not $id) { continue }
+        if (-not $map.ContainsKey($id)) {
+            $map[$id] = New-Object System.Collections.Generic.List[object]
+        }
+        [void]$map[$id].Add($session)
+    }
+    $script:SessionIndex = $map
+}
+
 function Get-GameSessions {
     param([string]$GameId)
-    foreach ($session in @($script:Store.sessions)) {
-        if ([string]$session.gameId -eq $GameId) { $session }
+    if (-not $GameId) { return }
+    Ensure-SessionIndex
+    if ($script:SessionIndex.ContainsKey($GameId)) {
+        foreach ($session in $script:SessionIndex[$GameId]) { $session }
     }
 }
 
@@ -616,10 +641,10 @@ function Format-Game {
     $exeOk = $false
     $installOk = $false
     if ($exe) {
-        try { $exeOk = [System.IO.File]::Exists($exe) } catch { $exeOk = $false }
+        try { $exeOk = [bool](Test-CachedPathExists $exe) } catch { $exeOk = $false }
     }
     if ($install) {
-        try { $installOk = [System.IO.Directory]::Exists($install) } catch { $installOk = $false }
+        try { $installOk = [bool](Test-CachedPathExists $install) } catch { $installOk = $false }
     }
     $row = [ordered]@{
         id = [string]$Game.id
@@ -1334,6 +1359,7 @@ function Remap-GameId {
     foreach ($session in @($script:Store.sessions)) {
         if ([string]$session.gameId -eq $FromId) {
             Set-NoteProperty $session 'gameId' $ToId
+            Invalidate-SessionIndex
         }
     }
     if ([string]$script:ActiveGameId -eq $FromId) { $script:ActiveGameId = $ToId }
@@ -1491,9 +1517,11 @@ function Merge-DuplicateGamePair {
         $sid = [string]$session.id
         if ($sid -and $knownSessionIds.ContainsKey($sid)) {
             [void]$script:Store.sessions.Remove($session)
+            Invalidate-SessionIndex
             continue
         }
         Set-NoteProperty $session 'gameId' $keepId
+        Invalidate-SessionIndex
         if ($sid) { $knownSessionIds[$sid] = $true }
     }
 
@@ -1682,6 +1710,7 @@ function Clear-Library {
     }
     if ($script:Store.sessions -is [System.Collections.ArrayList]) {
         $script:Store.sessions.Clear()
+        Invalidate-SessionIndex
     } else {
         Set-NoteProperty $script:Store 'sessions' (New-Object System.Collections.ArrayList)
     }
@@ -1713,6 +1742,7 @@ function Add-PlaySession {
         source = $Source
     }
     [void]$script:Store.sessions.Add($session)
+    Invalidate-SessionIndex
     Update-GameTotals $GameId
     return $session
 }
@@ -1789,6 +1819,7 @@ function Remove-GameById {
     [void]$script:Store.games.Remove($game)
     $doomed = @($script:Store.sessions | Where-Object { [string]$_.gameId -eq $Id })
     foreach ($session in $doomed) { [void]$script:Store.sessions.Remove($session) }
+    if ($doomed.Count -gt 0) { Invalidate-SessionIndex }
     if ($script:ActiveGameId -eq $Id) { $script:ActiveGameId = $null }
     return $true
 }
@@ -1802,6 +1833,7 @@ function Remove-SessionById {
     if (-not $target) { return $false }
     $gameId = [string]$target.gameId
     [void]$script:Store.sessions.Remove($target)
+    Invalidate-SessionIndex
     Update-GameTotals $gameId
     return $true
 }
