@@ -1,8 +1,70 @@
+$script:UiHidden = $true
+$script:UiHiddenPosted = $false
+$script:LastUiRequestAt = $null
+$script:UiVisiblePostedAt = $null
+
 function Test-PlaylogClientsWaiting {
     try {
         if ($script:HttpListener -and $script:HttpListener.Pending()) { return $true }
     } catch {}
     return $false
+}
+
+function Note-PlaylogUiRequest {
+    param([string]$Path)
+    if (-not $Path) { return }
+    if ($Path -eq '/api/tray' -or $Path -eq '/api/ready' -or $Path -eq '/api/ui') { return }
+    $script:LastUiRequestAt = Get-Date
+    if (-not $script:UiHiddenPosted) { $script:UiHidden = $false }
+}
+
+function Set-PlaylogUiHidden {
+    param([bool]$Hidden)
+    $script:UiHiddenPosted = [bool]$Hidden
+    $script:UiHidden = [bool]$Hidden
+    if (-not $Hidden) {
+        $script:UiVisiblePostedAt = Get-Date
+        $script:LastUiRequestAt = Get-Date
+    }
+}
+
+function Test-PlaylogUiHidden {
+    if ($script:UiHiddenPosted) { return $true }
+    if ($script:UiVisiblePostedAt) {
+        try {
+            if (((Get-Date) - [datetime]$script:UiVisiblePostedAt).TotalSeconds -lt 30) { return $false }
+        } catch {}
+    }
+    if (-not $script:LastUiRequestAt) { return $true }
+    try {
+        # Snapshot polls are slower now. Treat a quiet page as hidden only after 20s.
+        return (((Get-Date) - [datetime]$script:LastUiRequestAt).TotalSeconds -ge 25)
+    } catch {
+        return $true
+    }
+}
+
+function Get-PlaylogAcceptWaitMs {
+    try { if (Test-PlaylogUiHidden) { return 300 } } catch {}
+    if ($script:ActiveGameId) { return 180 }
+    return 120
+}
+
+function Wait-PlaylogAccept {
+    param([int]$Milliseconds = 120)
+    if ($Milliseconds -lt 40) { $Milliseconds = 40 }
+    $listener = $script:HttpListener
+    if ($listener) {
+        try {
+            $socket = $listener.Server
+            if ($socket) {
+                # Wake as soon as a page request arrives. Idle waits no longer spin every 25 ms.
+                [void]$socket.Poll(($Milliseconds * 1000), [System.Net.Sockets.SelectMode]::SelectRead)
+                return
+            }
+        } catch {}
+    }
+    Start-Sleep -Milliseconds $Milliseconds
 }
 
 function Drain-PlaylogClients {
@@ -81,7 +143,7 @@ function Start-PlaylogServer {
             # Detect a running game before launcher walks, cover HTTP, or warmup disk scans.
             Update-TrackingIfDue
             try { Step-PlaylogBackgroundWork } catch {}
-            if (-not $listener.Pending()) { Start-Sleep -Milliseconds 25 }
+            if (-not $listener.Pending()) { Wait-PlaylogAccept -Milliseconds (Get-PlaylogAcceptWaitMs) }
         }
     }
     try { Flush-StoreIfDue -Force } catch {}
@@ -97,6 +159,7 @@ function Handle-Client {
     $stream.WriteTimeout = 20000
     $request = Read-HttpRequest $stream
     if (-not $request) { return }
+    try { Note-PlaylogUiRequest ([string]$request.Path) } catch {}
     try {
         Invoke-Route $stream $request
     } catch {
@@ -570,6 +633,16 @@ function Invoke-Route {
     # Tiny ready probe for the WinForms host — must stay cheaper than snapshot / index.html.
     if ($method -eq 'GET' -and $path -eq '/api/ready') {
         Send-Json $Stream 200 @{ ok = $true; ready = $true }
+        return
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/ui') {
+        $hidden = $true
+        try {
+            if ($Request.Body -and $null -ne $Request.Body.hidden) { $hidden = [bool]$Request.Body.hidden }
+        } catch { $hidden = $true }
+        Set-PlaylogUiHidden $hidden
+        Send-Json $Stream 200 @{ ok = $true; hidden = [bool](Test-PlaylogUiHidden) }
         return
     }
 

@@ -126,6 +126,10 @@ function Step-PlaylogBackgroundWork {
     # can hitch a running game.
     if (-not $script:TrackingPrimed) { return }
     if ($script:ActiveGameId) { return }
+    # Tray / hidden window: keep tracking, and leave launcher walks, covers, and Epic alone.
+    if (Get-Command Test-PlaylogUiHidden -ErrorAction SilentlyContinue) {
+        try { if (Test-PlaylogUiHidden) { return } } catch {}
+    }
     if ($script:NeedsWarmup) {
         try { Step-PlaylogWarmup } catch {
             $script:WarmupDone = $true

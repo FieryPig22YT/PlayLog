@@ -1982,31 +1982,71 @@ function Get-PlaylogProcessTable {
         $script:PlaylogProcessScanError = $_
     }
     try {
+        if (-not $script:PlaylogWmiProcCache) { $script:PlaylogWmiProcCache = @{} }
+        if (-not $script:PlaylogWmiJavaSeen) { $script:PlaylogWmiJavaSeen = @{} }
         $rows = New-Object System.Collections.Generic.List[object]
+        $seen = @{}
         $basic = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate -ErrorAction Stop)
         foreach ($proc in $basic) {
             $cmd = ''
             $name = ''
+            $processId = 0
             try { $name = [string]$proc.Name } catch { $name = '' }
-            if ($name -and ($name -ieq 'java.exe' -or $name -ieq 'javaw.exe')) {
-                try {
-                    $java = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + [int]$proc.ProcessId) -Property CommandLine -ErrorAction SilentlyContinue
-                    if ($java -and $java.CommandLine) { $cmd = [string]$java.CommandLine }
-                } catch { $cmd = '' }
+            try { $processId = [int]$proc.ProcessId } catch { $processId = 0 }
+            if ($processId -gt 0) { $seen[$processId] = $true }
+            $java = $name -and ($name -ieq 'java.exe' -or $name -ieq 'javaw.exe')
+            if ($java -and $processId -gt 0) {
+                $cached = $null
+                if ($script:PlaylogWmiProcCache.ContainsKey($processId)) { $cached = $script:PlaylogWmiProcCache[$processId] }
+                $first = $null
+                if ($script:PlaylogWmiJavaSeen.ContainsKey($processId)) { $first = $script:PlaylogWmiJavaSeen[$processId] }
+                if (-not $first) {
+                    $first = Get-Date
+                    $script:PlaylogWmiJavaSeen[$processId] = $first
+                }
+                $age = 99
+                try { $age = ((Get-Date) - [datetime]$first).TotalSeconds } catch { $age = 99 }
+                if ($cached -and [string]$cached.Name -eq $name -and ([string]$cached.CommandLine -or $age -ge 20)) {
+                    $cmd = [string]$cached.CommandLine
+                } else {
+                    try {
+                        $javaProc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $processId) -Property CommandLine -ErrorAction SilentlyContinue
+                        if ($javaProc -and $javaProc.CommandLine) { $cmd = [string]$javaProc.CommandLine }
+                    } catch { $cmd = '' }
+                }
             }
-            $rows.Add([pscustomobject]@{
+            $row = [pscustomobject]@{
                 ProcessId = $proc.ProcessId
                 Name = $proc.Name
                 ExecutablePath = $proc.ExecutablePath
                 CreationDate = $proc.CreationDate
                 CommandLine = $cmd
-            })
+            }
+            if ($processId -gt 0) { $script:PlaylogWmiProcCache[$processId] = $row }
+            $rows.Add($row)
+        }
+        foreach ($cachedId in @($script:PlaylogWmiProcCache.Keys)) {
+            if (-not $seen.ContainsKey($cachedId)) { $script:PlaylogWmiProcCache.Remove($cachedId) }
+        }
+        foreach ($cachedId in @($script:PlaylogWmiJavaSeen.Keys)) {
+            if (-not $seen.ContainsKey($cachedId)) { $script:PlaylogWmiJavaSeen.Remove($cachedId) }
         }
         $script:PlaylogProcessScanError = $null
         return $rows.ToArray()
     } catch {
         $script:PlaylogProcessScanError = $_
         return @()
+    }
+}
+
+function Test-PlaylogTrackPidsAlive {
+    param([int[]]$Pids)
+    if (-not $Pids -or @($Pids).Count -eq 0) { return $false }
+    try {
+        if (-not $script:NativeReady) { Initialize-Native }
+        return [bool][Playlog.ProcessScan]::AllAlive([int[]]@($Pids))
+    } catch {
+        return $false
     }
 }
 

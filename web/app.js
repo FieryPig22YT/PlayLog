@@ -106,8 +106,8 @@ const ONLINE_STATE_KEY = "playlog-online-cache";
 const ONLINE_CACHE_MS = 150000;
 const ONLINE_TAB_CACHE_MS = 100000;
 const ONLINE_STALE_MS = 35000;
-const LIVE_SYNC_MS = 45000;
-const ONLINE_FRIENDS_LIVE_MS = 20000;
+const LIVE_SYNC_MS = 60000;
+const ONLINE_FRIENDS_LIVE_MS = 45000;
 const IDLE_LIVE_KEY = "playlog:idle";
 const ONLINE_OF_FRIENDS_CACHE_MS = 5 * 60 * 1000;
 /** Cheap boards only — never soft-prefetch snapshot-heavy today/week/achievements. */
@@ -1913,6 +1913,8 @@ function ensureLibraryAutosyncLoop() {
   if (libraryAutosyncPeriodTimer) return;
   libraryAutosyncPeriodTimer = setInterval(() => {
     if (!libraryAutosyncEnabled()) return;
+    if (document.hidden) return;
+    if (ui.snap && ui.snap.activeGameId) return;
     scheduleLibraryAutosync("period");
   }, LIBRARY_AUTOSYNC_PERIOD_MS);
 }
@@ -2444,7 +2446,7 @@ function apply(snap, force) {
     patchLive();
     syncDrawer(false);
     syncLiveActivity(false);
-    if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("hours");
+    if (cloudChanged && !ui.online.libraryAutosyncPaused && !(ui.snap && ui.snap.activeGameId)) scheduleLibraryAutosync("hours");
     cacheSnapshot(snap);
     return;
   }
@@ -2453,8 +2455,23 @@ function apply(snap, force) {
   warmLibraryCovers();
   render(!!force);
   syncLiveActivity(false);
-  if (cloudChanged && !ui.online.libraryAutosyncPaused) scheduleLibraryAutosync("change");
+  if (cloudChanged && !ui.online.libraryAutosyncPaused && !(ui.snap && ui.snap.activeGameId)) scheduleLibraryAutosync("change");
   cacheSnapshot(snap);
+}
+
+function snapshotPollMs() {
+  if (document.hidden) return 20000;
+  if (typeof document.hasFocus === "function" && !document.hasFocus()) return 12000;
+  if (ui.snap && ui.snap.activeGameId) return 10000;
+  return 8000;
+}
+
+let snapshotPollTimer = 0;
+function scheduleSnapshotPoll() {
+  clearTimeout(snapshotPollTimer);
+  snapshotPollTimer = setTimeout(() => {
+    Promise.resolve(refresh()).finally(scheduleSnapshotPoll);
+  }, snapshotPollMs());
 }
 
 async function refresh() {
@@ -4891,7 +4908,7 @@ function tickLiveClocks() {
     if (game) game.playtimeSeconds = Math.max(0, Math.floor(Number(game.playtimeSeconds) || 0) + gained);
     any = true;
   });
-  if (any && !document.hidden) patchLive();
+  if (any && !document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus())) patchLive();
 }
 
 function patchOnlineLive() {
@@ -6502,7 +6519,11 @@ function refreshOnlineOnFocus() {
     refreshOnline(false, { tab: "account", revalidate: !onlineAccountWarm(), soft: true, background: true });
   }
 }
-window.addEventListener("focus", refreshOnlineOnFocus);
+window.addEventListener("focus", () => {
+  patchLive();
+  refresh();
+  refreshOnlineOnFocus();
+});
 document.addEventListener("visibilitychange", () => {
   document.body.classList.toggle("page-hidden", !!document.hidden);
   if (!document.hidden) {
@@ -6539,12 +6560,12 @@ if (ui.online.token && ui.online.user && ui.view === "online") {
 refresh();
 checkConnection();
 setTimeout(finishBoot, BOOT_MAX_MS);
-setInterval(refresh, 4000);
+scheduleSnapshotPoll();
 setInterval(tickLiveClocks, 1000);
-setInterval(function () { if (!document.hidden) checkUpdate(false, { quiet: true }); }, 15000);
+setInterval(function () { if (!document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus())) checkUpdate(false, { quiet: true }); }, 60000);
 setInterval(() => {
-  if (!document.hidden && !isOffline() && Date.now() - net.okAt > NET_RECHECK_MS) checkConnection();
-}, 5000);
+  if (!document.hidden && (typeof document.hasFocus !== "function" || document.hasFocus()) && !isOffline() && Date.now() - net.okAt > NET_RECHECK_MS) checkConnection();
+}, 15000);
 const seenFriendRequestIds = Object.create(null);
 let friendRequestPromptOpen = false;
 
@@ -6612,6 +6633,7 @@ async function noteIncomingFriendRequests() {
 
 async function pollOnlineSocial() {
   if (!ui.online.token || document.hidden || ui.exiting || isOffline()) return;
+  if (typeof document.hasFocus === "function" && !document.hasFocus()) return;
   if (onlineFetchInFlight || ui.onlineBusy) return;
   try {
     const data = await onlineApi("/api/online/bundle?parts=friends,live&fast=1", { quiet: true });

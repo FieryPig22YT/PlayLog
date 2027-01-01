@@ -222,7 +222,7 @@ namespace Playlog
             ApplyTrayTheme(menu);
             tray.DoubleClick += delegate { ShowPlaylog(); };
             trayTimer = new System.Windows.Forms.Timer();
-            trayTimer.Interval = 5000;
+            trayTimer.Interval = 15000;
             trayTimer.Tick += delegate { PollTraySession(); };
             trayTimer.Start();
             menu.Opening += delegate { PollTraySession(); };
@@ -299,15 +299,41 @@ namespace Playlog
                 {
                     try { view.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
                     try { await view.CoreWebView2.TrySuspendAsync(); } catch { }
+                    ReportUiHidden(true);
                 }
                 else
                 {
+                    ReportUiHidden(false);
                     try { view.CoreWebView2.Resume(); } catch { }
                     try { view.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
                     try { view.CoreWebView2.ExecuteScriptAsync("window.refreshPlaylog && window.refreshPlaylog()"); } catch { }
                 }
             }
             catch { }
+        }
+
+        void ReportUiHidden(bool hidden)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48123/api/ui");
+                    request.Method = "POST";
+                    request.Proxy = null;
+                    request.Timeout = 1500;
+                    request.ReadWriteTimeout = 1500;
+                    request.ContentType = "application/json; charset=utf-8";
+                    byte[] body = System.Text.Encoding.UTF8.GetBytes(hidden ? "{\"hidden\":true}" : "{\"hidden\":false}");
+                    request.ContentLength = body.Length;
+                    using (Stream stream = request.GetRequestStream())
+                    {
+                        stream.Write(body, 0, body.Length);
+                    }
+                    using (System.Net.WebResponse response = request.GetResponse()) { }
+                }
+                catch { }
+            });
         }
 
         void PollTraySession()

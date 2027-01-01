@@ -89,7 +89,7 @@
       <input id="restore-file" type="file" accept="application/json,.json" hidden />
       <div id="lang-side" class="lang-side"></div>
       <div class="version-row">
-        <span id="app-version" class="app-version">1.4.69</span>
+        <span id="app-version" class="app-version">1.4.70</span>
         <button type="button" id="update-check-btn" class="update-check" data-act="check-update" title="Check for updates" aria-label="Check for updates" data-i18n-aria="Check for updates">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v7.1M5.1 6.2 8 9.1l2.9-2.9"/><path d="M3.2 11.2v1.1c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9v-1.1"/></svg>
           <span id="update-badge" class="update-badge" hidden aria-hidden="true">!</span>
@@ -119,7 +119,7 @@
         <div class="title-row">
           <h1 id="kicker">Library</h1>
           <p class="subtitle" id="title">Your games</p>
-          <span id="heading-version" class="heading-version">1.4.69</span>
+          <span id="heading-version" class="heading-version">1.4.70</span>
         </div>
       </div>
       <label class="search" id="search-wrap">
@@ -162,9 +162,9 @@
 <div id="changes" class="changes-pop" hidden>
   <p class="kicker" data-i18n="Latest changes">Latest changes</p>
   <ul id="changes-notes">
-    <li>Tracking looks at running processes without asking every one for its command line, so a game such as Rust is less likely to hitch</li>
-    <li>Warmup, cover lookups, and Epic sync wait until tracking has looked once, and they pause while a game is open</li>
-    <li>The library does less disk work while you play, and a hidden window skips extra page updates</li>
+    <li>While a game is open, Playlog checks that the game is still running and scans other processes less often, including Minecraft</li>
+    <li>Closing the window to the tray pauses extra work such as cover lookups, and the open window refreshes less often</li>
+    <li>Playtime still counts while a game is running, and the library is saved less often during play</li>
   </ul>
   <button type="button" class="ghost" data-act="close-changes" data-i18n="Close">Close</button>
 </div>

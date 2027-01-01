@@ -191,7 +191,7 @@ function Start-PlaylogTray {
 
     $trayState = @{ Request = $null; Pending = $null; Started = [datetime]::MinValue }
     $trayTimer = New-Object System.Windows.Forms.Timer
-    $trayTimer.Interval = 1000
+    $trayTimer.Interval = 3000
     $trayTimer.Add_Tick({
         try {
             if ($trayState.Request) {
@@ -225,7 +225,7 @@ function Start-PlaylogTray {
                 $sessionSeparator.Visible = [bool]$session
                 return
             }
-            if (((Get-Date) - $trayState.Started).TotalSeconds -lt 5) { return }
+            if (((Get-Date) - $trayState.Started).TotalSeconds -lt 15) { return }
             $request = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:48123/api/tray')
             $request.Proxy = $null
             $request.Timeout = 3000

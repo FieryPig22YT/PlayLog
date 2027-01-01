@@ -257,7 +257,12 @@ function Save-StoreSoft {
     # Live second ticks only: keep the cached snapshot/ETag so polls can 304.
     # The UI advances open clocks locally; disk write is debounced.
     $script:StoreDirty = $true
-    $due = (Get-Date).AddSeconds(12)
+    $seconds = 12
+    if ($script:ActiveGameId) { $seconds = 45 }
+    elseif (Get-Command Test-PlaylogUiHidden -ErrorAction SilentlyContinue) {
+        try { if (Test-PlaylogUiHidden) { $seconds = 30 } } catch {}
+    }
+    $due = (Get-Date).AddSeconds($seconds)
     if (-not $script:StoreSaveDue -or $due -lt $script:StoreSaveDue) {
         $script:StoreSaveDue = $due
     }
@@ -269,7 +274,13 @@ function Flush-StoreIfDue {
     if (-not $Force) {
         if ($script:StoreSaveDue -and (Get-Date) -lt $script:StoreSaveDue) { return }
     }
-    Write-StoreDisk -SkipGoodCopy:(-not $Force)
+    if ($Force) {
+        Write-StoreDisk
+        return
+    }
+    # Live flushes rewrite library.json. Skip the extra stats walk until a structural save.
+    $script:SkipPlayStatsOnSave = $true
+    try { Write-StoreDisk -SkipGoodCopy } finally { $script:SkipPlayStatsOnSave = $false }
 }
 
 function Ensure-GameIndex {

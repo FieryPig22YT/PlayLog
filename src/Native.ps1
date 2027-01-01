@@ -258,6 +258,7 @@ namespace Playlog
 
         static readonly Dictionary<int, TrackProc> Cache = new Dictionary<int, TrackProc>();
         static readonly HashSet<int> LastSeen = new HashSet<int>();
+        static readonly Dictionary<int, DateTime> FirstSeenAt = new Dictionary<int, DateTime>();
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct ProcessEntry32
@@ -337,9 +338,25 @@ namespace Playlog
                     string name = entry.szExeFile ?? "";
                     if (pid <= 0) continue;
                     seen.Add(pid);
+                    DateTime first;
+                    if (!FirstSeenAt.TryGetValue(pid, out first))
+                    {
+                        first = DateTime.UtcNow;
+                        FirstSeenAt[pid] = first;
+                    }
                     TrackProc cached;
                     if (LastSeen.Contains(pid) && Cache.TryGetValue(pid, out cached) && cached != null && string.Equals(cached.Name, name, StringComparison.OrdinalIgnoreCase))
                     {
+                        // Java command lines can fill in after launch. Retry only while the
+                        // first read was empty, and only for a short window. Later ticks
+                        // reuse the cache and do not open javaw again.
+                        if (NeedsCommandLine(name) && string.IsNullOrEmpty(cached.CommandLine) && (DateTime.UtcNow - first).TotalSeconds < 20)
+                        {
+                            TrackProc refreshed = ReadProcess(pid, name);
+                            Cache[pid] = refreshed;
+                            found.Add(refreshed);
+                            continue;
+                        }
                         found.Add(cached);
                         continue;
                     }
@@ -357,10 +374,43 @@ namespace Playlog
             {
                 if (!seen.Contains(pid)) stale.Add(pid);
             }
-            for (int i = 0; i < stale.Count; i++) Cache.Remove(stale[i]);
+            for (int i = 0; i < stale.Count; i++)
+            {
+                Cache.Remove(stale[i]);
+                FirstSeenAt.Remove(stale[i]);
+            }
             LastSeen.Clear();
             foreach (int pid in seen) LastSeen.Add(pid);
             return found.ToArray();
+        }
+
+        public static bool AllAlive(int[] pids)
+        {
+            if (pids == null || pids.Length == 0) return false;
+            HashSet<int> want = new HashSet<int>();
+            for (int i = 0; i < pids.Length; i++)
+            {
+                if (pids[i] > 0) want.Add(pids[i]);
+            }
+            if (want.Count == 0) return false;
+            IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+            if (snap == IntPtr.Zero || snap.ToInt64() == -1) return false;
+            try
+            {
+                ProcessEntry32 entry = new ProcessEntry32();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(ProcessEntry32));
+                if (!Process32First(snap, ref entry)) return false;
+                do
+                {
+                    want.Remove((int)entry.th32ProcessID);
+                    if (want.Count == 0) return true;
+                } while (Process32Next(snap, ref entry));
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+            return want.Count == 0;
         }
 
         static TrackProc ReadProcess(int pid, string name)

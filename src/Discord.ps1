@@ -6,7 +6,7 @@ $script:DiscordRetry = [datetime]::MinValue
 $script:DiscordUserId = ''
 $script:DiscordUsername = ''
 $script:DiscordSentAt = [datetime]::MinValue
-$script:DiscordRefreshSeconds = 15
+$script:DiscordRefreshSeconds = 60
 
 function Get-DiscordConfig {
     $clientId = '1575226910777147563'
@@ -318,9 +318,11 @@ function Sync-DiscordPresence {
     }
 
     $alive = Test-DiscordPipeAlive
+    $refresh = [int]$script:DiscordRefreshSeconds
+    if (-not $gameId) { $refresh = 180 }
     $stale = $true
     if ($script:DiscordSentAt -and $script:DiscordSentAt -ne [datetime]::MinValue) {
-        $stale = (((Get-Date) - [datetime]$script:DiscordSentAt).TotalSeconds -ge [int]$script:DiscordRefreshSeconds)
+        $stale = (((Get-Date) - [datetime]$script:DiscordSentAt).TotalSeconds -ge $refresh)
     }
     if ($shownKey -eq $script:DiscordShownId -and $alive -and -not $stale) { return }
 
