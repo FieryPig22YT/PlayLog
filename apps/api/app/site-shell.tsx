@@ -1,15 +1,7 @@
 import type { ReactNode } from "react";
+import { siteNav, type SitePage } from "@/lib/site-nav";
 
-const links = [
-  { href: "/", label: "Download", id: "download" },
-  { href: "/privacy", label: "Privacy", id: "privacy" },
-  { href: "/terms", label: "Terms", id: "terms" },
-  { href: "/licenses", label: "Licenses", id: "licenses" },
-  { href: "/data", label: "Data handling", id: "data" },
-  { href: "/account-deletion", label: "Account deletion", id: "deletion" },
-] as const;
-
-export type SitePage = (typeof links)[number]["id"];
+export type { SitePage };
 
 export function SiteShell({
   page,
@@ -42,13 +34,18 @@ export function SiteShell({
             </div>
           </a>
           <nav className="nav-links" aria-label="Site">
-            {links.map((link) => (
+            {siteNav.map((link) => (
               <a
                 key={link.id}
                 href={link.href}
                 className={link.id === page ? "active" : undefined}
               >
-                {link.label}
+                <svg
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  dangerouslySetInnerHTML={{ __html: link.icon }}
+                />
+                <span>{link.label}</span>
               </a>
             ))}
           </nav>

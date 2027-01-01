@@ -119,11 +119,29 @@ img { max-width: 100%; }
 .nav-links a {
   display: flex;
   align-items: center;
+  gap: 12px;
+  min-width: 0;
   text-decoration: none;
   border-radius: 10px;
   padding: 9px 12px;
   color: var(--muted);
   font-weight: 560;
+}
+.nav-links a span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-links svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .nav-links a:hover { background: var(--hover); color: var(--text); }
 .nav-links a.active { background: var(--tint); color: var(--lime); font-weight: 650; }
@@ -241,6 +259,7 @@ h2 {
   }
   .brand { padding-bottom: 14px; }
   .nav-links { flex-direction: row; flex-wrap: wrap; }
+  .nav-links a { gap: 8px; padding: 8px 11px; }
   .nav-foot { margin-top: 8px; }
   .top { padding: 20px 18px 8px; }
   .view { padding: 8px 18px 40px; }

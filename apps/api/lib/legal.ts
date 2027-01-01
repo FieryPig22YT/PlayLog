@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { siteNav, siteNavIconSvg } from "./site-nav";
 
 const pages = {
   privacy: "privacy.md",
@@ -90,24 +91,15 @@ function legalTitle(markdown: string) {
   return first ? first.slice(2).trim() : "Playlog notices";
 }
 
-const legalNav: { href: string; label: string; page?: LegalPage }[] = [
-  { href: "/", label: "Download" },
-  { href: "/privacy", label: "Privacy", page: "privacy" },
-  { href: "/terms", label: "Terms", page: "terms" },
-  { href: "/licenses", label: "Licenses", page: "licenses" },
-  { href: "/data", label: "Data handling", page: "data" },
-  { href: "/account-deletion", label: "Account deletion", page: "deletion" },
-];
-
 export function legalPageHtml(page: LegalPage) {
   const markdown = readLegalMarkdown(page);
   const title = legalTitle(markdown);
   const withoutTitle = markdown.replace(/^#[^\n]*\n?/, "");
   const body = legalMarkdownToHtml(withoutTitle);
-  const nav = legalNav
+  const nav = siteNav
     .map((item) => {
-      const active = item.page === page ? ` class="active"` : "";
-      return `<a href="${item.href}"${active}>${item.label}</a>`;
+      const active = item.id === page ? ` class="active"` : "";
+      return `<a href="${item.href}"${active}>${siteNavIconSvg(item.icon)}<span>${item.label}</span></a>`;
     })
     .join("\n");
   return `<!DOCTYPE html>
