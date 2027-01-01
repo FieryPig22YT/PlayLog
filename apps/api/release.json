@@ -1,8 +1,8 @@
 {
-  "version": "1.4.69",
+  "version": "1.4.70",
   "notes": [
-    "Tracking looks at running processes without asking every one for its command line, so a game such as Rust is less likely to hitch",
-    "Warmup, cover lookups, and Epic sync wait until tracking has looked once, and they pause while a game is open",
-    "The library does less disk work while you play, and a hidden window skips extra page updates"
+    "While a game is open, Playlog checks that the game is still running and scans other processes less often, including Minecraft",
+    "Closing the window to the tray pauses extra work such as cover lookups, and the open window refreshes less often",
+    "Playtime still counts while a game is running, and the library is saved less often during play"
   ]
 }
