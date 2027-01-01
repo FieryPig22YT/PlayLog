@@ -50,17 +50,30 @@ function asTags(value: unknown) {
   return out;
 }
 
+const MINECRAFT_CLOUD_COVER =
+  "https://store-images.s-microsoft.com/image/apps.42664.13510798885735219.3576178f-5830-46af-9837-7194db7781e8.b3e584ef-cdd4-4e1c-ad75-beebd48b7018?w=920&h=920&q=90";
+const ROBLOX_CLOUD_COVER =
+  "https://upload.wikimedia.org/wikipedia/commons/1/1e/Roblox_Logo_2025.png";
+
+function knownCloudCover(name: string) {
+  const key = gameNameKey(name);
+  if (/^minecraft(?:for|windows|pc|launcher|preview|beta|java|bedrock|and|edition|\d+)*$/.test(key)) {
+    return MINECRAFT_CLOUD_COVER;
+  }
+  if (key === "roblox" || /^roblox\b/i.test(name.trim())) return ROBLOX_CLOUD_COVER;
+  return "";
+}
+
 /** Prefer remote/Steam covers; drop local /covers/ paths and huge data: URLs. */
-export function sanitizeCover(cover: unknown, platform: string, appId: string) {
+export function sanitizeCover(cover: unknown, platform: string, appId: string, name = "") {
   const raw = asString(cover, MAX_COVER_URL).trim();
   if (platform === "steam" && appId) {
     return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`;
   }
-  if (!raw) return "";
-  if (raw.startsWith("data:")) return "";
-  if (raw.startsWith("/covers/")) return "";
-  if (/^https?:\/\//i.test(raw)) return raw.slice(0, MAX_COVER_URL);
-  return "";
+  if (raw && !raw.startsWith("data:") && !raw.startsWith("/covers/") && /^https?:\/\//i.test(raw)) {
+    return raw.slice(0, MAX_COVER_URL);
+  }
+  return knownCloudCover(name);
 }
 
 function gameNameKey(name: string) {
@@ -216,7 +229,7 @@ function sanitizeGame(raw: Record<string, unknown>) {
     installDir: "",
     exeNames: asTags(raw.exeNames).slice(0, 16),
     launchUrl: asString(raw.launchUrl, 512),
-    cover: sanitizeCover(raw.cover, platform, appId),
+    cover: sanitizeCover(raw.cover, platform, appId, name),
     hasCover: asBool(raw.hasCover),
     coverSkip: asBool(raw.coverSkip),
     status: asString(raw.status, 32) || "backlog",

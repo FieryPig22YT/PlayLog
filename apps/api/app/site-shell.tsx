@@ -29,7 +29,6 @@ export function SiteShell({
       <div className="ambient" aria-hidden="true">
         <span className="blob blob-a" />
         <span className="blob blob-b" />
-        <span className="blob blob-c" />
       </div>
       <div id="shell">
         <aside className="nav">

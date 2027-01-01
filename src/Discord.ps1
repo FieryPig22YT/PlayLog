@@ -353,6 +353,15 @@ function Sync-DiscordPresence {
         }
         $image = ''
         if ($game.appId) { $image = Get-SteamPresenceUrl ([string]$game.appId) }
+        if (-not $image) {
+            $alias = $null
+            try { $alias = Get-KnownCoverOverride ([string]$game.name) ([string]$game.appId) ([string]$game.platform) } catch { $alias = $null }
+            if ($alias -and $alias.image) { $image = [string]$alias.image }
+        }
+        if (-not $image) {
+            $cover = [string]$game.cover
+            if ($cover -match '^https://') { $image = $cover }
+        }
         if ($image) {
             $activity.assets = @{
                 large_image = $image

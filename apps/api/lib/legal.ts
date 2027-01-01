@@ -127,7 +127,6 @@ export function legalPageHtml(page: LegalPage) {
 <div class="ambient" aria-hidden="true">
   <span class="blob blob-a"></span>
   <span class="blob blob-b"></span>
-  <span class="blob blob-c"></span>
 </div>
 <div id="shell">
   <aside class="nav">

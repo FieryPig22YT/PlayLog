@@ -902,8 +902,9 @@ function Get-KnownCoverOverride {
         return [ordered]@{
             name = 'Roblox'
             appId = ''
-            image = 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png'
+            image = 'https://upload.wikimedia.org/wikipedia/commons/1/1e/Roblox_Logo_2025.png'
             source = 'alias'
+            bundled = 'cover-roblox.png'
         }
     }
     return $null

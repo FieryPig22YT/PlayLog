@@ -1,10 +1,7 @@
 {
-  "version": "1.4.67",
+  "version": "1.4.68",
   "notes": [
-    "Playlog has a new look: flat panels, icons in the sidebar, and every theme you already use",
-    "The library shows your week and your year in one panel, with filters on one line and a list view that reads like a table",
-    "The game page puts your rating, status, hours, and Launch button first, and keeps favorite, pin, and close in view while you scroll",
-    "Board, Activity, Online, and Settings have tidier layouts",
-    "In a narrow window the sidebar becomes a top bar with a menu"
+    "Minecraft and Roblox show their logos in the Friends list and in Discord presence",
+    "The download website uses the same flat look as the app"
   ]
 }
