@@ -1,7 +1,8 @@
 {
-  "version": "1.4.68",
+  "version": "1.4.69",
   "notes": [
-    "Minecraft and Roblox show their logos in the Friends list and in Discord presence",
-    "The download website uses the same flat look as the app"
+    "Tracking looks at running processes without asking every one for its command line, so a game such as Rust is less likely to hitch",
+    "Warmup, cover lookups, and Epic sync wait until tracking has looked once, and they pause while a game is open",
+    "The library does less disk work while you play, and a hidden window skips extra page updates"
   ]
 }
