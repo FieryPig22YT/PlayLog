@@ -234,6 +234,12 @@ function applyShellLanguage() {
   });
   const nav = document.querySelector(".nav-links");
   if (nav) nav.setAttribute("aria-label", t("Primary"));
+  const more = document.getElementById("nav-more");
+  if (more) {
+    const label = [t("Theme"), t("Discord presence"), t("App language")].join(", ");
+    more.setAttribute("aria-label", label);
+    more.title = label;
+  }
   const themes = document.getElementById("themes");
   if (themes) themes.setAttribute("aria-label", t("Theme"));
   const boot = document.getElementById("boot");
@@ -3134,6 +3140,13 @@ function heatmapHtml() {
     return `<i class="h${level}" title="${esc(cell.key)} · ${esc(formatHoursLong(cell.seconds))}"></i>`;
   }).join("")}</div>`;
 }
+function overviewHtml(note) {
+  return `<section class="overview">
+    <div class="overview-week"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>${esc(note)}</p></div>
+    ${weekHtml()}
+    <div class="heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div>
+  </section>`;
+}
 function backlogPool() {
   return games().filter((game) => game && !game.hidden && game.status === "backlog");
 }
@@ -3159,16 +3172,18 @@ function queueHtml() {
   if (!current) return "";
   const later = ui.queue.slice(1, 3).map(gameById).filter(Boolean);
   return `<section class="queue">
-    <div class="queue-copy">
-      <p class="meta">${esc(t("Up next from the backlog"))}</p>
-      <h2>${esc(current.name)}</h2>
-      <p>${esc(formatHours(displayPlaytimeSeconds(current)))}${later.length ? esc(t(" · then {names}", { names: later.map((game) => game.name).join(", ") })) : ""}</p>
-    </div>
-    ${coverHtml(current.name, current.cover, true)}
-    <div class="actions">
-      <button type="button" class="primary" data-act="open" data-id="${esc(current.id)}">${esc(t("Open"))}</button>
-      <button type="button" class="ghost" data-act="queue-next">${esc(t("Next"))}</button>
-      <button type="button" class="ghost" data-act="queue-shuffle">${esc(t("Shuffle"))}</button>
+    <div class="section-label">${esc(t("Up next from the backlog"))}</div>
+    <div class="queue-body">
+      ${coverHtml(current.name, current.cover, true)}
+      <div class="queue-copy">
+        <h2>${esc(current.name)}</h2>
+        <p>${esc(formatHours(displayPlaytimeSeconds(current)))}${later.length ? esc(t(" · then {names}", { names: later.map((game) => game.name).join(", ") })) : ""}</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" data-act="open" data-id="${esc(current.id)}">${esc(t("Open"))}</button>
+        <button type="button" class="ghost" data-act="queue-next">${esc(t("Next"))}</button>
+        <button type="button" class="ghost" data-act="queue-shuffle">${esc(t("Shuffle"))}</button>
+      </div>
     </div>
   </section>`;
 }
@@ -3191,20 +3206,17 @@ function libraryHtml() {
   const showContinue = !ui.query && ui.status === "all" && ui.platform === "all" && !ui.onlyFav && !ui.onlyOff;
   const recent = sortedGames(games().filter((game) => !game.hidden && game.lastPlayed), "recent").slice(0, 4);
   const hiddenCount = games().filter((game) => game.hidden).length;
+  const jump = showContinue && recent.length
+    ? `<section class="jump"><div class="section-label">${esc(t("Jump back in"))}</div><div class="continue">${recent.map(miniHtml).join("")}</div></section>` : "";
+  const queue = (ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : "";
   return `
-    <div class="stats-row">
-      <div class="panel">
-        <div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div>
-        <p>${esc(t("this week · {n}-day streak", { n: streak() }))}</p>
-      </div>
-      <div class="panel">${weekHtml()}</div>
-      <div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div>
-    </div>
+    ${overviewHtml(t("this week · {n}-day streak", { n: streak() }))}
     <div class="toolbar">
       <div class="filters">
         ${["all", "playing", "backlog", "completed", "dropped", "wishlist"].map((status) =>
           `<button type="button" data-act="status" data-status="${status}" class="${ui.status === status ? "on" : ""}">${status === "all" ? t("All") : t(statusLabel[status])}</button>`
         ).join("")}
+        <span class="filters-split" aria-hidden="true"></span>
         <button type="button" data-act="fav-filter" class="${ui.onlyFav ? "on" : ""}">${esc(t("Favorites"))}</button>
         ${games().some(notInstalled) ? `<button type="button" data-act="off-filter" class="${ui.onlyOff ? "on" : ""}">${esc(t("Not installed"))}</button>` : ""}
       </div>
@@ -3217,19 +3229,22 @@ function libraryHtml() {
           ${[["recent", t("Last played")], ["playtime", t("Most played")], ["name", t("Name")], ["rating", t("Rating")], ["added", t("Recently added")]].map(([value, label]) =>
             `<option value="${value}" ${ui.sort === value ? "selected" : ""}>${esc(label)}</option>`).join("")}
         </select></label>
-        <div class="seg">
-          <button type="button" data-act="layout" data-layout="grid" class="${ui.layout === "grid" ? "on" : ""}">${esc(t("Grid"))}</button>
-          <button type="button" data-act="layout" data-layout="list" class="${ui.layout === "list" ? "on" : ""}">${esc(t("List"))}</button>
+        <div class="seg seg-icons">
+          ${[["grid", t("Grid")], ["list", t("List")]].map(([layout, label]) =>
+            `<button type="button" data-act="layout" data-layout="${layout}" class="${ui.layout === layout ? "on" : ""}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${ui.layout === layout}">${icon(layout)}</button>`).join("")}
         </div>
-        ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> ${esc(t("Hidden ({n})", { n: hiddenCount }))}</label>` : ""}
-        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
-        <button type="button" class="ghost" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
       </div>
     </div>
     ${closedProcessSummaryHtml()}
-    ${showContinue && recent.length ? `<div class="section-label">${esc(t("Jump back in"))}</div><div class="continue">${recent.map(miniHtml).join("")}</div>` : ""}
-    ${(ui.status === "all" || ui.status === "backlog") && !ui.query ? queueHtml() : ""}
-    <div class="section-label">${esc(t("{n} shown · {hours} logged", { n: list.length, hours: formatHoursLong(totalSeconds()) }))}</div>
+    ${jump || queue ? `<div class="home-row${jump && queue ? " both" : ""}">${jump}${queue}</div>` : ""}
+    <div class="shelf-head">
+      <div class="section-label">${esc(t("{n} shown · {hours} logged", { n: list.length, hours: formatHoursLong(totalSeconds()) }))}</div>
+      <div class="shelf-tools">
+        ${hiddenCount ? `<label class="check"><input id="show-hidden" type="checkbox" ${ui.showHidden ? "checked" : ""} /> ${esc(t("Hidden ({n})", { n: hiddenCount }))}</label>` : ""}
+        <button type="button" class="texty" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
+        <button type="button" class="texty" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
+      </div>
+    </div>
     ${list.length === 0 ? `<div class="empty"><h2>${esc(t("No games match."))}</h2><p>${esc(t("Try another filter or clear the search."))}</p></div>` : libraryShelfHtml(list)}
   `;
 }
@@ -3242,8 +3257,8 @@ function libraryShelfHtml(list) {
 function libraryCoverMargin(host) {
   const layout = host.dataset.libraryWindow === "list" ? "list" : "grid";
   const sample = host.querySelector(layout === "list" ? ".row-card" : "article.card");
-  const itemH = sample ? Math.max(1, sample.getBoundingClientRect().height) : (layout === "list" ? 76 : 280);
-  const gap = layout === "list" ? 8 : 16;
+  const itemH = sample ? Math.max(1, sample.getBoundingClientRect().height) : (layout === "list" ? 64 : 220);
+  const gap = layout === "list" ? 0 : 18;
   return Math.max(480, (itemH + gap) * LIBRARY_OVERSCAN_ROWS);
 }
 function setLibraryCover(img, on) {
@@ -3283,20 +3298,20 @@ function queueLibraryWindow() {
 function cardHtml(game) {
   const live = ui.snap && ui.snap.activeGameId === game.id;
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
+  const liveTag = `<span class="live-tag" data-live="${esc(game.id)}">${live ? esc(t("Live {clock}", { clock: formatClock((openSession(game.id) || {}).seconds || 0) })) : ""}</span>`;
   return `<article class="card${live ? " is-live" : ""}" data-game="${esc(game.id)}">
     <button type="button" class="card" data-act="open" data-id="${esc(game.id)}">
-      <div class="cover-frame">${coverHtml(game.name, game.cover, false, true)}</div>
+      <div class="cover-frame">${coverHtml(game.name, game.cover, false, true)}${liveTag}${game.pinned ? `<span class="pin-mark" title="${esc(t("Pinned"))}">${icon("pin")}<span class="sr">${esc(t("Pinned"))}</span></span>` : ""}</div>
       <div class="card-body">
         <h3>${esc(game.name)}</h3>
-        <div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span>${game.pinned ? `<span>${esc(t("Pinned"))}</span>` : ""}${notInstalled(game) ? `<span>${esc(t("Not installed"))}</span>` : ""}</div>
-        ${ui.sort === "recent" ? `<div class="meta card-last-played">${esc(formatWhen(game.lastPlayed))}</div>` : ""}
+        <div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span>${notInstalled(game) ? `<span>${esc(t("Not installed"))}</span>` : ""}</div>
         ${closedProcessWarningHtml(game)}
         <div class="card-foot">
           <span class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</span>
-          <span class="live-tag" data-live="${esc(game.id)}">${live ? esc(t("Live {clock}", { clock: formatClock((openSession(game.id) || {}).seconds || 0) })) : ""}</span>
+          ${ui.sort === "recent" ? `<span class="meta card-last-played">${esc(formatWhen(game.lastPlayed))}</span>` : ""}
         </div>
-        ${game.goalHours ? `<div class="goal" title="${esc(t("Goal {n}h", { n: game.goalHours }))}"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
       </div>
+      ${game.goalHours ? `<div class="goal" title="${esc(t("Goal {n}h", { n: game.goalHours }))}"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
     </button>
   </article>`;
 }
@@ -3310,9 +3325,9 @@ function rowHtml(game) {
   const live = ui.snap && ui.snap.activeGameId === game.id;
   return `<button type="button" class="row-card${live ? " is-live" : ""}" data-act="open" data-id="${esc(game.id)}" data-game="${esc(game.id)}">
     ${coverHtml(game.name, game.cover, false, true)}
-    <div><h3>${esc(game.name)}</h3><div class="meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div>${closedProcessWarningHtml(game)}</div>
+    <div class="row-main"><div class="row-name"><h3>${esc(game.name)}</h3><span class="live-tag" data-live="${esc(game.id)}">${live ? t("Live") : ""}</span></div>${closedProcessWarningHtml(game)}</div>
+    <div class="meta row-meta"><span class="tag ${esc(game.status)}">${esc(t(statusLabel[game.status] || game.status))}</span><span>${esc(platformText(game.platform))}</span><span>${esc(formatWhen(game.lastPlayed))}</span></div>
     <strong class="hours" data-pt="${esc(game.id)}">${esc(formatHours(displayPlaytimeSeconds(game)))}</strong>
-    <span class="live-tag" data-live="${esc(game.id)}">${live ? t("Live") : ""}</span>
   </button>`;
 }
 
@@ -3380,7 +3395,8 @@ function patchYearlyRecap() {
   if (next) next.dataset.recapKey = key;
 }
 function activityHtml() {
-  return yearlyRecapHtml() + activitySessionsHtml();
+  return `${overviewHtml(t("played across the last 7 days"))}
+    <div class="lane activity"><div>${activitySessionsHtml()}</div>${yearlyRecapHtml()}</div>`;
 }
 function activitySessionsHtml() {
   const query = ui.query.trim().toLowerCase();
@@ -3395,7 +3411,7 @@ function activitySessionsHtml() {
   const shown = items.slice(0, 150);
   const imported = sessions().filter((session) => session.source === "import").reduce((sum, session) => sum + (session.seconds || 0), 0);
   if (items.length === 0) {
-    return `<div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div><div class="empty"><h2>${esc(t("No sessions yet."))}</h2><p>${esc(t("Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list."))}</p>${imported ? `<p>${esc(t("{hours} imported from launchers.", { hours: formatHoursLong(imported) }))}</p>` : ""}</div>`;
+    return `<div class="empty"><h2>${esc(t("No sessions yet."))}</h2><p>${esc(t("Play a linked game, or log time from its page. Launcher history stays on the game and is kept out of this list."))}</p>${imported ? `<p>${esc(t("{hours} imported from launchers.", { hours: formatHoursLong(imported) }))}</p>` : ""}</div>`;
   }
   const groups = [];
   shown.forEach((session) => {
@@ -3405,13 +3421,12 @@ function activitySessionsHtml() {
     group.items.push(session);
   });
   return `
-    <div class="stats-row"><div class="panel"><div class="week-total" data-week-total>${esc(formatHoursLong(weekSeconds()))}</div><p>${esc(t("played across the last 7 days"))}</p></div><div class="panel">${weekHtml()}</div><div class="panel heat-wrap"><p>${esc(t("Last year"))}</p>${heatmapHtml()}</div></div>
-    ${groups.map((group) => `<section class="day-group"><h3>${esc(group.label)}</h3><div class="sessions">${group.items.map(sessionHtml).join("")}</div></section>`).join("")}
+    ${groups.map((group) => `<section class="day-group"><h3>${esc(group.label)}</h3><div class="sessions">${group.items.map((session) => sessionHtml(session)).join("")}</div></section>`).join("")}
     ${items.length > shown.length ? `<p class="muted">${esc(t("Showing the latest {shown} of {total} sessions.", { shown: shown.length, total: items.length }))}</p>` : ""}
     ${imported ? `<p class="muted">${esc(t("{hours} of launcher history is stored on the games and hidden here.", { hours: formatHoursLong(imported) }))}</p>` : ""}
   `;
 }
-function sessionHtml(session) {
+function sessionHtml(session, dated) {
   const game = gameById(session.gameId);
   const name = game ? game.name : t("Removed game");
   const start = new Date(session.startedAt);
@@ -3419,8 +3434,9 @@ function sessionHtml(session) {
   const end = new Date(start.getTime() + played * 1000);
   const a = start.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
   const b = session.endedAt ? end.toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" }) : t("now");
+  const title = dated ? start.toLocaleDateString(uiLocale(), { weekday: "short", month: "short", day: "numeric" }) : name;
   return `<article class="session">
-    <div class="who">${game ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(name)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? t("Tracked") : t("Logged")}</p></div></div>
+    <div class="who">${game && !dated ? coverHtml(game.name, game.cover, true) : ""}<div><strong>${esc(title)}</strong><p>${esc(a)} – ${esc(b)} · ${session.source === "auto" ? t("Tracked") : t("Logged")}</p></div></div>
     <div class="actions"><strong data-sec="${esc(session.id)}">${esc(formatHoursLong(played))}</strong><button type="button" class="texty" data-act="delete-session" data-id="${esc(session.id)}">${esc(t("Remove"))}</button></div>
   </article>`;
 }
@@ -3445,27 +3461,26 @@ function addHtml() {
         <h2>${esc(t("Add it yourself"))}</h2>
         <p>${esc(t("Pick the exe and Playlog will try to name it. A shortcut works too."))}</p>
         <label class="field"><span>${esc(t("Name"))}</span><input id="m-name" /></label>
-        <label class="field"><span>${esc(t("Platform"))}</span>
-          <select id="m-platform">${Object.keys(platformLabel).map((key) => `<option value="${key}">${esc(platformText(key))}</option>`).join("")}</select>
-        </label>
-        <label class="field"><span>${esc(t("Steam App ID"))}</span><input id="m-app" inputmode="numeric" /></label>
-        <label class="field"><span>${esc(t("Executable"))}</span><input id="m-exe" placeholder="D:\\Games\\...\\game.exe" /></label>
-        <div class="actions">
-          <button type="button" class="ghost" data-act="browse-manual">${esc(t("Browse exe"))}</button>
-          <button type="button" class="primary" data-act="add-manual">${esc(t("Add game"))}</button>
+        <div class="field"><label for="m-exe">${esc(t("Executable"))}</label>
+          <div class="field-join"><input id="m-exe" placeholder="D:\\Games\\...\\game.exe" /><button type="button" class="ghost" data-act="browse-manual">${esc(t("Browse exe"))}</button></div>
         </div>
-        <label class="field"><span>${esc(t("Status"))}</span>
-          <select id="m-status"><option value="backlog">${esc(t("Backlog"))}</option><option value="playing">${esc(t("Playing"))}</option><option value="completed">${esc(t("Completed"))}</option><option value="wishlist">${esc(t("Wishlist"))}</option></select>
-        </label>
-        <label class="field"><span>${esc(t("Hours already played"))}</span><input id="m-hours" type="number" min="0" step="0.5" placeholder="0" /></label>
+        <div class="field-pair">
+          <label class="field"><span>${esc(t("Platform"))}</span>
+            <select id="m-platform">${Object.keys(platformLabel).map((key) => `<option value="${key}">${esc(platformText(key))}</option>`).join("")}</select>
+          </label>
+          <label class="field"><span>${esc(t("Steam App ID"))}</span><input id="m-app" inputmode="numeric" /></label>
+          <label class="field"><span>${esc(t("Status"))}</span>
+            <select id="m-status"><option value="backlog">${esc(t("Backlog"))}</option><option value="playing">${esc(t("Playing"))}</option><option value="completed">${esc(t("Completed"))}</option><option value="wishlist">${esc(t("Wishlist"))}</option></select>
+          </label>
+          <label class="field"><span>${esc(t("Hours already played"))}</span><input id="m-hours" type="number" min="0" step="0.5" placeholder="0" /></label>
+        </div>
         <label class="field"><span>${esc(t("Tags"))}</span><input id="m-tags" placeholder="rpg, co-op" /></label>
         <div id="identify"></div>
+        <button type="button" class="primary" data-act="add-manual">${esc(t("Add game"))}</button>
       </section>
     </div>
     <div id="scan-slot"></div>
-    <div class="section-label">${esc(t("Running programs"))}</div>
-    <p class="muted">${esc(t("Programs that look like games. Add one to start tracking it."))}</p>
-    <div class="actions" style="margin-bottom:10px"><button type="button" class="ghost" data-act="refresh-procs">${esc(t("Refresh"))}</button></div>
+    <div class="lane-head"><div><h2>${esc(t("Running programs"))}</h2><p>${esc(t("Programs that look like games. Add one to start tracking it."))}</p></div><button type="button" class="ghost" data-act="refresh-procs">${esc(t("Refresh"))}</button></div>
     <div id="proc-slot" class="proc-list"></div>
   `;
 }
@@ -3542,48 +3557,60 @@ function coverPicksHtml(game) {
 function settingsHtml() {
   const discord = (ui.snap && ui.snap.discord) || {};
   return `<div class="settings">
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Language"))}</h2>
-      <p>${esc(t("Choose the language for Playlog. The choice is saved on this PC."))}</p>
-      <div id="lang-settings">${languageMenuHtml("settings")}</div>
+      <div class="setting-body">
+        <p>${esc(t("Choose the language for Playlog. The choice is saved on this PC."))}</p>
+        <div id="lang-settings">${languageMenuHtml("settings")}</div>
+      </div>
     </section>
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Discord"))}</h2>
-      <p>${esc(t("Shows the game you are playing in your Discord status. Playlog already uses its own application."))}</p>
-      <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>${esc(t("Discord presence"))}</span></button>
-      <p class="meta" data-discord-status>${discord.connected ? t("Connected") : esc(discord.error || t("Not connected yet"))}</p>
+      <div class="setting-body">
+        <p>${esc(t("Shows the game you are playing in your Discord status. Playlog already uses its own application."))}</p>
+        <button type="button" class="switch${discord.enabled ? " on" : ""}" data-act="discord-toggle" aria-pressed="${discord.enabled ? "true" : "false"}"><span>${esc(t("Discord presence"))}</span></button>
+        <p class="meta" data-discord-status>${discord.connected ? t("Connected") : esc(discord.error || t("Not connected yet"))}</p>
+      </div>
     </section>
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Covers"))}</h2>
-      <p>${esc(t("Missing art is looked up on Steam, Epic, GOG, and the web. A started lookup finishes those sources. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank."))}</p>
-      <div class="actions">
-        <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
-        <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
+      <div class="setting-body">
+        <p>${esc(t("Missing art is looked up on Steam, Epic, GOG, and the web. A started lookup finishes those sources. Games that already have a cover are skipped. Search again to retry titles that missed. Timeouts are retried. Tools with no art stay blank."))}</p>
+        <div class="actions">
+          <button type="button" class="primary" data-act="fill-covers" ${ui.coverSearchBusy ? "disabled" : ""}>${ui.coverSearchBusy ? t("Searching…") : t("Search for missing covers")}</button>
+          <button type="button" class="ghost" data-act="find-missing-games" ${ui.missingGamesBusy ? "disabled" : ""}>${ui.missingGamesBusy ? t("Searching…") : t("Search for missing games")}</button>
+        </div>
       </div>
     </section>
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Library"))}</h2>
-      <p>${esc(t("If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title."))}</p>
-      <div class="actions">
-        <button type="button" class="ghost" data-act="fix-duplicates" ${ui.libraryBusy ? "disabled" : ""}>${ui.libraryBusy ? t("Fixing duplicates…") : t("Fix duplicates")}</button>
-        <button type="button" class="danger" data-act="clear-library">${esc(t("Clear library"))}</button>
+      <div class="setting-body">
+        <p>${esc(t("If the same game appears twice (for example after a reinstall + cloud pull), merge matching titles by app id, launch URL, path, exe name, or title."))}</p>
+        <div class="actions">
+          <button type="button" class="ghost" data-act="fix-duplicates" ${ui.libraryBusy ? "disabled" : ""}>${ui.libraryBusy ? t("Fixing duplicates…") : t("Fix duplicates")}</button>
+          <button type="button" class="danger" data-act="clear-library">${esc(t("Clear library"))}</button>
+        </div>
+        <p class="meta">${esc(t("Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push."))}</p>
       </div>
-      <p class="meta">${esc(t("Clear library removes every local game and session on this PC. Launcher scan can refill afterward. Cloud copy is unchanged until you push."))}</p>
     </section>
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Online"))}</h2>
-      <p>${esc(t("Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC."))}</p>
-      <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? t("Open online account") : t("Sign in online")}</button>
+      <div class="setting-body">
+        <p>${esc(t("Accounts, friends, and leaderboards live on PlayLog Online. Local tracking stays on this PC."))}</p>
+        <button type="button" class="primary" data-act="goto-online">${onlineSignedIn() ? t("Open online account") : t("Sign in online")}</button>
+      </div>
     </section>
-    <section class="panel">
+    <section class="setting">
       <h2>${esc(t("Legal"))}</h2>
-      <p>${esc(t("Privacy, terms, licenses, and data handling for the desktop app and Playlog Online."))}</p>
-      <div class="actions">
-        <a class="texty" href="/legal/privacy">${esc(t("Privacy"))}</a>
-        <a class="texty" href="/legal/terms">${esc(t("Terms"))}</a>
-        <a class="texty" href="/legal/licenses">${esc(t("Licenses"))}</a>
-        <a class="texty" href="/legal/data">${esc(t("Data handling"))}</a>
-        <a class="texty" href="/legal/deletion">${esc(t("Account deletion"))}</a>
+      <div class="setting-body">
+        <p>${esc(t("Privacy, terms, licenses, and data handling for the desktop app and Playlog Online."))}</p>
+        <div class="actions">
+          <a class="texty" href="/legal/privacy">${esc(t("Privacy"))}</a>
+          <a class="texty" href="/legal/terms">${esc(t("Terms"))}</a>
+          <a class="texty" href="/legal/licenses">${esc(t("Licenses"))}</a>
+          <a class="texty" href="/legal/data">${esc(t("Data handling"))}</a>
+          <a class="texty" href="/legal/deletion">${esc(t("Account deletion"))}</a>
+        </div>
       </div>
     </section>
   </div>`;
@@ -3784,7 +3811,7 @@ function onlineAccountHtml() {
   const steamHint = !profile.steamUrl && suggestedSteamUrl()
     ? `<p class="meta">${esc(t("Filled from the Steam account signed in on this PC. Save to show it on your profile."))}</p>`
     : "";
-  return `<div class="online-grid">
+  return `<div class="online-account">
     <section class="panel">
       <div class="online-head">${onlineAvatar(profile)}<div><strong>${esc(profile.displayName || user.name || t("Player"))}</strong><p class="meta">@${esc(profile.username || "…")} · ${esc(user.email || "")}</p>${lastSeen ? `<p class="meta">${esc(t("Last seen {when}", { when: lastSeen }))}</p>` : ""}${onlineProfileLinksHtml(profile)}</div></div>
       ${err}
@@ -3810,6 +3837,14 @@ function onlineAccountHtml() {
       <button type="button" class="switch${ui.online.autoSignIn !== false ? " on" : ""}" data-act="online-autosignin" aria-pressed="${ui.online.autoSignIn !== false ? "true" : "false"}"><span>${esc(t("Auto sign-in when opening Playlog"))}</span></button>
       <p class="meta">${esc(t("When this is off, Playlog asks you to sign in again the next time the app opens. This session stays signed in."))}</p>
     </section>
+    <div class="stack">
+    <section class="panel">
+      <h2>${esc(t("Find a player"))}</h2>
+      <p>${esc(t("Look up a public profile by username."))}</p>
+      <label class="field"><span>${esc(t("Username"))}</span><input id="online-lookup" placeholder="username" /></label>
+      <div class="actions"><button type="button" class="ghost" data-act="online-lookup">${esc(t("View profile"))}</button></div>
+      ${onlineLookedUpHtml()}
+    </section>
     <section class="panel">
       <h2>${esc(t("Privacy"))}</h2>
       <p>${esc(t("Control what friends and leaderboards can see. Friends can see when you were last seen if activity is on. Last-seen IP and coarse city/country stay private to your account for security — they are never shown on public profiles, friends lists, or leaderboards."))}</p>
@@ -3833,13 +3868,7 @@ function onlineAccountHtml() {
         <button type="button" class="ghost" data-act="online-sync" ${ui.onlineBusy ? "disabled" : ""}>${esc(t("Sync playtime only"))}</button>
       </div>
     </section>
-    <section class="panel">
-      <h2>${esc(t("Find a player"))}</h2>
-      <p>${esc(t("Look up a public profile by username."))}</p>
-      <label class="field"><span>${esc(t("Username"))}</span><input id="online-lookup" placeholder="username" /></label>
-      <div class="actions"><button type="button" class="ghost" data-act="online-lookup">${esc(t("View profile"))}</button></div>
-      ${onlineLookedUpHtml()}
-    </section>
+    </div>
   </div>`;
 }
 
@@ -4239,6 +4268,20 @@ function onlineHtml() {
   </div>`;
 }
 
+const ICONS = {
+  pin: '<path d="M9.5 4h5l-.8 5.2 3.3 3.3H7l3.3-3.3zM12 12.5V20"/>',
+  heart: '<path d="M12 19.3C7.2 15.8 4.3 13 4.3 9.6A4 4 0 0 1 12 7.9a4 4 0 0 1 7.7 1.7c0 3.4-2.9 6.2-7.7 9.7z"/>',
+  close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  play: '<path d="M8.5 5.8v12.4L18.3 12z"/>',
+  grid: '<path d="M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z"/>',
+  list: '<path d="M4.5 7h15M4.5 12h15M4.5 17h15"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5 20 20"/>',
+  lock: '<rect x="6" y="11" width="12" height="8.5" rx="2"/><path d="M8.8 11V8.2a3.2 3.2 0 0 1 6.4 0V11"/>'
+};
+function icon(name) {
+  return `<svg class="icon icon-${name}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
 const ACH_MARK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 5.5H4.2c0 3 1.2 4.7 3.2 5M17 5.5h2.8c0 3-1.2 4.7-3.2 5M12 14v3.5M8.5 20h7"/></svg>';
 
 function infoHtml(game) {
@@ -4266,52 +4309,65 @@ function drawerHtml(game) {
   const recent = sessions().filter((session) => session.gameId === game.id && session.source !== "import").sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)).slice(0, 8);
   const goal = game.goalHours ? Math.min(100, ((game.playtimeSeconds || 0) / 3600) / game.goalHours * 100) : 0;
   const canLaunch = (game.platform === "steam" && game.appId) || game.launchUrl || game.exePath || /^roblox$/i.test(String(game.name || "").trim());
+  const flag = (act, name, on, label) => `<button type="button" class="icon-btn${on ? " on" : ""}" data-act="${act}" data-id="${esc(game.id)}" aria-pressed="${on ? "true" : "false"}" title="${esc(label)}" aria-label="${esc(label)}">${icon(name)}</button>`;
   return `
     <div class="drawer-head">
       <div class="meta"><span>${esc(platformText(game.platform))}</span>${game.appId ? `<span>${esc(t("App {id}", { id: game.appId }))}</span>` : ""}</div>
-      <button type="button" class="ghost" data-act="close">${esc(t("Close"))}</button>
+      <div class="drawer-tools">
+        ${flag("fav", "heart", game.favorite, game.favorite ? t("Favorited") : t("Favorite"))}
+        ${flag("pin", "pin", game.pinned, game.pinned ? t("Unpin") : t("Pin"))}
+        <button type="button" class="icon-btn" data-act="close" title="${esc(t("Close"))}" aria-label="${esc(t("Close"))}">${icon("close")}</button>
+      </div>
     </div>
     <button type="button" class="cover-search" data-act="find-cover" data-id="${esc(game.id)}" title="${esc(t("Search for a new cover"))}">${coverHtml(game.name, game.cover)}</button>
-    <div class="actions" style="margin-top:8px">
-      <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">${esc(t("Search for a new cover"))}</button>
-      <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">${esc(t("From a file"))}</button>
-      <button type="button" class="ghost" data-act="fav" data-id="${esc(game.id)}">${game.favorite ? t("Favorited") : t("Favorite")}</button>
-      <button type="button" class="ghost" data-act="pin" data-id="${esc(game.id)}">${game.pinned ? t("Unpin") : t("Pin")}</button>
-    </div>
-    <label class="field"><span>${esc(t("Cover search"))}</span><input id="cover-query" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" /></label>
-    ${coverPicksHtml(game)}
-    <label class="field"><span>${esc(t("Name"))}</span><input data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" /></label>
+    <details class="cover-tools" ${ui.coverHits && ui.coverHits.id === game.id ? "open" : ""}>
+      <summary>${esc(t("Cover search"))}</summary>
+      <input id="cover-query" aria-label="${esc(t("Cover search"))}" value="${esc(ui.coverQueryId === game.id && ui.coverQuery ? ui.coverQuery : game.name)}" />
+      <div class="actions">
+        <button type="button" class="ghost" data-act="find-cover" data-id="${esc(game.id)}">${esc(t("Search for a new cover"))}</button>
+        <button type="button" class="ghost" data-act="cover" data-id="${esc(game.id)}">${esc(t("From a file"))}</button>
+      </div>
+      ${coverPicksHtml(game)}
+    </details>
+    <input class="drawer-name" data-field="name" data-id="${esc(game.id)}" value="${esc(game.name)}" aria-label="${esc(t("Name"))}" />
+    <div class="stars" role="group" aria-label="${esc(t("Rating"))}">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${esc(t("{n} star", { n: star }))}">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
     <div class="seg">
       ${Object.keys(statusLabel).map((status) => `<button type="button" data-act="set-status" data-id="${esc(game.id)}" data-status="${status}" class="${game.status === status ? "on" : ""}">${esc(t(statusLabel[status]))}</button>`).join("")}
     </div>
     ${closedProcessWarningHtml(game, true)}
-    <div class="stars" role="group" aria-label="${esc(t("Rating"))}">${[1, 2, 3, 4, 5].map((star) => `<button type="button" class="${star <= (game.rating || 0) ? "on" : ""}" data-act="rate" data-id="${esc(game.id)}" data-value="${star}" aria-label="${esc(t("{n} star", { n: star }))}">${star <= (game.rating || 0) ? "★" : "☆"}</button>`).join("")}</div>
-    <p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(displayPlaytimeSeconds(game)))}</p>
-    <p class="meta">${esc(formatWhen(game.lastPlayed))}</p>
+    <section class="drawer-time">
+      <div class="drawer-total">
+        <div><p class="big-time" data-pt="${esc(game.id)}" data-pt-mode="long">${esc(formatHoursLong(displayPlaytimeSeconds(game)))}</p><p class="meta">${esc(formatWhen(game.lastPlayed))}</p></div>
+        <button type="button" class="primary" data-act="launch" data-id="${esc(game.id)}" ${canLaunch ? "" : "disabled"}>${icon("play")}${esc(t("Launch"))}</button>
+      </div>
+      ${game.goalHours ? `<div class="goal" title="${esc(t("Goal {n}h", { n: game.goalHours }))}"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
+      <div class="time-form">
+        <input id="time-date" type="date" value="${new Date().toISOString().slice(0, 10)}" aria-label="${esc(t("Date"))}" />
+        <input id="time-h" type="number" min="0" max="999" placeholder="${esc(t("Hours"))}" aria-label="${esc(t("Hours"))}" />
+        <input id="time-m" type="number" min="0" max="59" placeholder="${esc(t("Min"))}" aria-label="${esc(t("Minutes"))}" />
+        <button type="button" class="ghost" data-act="save-time" data-id="${esc(game.id)}">${esc(t("Log"))}</button>
+      </div>
+      <div class="quick-time">
+        <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="15">${esc(t("+15m"))}</button>
+        <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="30">${esc(t("+30m"))}</button>
+        <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="60">${esc(t("+1h"))}</button>
+      </div>
+    </section>
     ${infoHtml(game)}
-    ${game.goalHours ? `<div class="goal"><i class="goal-fill" data-goal="${esc(game.id)}" style="width:${goal}%"></i></div>` : ""}
-    <div class="actions">
-      <button type="button" class="primary" data-act="launch" data-id="${esc(game.id)}" ${canLaunch ? "" : "disabled"}>${esc(t("Launch"))}</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="15">${esc(t("+15m"))}</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="30">${esc(t("+30m"))}</button>
-      <button type="button" class="ghost" data-act="quick-time" data-id="${esc(game.id)}" data-min="60">${esc(t("+1h"))}</button>
-    </div>
-    <div class="time-form">
-      <input id="time-date" type="date" value="${new Date().toISOString().slice(0, 10)}" aria-label="${esc(t("Date"))}" />
-      <input id="time-h" type="number" min="0" max="999" placeholder="${esc(t("Hours"))}" aria-label="${esc(t("Hours"))}" />
-      <input id="time-m" type="number" min="0" max="59" placeholder="${esc(t("Min"))}" aria-label="${esc(t("Minutes"))}" />
-      <button type="button" class="ghost" data-act="save-time" data-id="${esc(game.id)}">${esc(t("Log"))}</button>
-    </div>
-    <label class="field"><span>${esc(t("Goal hours"))}</span><input data-field="goalHours" data-id="${esc(game.id)}" type="number" min="0" step="1" value="${game.goalHours ?? ""}" placeholder="${esc(t("Optional"))}" /></label>
-    <label class="field"><span>${esc(t("Tags"))}</span><input data-field="tags" data-id="${esc(game.id)}" value="${esc((game.tags || []).join(", "))}" placeholder="rpg, co-op" /></label>
-    <label class="field"><span>${esc(t("Notes"))}</span><textarea data-field="notes" data-id="${esc(game.id)}" rows="4" placeholder="${esc(t("What you liked, mods, where you left off"))}">${esc(game.notes || "")}</textarea></label>
-    <label class="field"><span>${esc(t("Steam App ID"))}</span><input data-field="appId" data-id="${esc(game.id)}" value="${esc(game.appId || "")}" /></label>
-    <div class="field"><span>${esc(t("Executable"))}</span><p class="path">${esc(game.exePath || t("Not linked"))}</p>${game.exePath && game.exeExists === false ? `<p class="warn">${esc(t("That file is missing. The game may have moved."))}</p>` : ""}<button type="button" class="ghost" data-act="browse-exe" data-id="${esc(game.id)}">${esc(t("Link exe"))}</button></div>
-    <div class="field"><span>${esc(t("Install folder"))}</span><p class="path">${esc(game.installDir || t("Not set"))}</p>${game.installDir && game.installExists === false ? `<p class="warn">${esc(t("That folder is missing."))}</p>` : ""}<button type="button" class="ghost" data-act="browse-dir" data-id="${esc(game.id)}">${esc(t("Set folder"))}</button></div>
-    ${!game.exePath && !game.installDir ? `<p class="warn">${esc(t("Auto-tracking starts once an exe or install folder is set. Steam games can still be launched from an App ID."))}</p>` : `<p class="muted">${esc(t("Time counts while a program from this folder is running."))}</p>`}
     <div class="section-label">${esc(t("Sessions"))}</div>
-    <div class="sessions">${recent.length ? recent.map(sessionHtml).join("") : `<p class="muted">${esc(t("No tracked sessions yet."))}</p>`}</div>
-    <div class="actions" style="margin-top:16px">
+    <div class="sessions">${recent.length ? recent.map((session) => sessionHtml(session, true)).join("") : `<p class="muted">${esc(t("No tracked sessions yet."))}</p>`}</div>
+    <div class="drawer-fields">
+      <div class="field-pair">
+        <label class="field"><span>${esc(t("Goal hours"))}</span><input data-field="goalHours" data-id="${esc(game.id)}" type="number" min="0" step="1" value="${game.goalHours ?? ""}" placeholder="${esc(t("Optional"))}" /></label>
+        <label class="field"><span>${esc(t("Steam App ID"))}</span><input data-field="appId" data-id="${esc(game.id)}" value="${esc(game.appId || "")}" /></label>
+      </div>
+      <label class="field"><span>${esc(t("Tags"))}</span><input data-field="tags" data-id="${esc(game.id)}" value="${esc((game.tags || []).join(", "))}" placeholder="rpg, co-op" /></label>
+      <label class="field"><span>${esc(t("Notes"))}</span><textarea data-field="notes" data-id="${esc(game.id)}" rows="4" placeholder="${esc(t("What you liked, mods, where you left off"))}">${esc(game.notes || "")}</textarea></label>
+      <div class="path-row"><div><span>${esc(t("Executable"))}</span><p class="path">${esc(game.exePath || t("Not linked"))}</p>${game.exePath && game.exeExists === false ? `<p class="warn">${esc(t("That file is missing. The game may have moved."))}</p>` : ""}</div><button type="button" class="ghost" data-act="browse-exe" data-id="${esc(game.id)}">${esc(t("Link exe"))}</button></div>
+      <div class="path-row"><div><span>${esc(t("Install folder"))}</span><p class="path">${esc(game.installDir || t("Not set"))}</p>${game.installDir && game.installExists === false ? `<p class="warn">${esc(t("That folder is missing."))}</p>` : ""}</div><button type="button" class="ghost" data-act="browse-dir" data-id="${esc(game.id)}">${esc(t("Set folder"))}</button></div>
+      ${!game.exePath && !game.installDir ? `<p class="warn">${esc(t("Auto-tracking starts once an exe or install folder is set. Steam games can still be launched from an App ID."))}</p>` : `<p class="muted">${esc(t("Time counts while a program from this folder is running."))}</p>`}
+    </div>
+    <div class="actions drawer-end">
       <button type="button" class="ghost" data-act="hide" data-id="${esc(game.id)}">${game.hidden ? t("Unhide") : t("Hide")}</button>
       ${ui.confirmId === game.id
         ? `<button type="button" class="danger" data-act="delete-game" data-id="${esc(game.id)}">${esc(t("Remove permanently"))}</button>`
@@ -4413,7 +4469,7 @@ function recordsHtml() {
       <div>
         <div class="lane-head"><div><h2>${esc(t("From your library"))}</h2><p>${esc(t("Pulled from sessions and playtime."))}</p></div></div>
         <div class="record-grid">${cards.map(([label, value, note]) => `<article class="record"><span>${esc(label)}</span><strong>${esc(value)}</strong><em>${esc(note)}</em></article>`).join("")}</div>
-        <div class="lane-head" style="margin-top:22px"><div><h2>${esc(t("Your records"))}</h2><p>${esc(t("Scores and clears you log yourself."))}</p></div></div>
+        <div class="lane-head"><div><h2>${esc(t("Your records"))}</h2><p>${esc(t("Scores and clears you log yourself."))}</p></div></div>
         <div class="record-grid">${manualHtml}</div>
       </div>
       <form class="tile composer" data-act="tracker-add" data-kind="records">
@@ -4427,17 +4483,20 @@ function recordsHtml() {
     </div>`;
 }
 
+function badgeMark(on) {
+  return `<i class="badge-mark">${on ? ACH_MARK_SVG : icon("lock")}</i>`;
+}
 function achievementsHtml() {
   const custom = trackers().achievements.filter((item) => matchesQuery(item.title + " " + item.detail));
   const builtin = builtinAchievements().filter((item) => matchesQuery(item.title + " " + item.detail));
   const unlocked = builtin.filter((item) => item.on).length + custom.filter((item) => item.done).length;
   const total = builtin.length + custom.length;
-  const cards = builtin.map((item) => `<article class="badge ${item.on ? "on" : "off"}"><span>${item.on ? t("Unlocked") : t("Locked")}</span><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail)}</em></article>`).join("");
+  const cards = builtin.map((item) => `<article class="badge ${item.on ? "on" : "off"}">${badgeMark(item.on)}<div><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail)}</em></div><span>${item.on ? t("Unlocked") : t("Locked")}</span></article>`).join("");
   const mine = custom.map((item) => `
     <article class="badge ${item.done ? "on" : "off"}">
+      ${badgeMark(item.done)}
+      <div><strong>${esc(item.title)}</strong><em class="meta">${esc(item.detail || t("Personal achievement"))}</em></div>
       <span>${item.done ? t("Awarded") : t("Not yet")}</span>
-      <strong>${esc(item.title)}</strong>
-      <em class="meta">${esc(item.detail || t("Personal achievement"))}</em>
       <div class="tile-actions">
         <button type="button" class="ghost" data-act="tracker-done" data-kind="achievements" data-id="${esc(item.id)}" data-done="${item.done ? "0" : "1"}">${item.done ? t("Take back") : t("Award")}</button>
         <button type="button" class="texty" data-act="tracker-delete" data-kind="achievements" data-id="${esc(item.id)}">${esc(t("Remove"))}</button>
@@ -4447,6 +4506,7 @@ function achievementsHtml() {
     <div class="lane">
       <div>
         <div class="lane-head"><div><h2>${esc(t("Achievements"))}</h2><p>${esc(t("{unlocked} of {total} unlocked.", { unlocked: unlocked, total: total }))}</p></div></div>
+        <div class="meter badge-meter"><span style="width:${total ? (unlocked / total * 100).toFixed(1) : 0}%"></span></div>
         <div class="badge-grid">${cards}${mine}</div>
       </div>
       <form class="tile composer">
@@ -4587,11 +4647,9 @@ function goalsHtml() {
     ));
   }
   return `
-    <div class="lane">
-      <div class="stack">
-        <div class="lane-head"><div><h2>${esc(t("Goals"))}</h2><p>${esc(t("Built from this week's time and the games you are actually playing."))}</p></div></div>
-        ${cards.length ? cards.join("") : `<p class="empty-tile">${esc(t("Add a game and play it. Goals show up from that time."))}</p>`}
-      </div>
+    <div>
+      <div class="lane-head"><div><h2>${esc(t("Goals"))}</h2><p>${esc(t("Built from this week's time and the games you are actually playing."))}</p></div></div>
+      <div class="tile-grid">${cards.length ? cards.join("") : `<p class="empty-tile">${esc(t("Add a game and play it. Goals show up from that time."))}</p>`}</div>
     </div>`;
 }
 
@@ -4632,11 +4690,9 @@ function missionsHtml() {
     cards.push(goalCard(t("Beat last week"), t("{hours} this week · last week was {last}", { hours: formatHours(thisWeek), last: formatHours(lastWeek) }), thisWeek, lastWeek));
   }
   return `
-    <div class="lane">
-      <div class="stack">
-        <div class="lane-head"><div><h2>${esc(t("Missions"))}</h2><p>${esc(t("This week, from your library. They complete on their own."))}</p></div></div>
-        ${cards.join("")}
-      </div>
+    <div>
+      <div class="lane-head"><div><h2>${esc(t("Missions"))}</h2><p>${esc(t("This week, from your library. They complete on their own."))}</p></div></div>
+      <div class="tile-grid">${cards.join("")}</div>
     </div>`;
 }
 
@@ -4934,7 +4990,12 @@ function syncDrawer(force) {
   const infoStamp = ui.info && ui.info.gameId === game.id ? [ui.info.unlocked, ui.info.total, ui.achAll ? 1 : 0, (ui.info.about || "").length, arr(ui.info.achievements).filter((item) => item.icon).length, isOffline() ? 1 : 0].join(":") : "wait";
   const token = [currentLang(), game.id, game.status, hasClosedProcessWarning(game) ? 1 : 0, game.rating, game.favorite, game.pinned, game.hidden, game.cover, game.exePath, game.installDir, game.exeExists, game.installExists, (game.tags || []).join(","), game.goalHours, game.steamPlaytimeSeconds == null ? "" : game.steamPlaytimeSeconds, ui.confirmId, recent, infoStamp, picks].join("|");
   if (!editingText("#drawer") && token !== ui.drawerToken) {
+    const same = drawer.dataset.id === game.id;
+    const searchOpen = same && !!drawer.querySelector(".cover-tools[open]");
     drawer.innerHTML = drawerHtml(game);
+    drawer.dataset.id = game.id;
+    if (searchOpen) drawer.querySelector(".cover-tools").open = true;
+    if (!same) drawer.scrollTop = 0;
     ui.drawerToken = token;
   }
   drawer.classList.add("open");
@@ -4942,7 +5003,15 @@ function syncDrawer(force) {
   backdrop.hidden = false;
 }
 
+// Narrow windows fold the sidebar extras behind a button. Wide windows always show them.
+function setNavOpen(open) {
+  document.body.classList.toggle("nav-open", open);
+  const more = document.getElementById("nav-more");
+  if (more) more.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 function setView(view) {
+  setNavOpen(false);
   ui.view = view;
   const page = document.getElementById("view");
   if (page) {
@@ -5146,8 +5215,13 @@ async function onClick(event) {
     ui.langOpen = "";
     paintLanguageMenus();
   }
+  if (document.body.classList.contains("nav-open") && !event.target.closest(".nav")) setNavOpen(false);
   const target = event.target.closest("[data-act], [data-view]");
   if (!target) return;
+  if (target.dataset.act === "nav-more") {
+    setNavOpen(!document.body.classList.contains("nav-open"));
+    return;
+  }
   if (target.dataset.act === "lang-toggle") {
     const kind = target.dataset.langKind || "side";
     ui.langOpen = ui.langOpen === kind ? "" : kind;
@@ -6222,6 +6296,7 @@ window.addEventListener("keydown", (event) => {
     const changes = document.getElementById("changes");
     if (changes && !changes.hidden) { changes.hidden = true; return; }
     if (typing) { document.activeElement.blur(); return; }
+    if (document.body.classList.contains("nav-open")) { setNavOpen(false); return; }
     closeDrawer();
   }
 });
